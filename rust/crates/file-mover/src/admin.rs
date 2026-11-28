@@ -260,6 +260,7 @@ pub(crate) async fn connection(
     mut stream: ingress::Stream,
     admin: Arc<Admin>,
     observer: std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: crate::display::Reads,
     release_request_permits: Box<dyn FnOnce() + Send>,
 ) {
     let reply = match tokio::time::timeout(REQUEST_DEADLINE, crate::request(&mut stream)).await {
@@ -277,7 +278,7 @@ pub(crate) async fn connection(
                 None => return events(stream, admin, request, release_request_permits).await,
             }
         }
-        Ok(Ok(request)) => handle(&admin, &request, &observer).await,
+        Ok(Ok(request)) => handle(&admin, &request, &observer, &display).await,
     };
     reply.write(&mut stream, &admin.csp).await;
 }
@@ -427,6 +428,7 @@ async fn handle(
     admin: &Arc<Admin>,
     r: &http::Request,
     observer: &std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: &crate::display::Reads,
 ) -> Reply {
     // Boundary precedence: framing (done), unsupported headers, target authority,
     // route/method, then route-specific authentication before Origin/CSRF.
@@ -499,12 +501,12 @@ async fn handle(
                 if r.head.method != "GET" {
                     return Reply::method("GET");
                 }
-                search(admin, r, query, observer).await
+                search(admin, r, query, display).await
             } else if path == b"/api/v2/admin/jobs" {
                 if r.head.method != "GET" {
                     return Reply::method("GET");
                 }
-                history(admin, r, query, observer).await
+                history(admin, r, query, observer, display).await
             } else if let Some(id) = path.strip_prefix(b"/api/v2/jobs/")
                 && query.is_none()
                 && !id.contains(&b'/')
@@ -512,14 +514,14 @@ async fn handle(
                 if r.head.method != "GET" {
                     return Reply::method("GET");
                 }
-                detail(admin, r, id, observer).await
+                detail(admin, r, id, display).await
             } else if query.is_none()
                 && let Some(scope) = retention_scope(path)
             {
                 if r.head.method != "GET" {
                     return Reply::method("GET");
                 }
-                retention(admin, r, scope, observer).await
+                retention(admin, r, scope, display).await
             } else {
                 // Includes resume and reset-missing: trusted-local operator only.
                 Reply::error(404, "not_found")
@@ -944,7 +946,7 @@ async fn search(
     admin: &Admin,
     r: &http::Request,
     query: Option<&[u8]>,
-    observer: &std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: &crate::display::Reads,
 ) -> Reply {
     if !r.body.is_empty() {
         return Reply::error(400, "unexpected_body");
@@ -956,7 +958,11 @@ async fn search(
         Ok(request) => request,
         Err(reply) => return reply,
     };
-    from_operator(crate::operator_reply(observer, crate::Observation::Search(request)).await)
+    from_operator(
+        display
+            .reply(crate::display::Request::Search(request))
+            .await,
+    )
 }
 
 fn from_operator(response: crate::Response) -> Reply {
@@ -971,6 +977,7 @@ async fn history(
     r: &http::Request,
     query: Option<&[u8]>,
     observer: &std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: &crate::display::Reads,
 ) -> Reply {
     if !r.body.is_empty() {
         return Reply::error(400, "unexpected_body");
@@ -998,7 +1005,7 @@ async fn history(
         descending,
         bound,
     };
-    from_operator(crate::operator_reply(observer, crate::Observation::Page(request)).await)
+    from_operator(display.reply(crate::display::Request::Page(request)).await)
 }
 
 /// `/api/v2/retention` → Some(None); `/api/v2/jobs/{id}/retention` → Some(Some(id)).
@@ -1026,7 +1033,7 @@ async fn retention(
     admin: &Admin,
     r: &http::Request,
     scope: Option<&[u8]>,
-    observer: &std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: &crate::display::Reads,
 ) -> Reply {
     if !r.body.is_empty() {
         return Reply::error(400, "unexpected_body");
@@ -1041,7 +1048,7 @@ async fn retention(
             None => return Reply::error(400, "invalid_job_id"),
         },
     };
-    let response = crate::operator_reply(observer, crate::Observation::Retention(id)).await;
+    let response = display.reply(crate::display::Request::Retention(id)).await;
     if response.status == 200 {
         Reply::json(
             200,
@@ -1056,7 +1063,7 @@ async fn detail(
     admin: &Admin,
     r: &http::Request,
     id: &[u8],
-    observer: &std::sync::mpsc::SyncSender<crate::OperatorWork>,
+    display: &crate::display::Reads,
 ) -> Reply {
     if !r.body.is_empty() {
         return Reply::error(400, "unexpected_body");
@@ -1067,7 +1074,7 @@ async fn detail(
     let Some(id) = canonical_job_id(id) else {
         return Reply::error(400, "invalid_job_id");
     };
-    let response = crate::operator_reply(observer, crate::Observation::Status(id)).await;
+    let response = display.reply(crate::display::Request::Status(id)).await;
     if response.status == 200 {
         // Existing JobStatus envelope, byte-for-byte the operator shape.
         Reply::json(
