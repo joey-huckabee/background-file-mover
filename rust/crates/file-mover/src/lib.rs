@@ -351,7 +351,10 @@ struct Worker {
 }
 impl Worker {
     fn display(&self) -> display::Reads {
-        display::Reads::new(self.readers.as_ref().expect("reader pool").handle.clone(), self._source_space.handle.clone())
+        display::Reads::new(
+            self.readers.as_ref().expect("reader pool").handle.clone(),
+            self._source_space.handle.clone(),
+        )
     }
     fn start(
         c: &Config,
@@ -405,7 +408,8 @@ impl Worker {
             .spawn(move || {
                 while let Ok((work, reply)) = observations.recv() {
                     if observation_stop.load(Ordering::Relaxed) {
-                        let _ = reply.send(error(503, "service_stopping", true, None)); continue;
+                        let _ = reply.send(error(503, "service_stopping", true, None));
+                        continue;
                     }
                     if observation_instance.validate().is_err() {
                         let _ = reply.send(error(409, "recording_blocked", false, None));
@@ -419,8 +423,17 @@ impl Worker {
                             missing_reset_response(&observation_store, id, input)
                         }
                         Observation::RetryScope => retry_scope_response(&observation_store),
-                        Observation::DeletePreview(id, scope) => delete_preview_response(&observation_store, id, scope),
-                        Observation::DeleteStart { job_id, scope, principal, proof_digest, confirmed, gate } => {
+                        Observation::DeletePreview(id, scope) => {
+                            delete_preview_response(&observation_store, id, scope)
+                        }
+                        Observation::DeleteStart {
+                            job_id,
+                            scope,
+                            principal,
+                            proof_digest,
+                            confirmed,
+                            gate,
+                        } => {
                             let mut decided = None;
                             if gate(&mut || {
                                 decided = Some(delete_start_response(
@@ -432,35 +445,49 @@ impl Worker {
                                     &confirmed,
                                 ))
                             }) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Clear(id, gate) => {
-                            let (claim, delivery) = (clear_claim_active.clone(), clear_delivery_job.clone());
+                            let (claim, delivery) =
+                                (clear_claim_active.clone(), clear_delivery_job.clone());
                             let busy = move |job: i64| {
                                 claim.load(Ordering::SeqCst) || delivery.contains(job)
                             };
                             let mut decided = None;
-                            if gate(&mut || decided = Some(clear_response(&observation_store, id, busy.clone()))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || {
+                                decided = Some(clear_response(&observation_store, id, busy.clone()))
+                            }) {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Cancel(id, principal, gate) => {
                             let mut decided = None;
-                            if gate(&mut || decided = Some(cancel_response(&observation_store, id, &principal))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || {
+                                decided = Some(cancel_response(&observation_store, id, &principal))
+                            }) {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Retry(o, gate) => {
                             let mut decided = None;
-                            if gate(&mut || decided = Some(retry_response(&observation_store, &o))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || decided = Some(retry_response(&observation_store, &o)))
+                            {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
@@ -1214,7 +1241,9 @@ fn cancellation_view(c: Option<&mover_store::Cancellation>) -> serde_json::Value
     }
 }
 fn status_response(snapshot: Option<Box<mover_store::JobStatus>>, id: i64) -> Response {
-    let Some(snapshot) = snapshot else { return error(404, "not_found", false, None); };
+    let Some(snapshot) = snapshot else {
+        return error(404, "not_found", false, None);
+    };
     let view = job_view(&snapshot);
     Response {
         status: 200,
@@ -1399,7 +1428,11 @@ pub(crate) fn search_cursor(instance: &str, digest: &str, until: i64, last: i64)
     format!("c1.{instance}.s.{digest}.{until}.{last}")
 }
 
-fn search_response(instance: String, chunk: mover_store::FileSearchChunk, request: SearchRequest) -> Response {
+fn search_response(
+    instance: String,
+    chunk: mover_store::FileSearchChunk,
+    request: SearchRequest,
+) -> Response {
     let next = chunk
         .continue_before
         .map(|last| search_cursor(&instance, &request.digest, request.until, last));
@@ -1431,7 +1464,12 @@ pub(crate) fn history_cursor(instance: &str, descending: bool, last: i64) -> Str
 
 /// Bounded display snapshot using the frozen JobSummary shape. Action context
 /// is advisory; the command owner revalidates it before authorizing effects.
-fn page_response(instance: String, rows: Vec<(i64, mover_store::JobStatus)>, more: bool, descending: bool) -> Response {
+fn page_response(
+    instance: String,
+    rows: Vec<(i64, mover_store::JobStatus)>,
+    more: bool,
+    descending: bool,
+) -> Response {
     let next = if more {
         rows.last()
             .map(|(id, _)| history_cursor(&instance, descending, *id))
@@ -1803,8 +1841,13 @@ fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
-fn retention_response(snapshot: Option<Box<mover_store::RetentionSnapshot>>, id: Option<i64>) -> Response {
-    let Some(r) = snapshot else { return error(404, "not_found", false, None); };
+fn retention_response(
+    snapshot: Option<Box<mover_store::RetentionSnapshot>>,
+    id: Option<i64>,
+) -> Response {
+    let Some(r) = snapshot else {
+        return error(404, "not_found", false, None);
+    };
     let limits=r.configured_limits.map(|(jobs,bytes)|serde_json::json!({"max_retained_jobs":jobs,"max_reserved_bytes":bytes.to_string()}));
     let headroom = if id.is_none() {
         r.configured_limits.map(|(jobs,bytes)|serde_json::json!({"new_job_slots":jobs.saturating_sub(r.jobs),"source_bytes":u128::from(bytes).saturating_sub(r.source_reserved_bytes).to_string(),"destination_bytes":u128::from(bytes).saturating_sub(r.destination_reserved_bytes).to_string(),"over_limit":r.jobs>jobs || r.source_reserved_bytes>u128::from(bytes) || r.destination_reserved_bytes>u128::from(bytes)}))
@@ -2043,7 +2086,13 @@ async fn connection(
                         });
                         if let Some(id) = id {
                             if !control {
-                                display.reply(if retention { display::Request::Retention(Some(id)) } else { display::Request::Status(id) }).await
+                                display
+                                    .reply(if retention {
+                                        display::Request::Retention(Some(id))
+                                    } else {
+                                        display::Request::Status(id)
+                                    })
+                                    .await
                             } else {
                                 let work = if resume {
                                     serde_json::from_slice::<ResumeInput>(&r.body)
@@ -2055,7 +2104,9 @@ async fn connection(
                                 if let Ok(work) = work {
                                     let command_id = match &work {
                                         Observation::Resume(_, input) => Some(&input.command_id),
-                                        Observation::ResetMissing(_, input) => Some(&input.command_id),
+                                        Observation::ResetMissing(_, input) => {
+                                            Some(&input.command_id)
+                                        }
                                         Observation::RetryScope
                                         | Observation::Retry(..)
                                         | Observation::Cancel(..)
@@ -2078,7 +2129,12 @@ async fn connection(
                                         } else {
                                             match timeout(Duration::from_secs(2), result).await {
                                                 Ok(Ok(r)) => r,
-                                                _ => error(503, "storage_unavailable", true, Some(id)),
+                                                _ => error(
+                                                    503,
+                                                    "storage_unavailable",
+                                                    true,
+                                                    Some(id),
+                                                ),
                                             }
                                         }
                                     }
@@ -2759,7 +2815,10 @@ async fn serve_inner(
                     let _permit = permit;
                     let _producer_permit = producer_permit;
                     let _network_permit = network_permit;
-                    connection(stream, c, sender, observer, display, admission, audience, None).await;
+                    connection(
+                        stream, c, sender, observer, display, admission, audience, None,
+                    )
+                    .await;
                 });
             }
         }
