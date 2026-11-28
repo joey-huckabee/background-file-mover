@@ -7272,6 +7272,75 @@ mod sustained_sender_load {
         busy: u64,
         limited: u64,
     }
+    struct StatusPolls {
+        latencies: Vec<Duration>,
+        busy: usize,
+        unavailable: usize,
+    }
+    impl StatusPolls {
+        fn report(&mut self) {
+            assert!(!self.latencies.is_empty(), "status poller did not run");
+            self.latencies.sort_unstable();
+            eprintln!(
+                "SUSTAINED_STATUS_POLL samples={} service_busy={} storage_unavailable={} p50_seconds={:.6} p95_seconds={:.6} p99_seconds={:.6} max_seconds={:.6}",
+                self.latencies.len(),
+                self.busy,
+                self.unavailable,
+                percentile(&self.latencies, 50).as_secs_f64(),
+                percentile(&self.latencies, 95).as_secs_f64(),
+                percentile(&self.latencies, 99).as_secs_f64(),
+                self.latencies.last().unwrap().as_secs_f64()
+            );
+        }
+    }
+    fn percentile(sorted: &[Duration], percent: usize) -> Duration {
+        sorted[(sorted.len() * percent).div_ceil(100).saturating_sub(1)]
+    }
+    fn poll_status(
+        address: SocketAddr,
+        id: &str,
+        quit: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> StatusPolls {
+        // One bounded client, independent of the monitor/senders. Fifty ms
+        // between replies avoids intentionally saturating the reader pool.
+        let request = format!("GET /api/v2/jobs/{id} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut polls = StatusPolls {
+            latencies: Vec::new(),
+            busy: 0,
+            unavailable: 0,
+        };
+        while !quit.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            let (code, body) = exchange(address, request.as_bytes());
+            let elapsed = started.elapsed();
+            assert!(
+                polls.latencies.len() < 4096,
+                "status latency sample budget exhausted"
+            );
+            polls.latencies.push(elapsed);
+            polls.busy += usize::from(body["error"] == "service_busy");
+            polls.unavailable += usize::from(body["error"] == "storage_unavailable");
+            if code != 200 || elapsed >= Duration::from_secs(2) {
+                polls.report();
+                panic!(
+                    "ordinary status poll failed: job={id} http={code} elapsed={elapsed:?} body={body}"
+                );
+            }
+            assert_eq!(body["job_id"], id);
+            assert_eq!(body["state"], "Committed");
+            assert!(handed_off(&body));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        polls
+    }
+    #[test]
+    fn latency_percentiles_use_nearest_rank() {
+        let sorted: Vec<_> = (1..=10).map(Duration::from_millis).collect();
+        assert_eq!(percentile(&sorted, 50), Duration::from_millis(5));
+        assert_eq!(percentile(&sorted, 95), Duration::from_millis(10));
+        assert_eq!(percentile(&sorted, 99), Duration::from_millis(10));
+    }
     struct Sender<'a> {
         address: SocketAddr,
         finish_by: Instant,
@@ -7387,206 +7456,228 @@ mod sustained_sender_load {
         let started = Instant::now();
         let load_until = started + LOAD;
         let address = f.address;
-        let (reports, confirmations, late_claim, late_age, health_count, health_max) =
-            std::thread::scope(|scope| {
-                let _abort_on_exit = AbortOnDrop(abort.clone());
-                let mut handles = Vec::new();
-                for jobs in inputs.into_iter().take(senders) {
-                    let (abort, released, seed, seed_id) = (
-                        abort.clone(),
-                        released.clone(),
-                        seed.clone(),
-                        seed_id.clone(),
-                    );
-                    handles.push(scope.spawn(move || {
-                        let mut sender = Sender {
-                            address,
-                            finish_by: load_until + Duration::from_secs(10),
-                            abort: &abort,
-                            counts: Counts::default(),
-                        };
-                        let mut jobs = jobs.into_iter();
-                        let mut new_jobs = Vec::new();
-                        let mut replay_index = 0;
-                        // Unlike a Barrier, this also releases already-started
-                        // threads if another spawn fails and the scope unwinds.
-                        while !released.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
-                            std::thread::yield_now();
-                        }
-                        while Instant::now() < load_until && !abort.load(Ordering::Relaxed) {
-                            if let Some(input) = jobs.next() {
-                                let Some(reply) = sender.ready(&input) else {
-                                    break;
-                                };
-                                let id = reply["job_id"].as_str().unwrap().to_owned();
-                                let Some(replay) = sender.ready(&input) else {
-                                    break;
-                                };
-                                assert_eq!(replay["job_id"], id, "new job replay changed identity");
-                                // Exactly one initial 202, then its checked replay;
-                                // advance to another UUID only after both succeed.
-                                new_jobs.push((id, input));
-                            }
-                            let Some(replay) = sender.ready(&seed) else {
+        let (
+            reports,
+            confirmations,
+            late_claim,
+            late_age,
+            health_count,
+            health_max,
+            mut status_polls,
+        ) = std::thread::scope(|scope| {
+            let _abort_on_exit = AbortOnDrop(abort.clone());
+            let poll_quit = Arc::new(AtomicBool::new(false));
+            let _stop_poller = AbortOnDrop(poll_quit.clone());
+            let poller = {
+                let quit = poll_quit.clone();
+                let abort = abort.clone();
+                let id = seed_id.clone();
+                scope.spawn(move || poll_status(address, &id, &quit, &abort))
+            };
+            let mut handles = Vec::new();
+            for jobs in inputs.into_iter().take(senders) {
+                let (abort, released, seed, seed_id) = (
+                    abort.clone(),
+                    released.clone(),
+                    seed.clone(),
+                    seed_id.clone(),
+                );
+                handles.push(scope.spawn(move || {
+                    let mut sender = Sender {
+                        address,
+                        finish_by: load_until + Duration::from_secs(10),
+                        abort: &abort,
+                        counts: Counts::default(),
+                    };
+                    let mut jobs = jobs.into_iter();
+                    let mut new_jobs = Vec::new();
+                    let mut replay_index = 0;
+                    // Unlike a Barrier, this also releases already-started
+                    // threads if another spawn fails and the scope unwinds.
+                    while !released.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
+                    while Instant::now() < load_until && !abort.load(Ordering::Relaxed) {
+                        if let Some(input) = jobs.next() {
+                            let Some(reply) = sender.ready(&input) else {
                                 break;
                             };
-                            assert_eq!(
-                                replay["job_id"], seed_id,
-                                "committed replay changed identity"
-                            );
-                            // Keep claim-thread pressure after the finite new-job
-                            // cap without building an unbounded delivery backlog.
-                            if !new_jobs.is_empty() {
-                                let (id, input) = &new_jobs[replay_index];
-                                let Some(replay) = sender.ready(input) else {
-                                    break;
-                                };
-                                assert_eq!(
-                                    replay["job_id"], *id,
-                                    "own job replay changed identity"
-                                );
-                                replay_index = (replay_index + 1) % new_jobs.len();
-                            }
+                            let id = reply["job_id"].as_str().unwrap().to_owned();
+                            let Some(replay) = sender.ready(&input) else {
+                                break;
+                            };
+                            assert_eq!(replay["job_id"], id, "new job replay changed identity");
+                            // Exactly one initial 202, then its checked replay;
+                            // advance to another UUID only after both succeed.
+                            new_jobs.push((id, input));
                         }
-                        (sender.counts, new_jobs)
-                    }));
+                        let Some(replay) = sender.ready(&seed) else {
+                            break;
+                        };
+                        assert_eq!(
+                            replay["job_id"], seed_id,
+                            "committed replay changed identity"
+                        );
+                        // Keep claim-thread pressure after the finite new-job
+                        // cap without building an unbounded delivery backlog.
+                        if !new_jobs.is_empty() {
+                            let (id, input) = &new_jobs[replay_index];
+                            let Some(replay) = sender.ready(input) else {
+                                break;
+                            };
+                            assert_eq!(replay["job_id"], *id, "own job replay changed identity");
+                            replay_index = (replay_index + 1) % new_jobs.len();
+                        }
+                    }
+                    (sender.counts, new_jobs)
+                }));
+            }
+            released.store(true, Ordering::Release);
+            let mut confirmation_sender = Sender {
+                address,
+                finish_by: load_until,
+                abort: &abort,
+                counts: Counts::default(),
+            };
+            let mut written = None;
+            let mut observed = [false; LATE_JOBS];
+            let mut late_claim = None;
+            let mut late_age = None;
+            let mut claimed_files = 0;
+            let mut last_claim_progress = None;
+            let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
+            while Instant::now() < load_until {
+                assert!(!poller.is_finished(), "status poller exited during load");
+                assert!(
+                    handles.iter().all(|handle| !handle.is_finished()),
+                    "sender exited during load"
+                );
+                assert!(
+                    f.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                    "service exited during load"
+                );
+                if written.is_none() && started.elapsed() >= Duration::from_secs(2) {
+                    // Conservative clock: includes writing every late file.
+                    written = Some(Instant::now());
+                    for (_, input) in &expected {
+                        for name in input["files"].as_array().unwrap() {
+                            let name = name.as_str().unwrap();
+                            f.write(name, name.as_bytes());
+                        }
+                    }
                 }
-                released.store(true, Ordering::Release);
-                let mut confirmation_sender = Sender {
-                    address,
-                    finish_by: load_until,
-                    abort: &abort,
-                    counts: Counts::default(),
-                };
-                let mut written = None;
-                let mut observed = [false; LATE_JOBS];
-                let mut late_claim = None;
-                let mut late_age = None;
-                let mut claimed_files = 0;
-                let mut last_claim_progress = None;
-                let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
-                while Instant::now() < load_until {
-                    assert!(
-                        handles.iter().all(|handle| !handle.is_finished()),
-                        "sender exited during load"
-                    );
-                    assert!(
-                        f.child.as_mut().unwrap().try_wait().unwrap().is_none(),
-                        "service exited during load"
-                    );
-                    if written.is_none() && started.elapsed() >= Duration::from_secs(2) {
-                        // Conservative clock: includes writing every late file.
-                        written = Some(Instant::now());
-                        for (_, input) in &expected {
-                            for name in input["files"].as_array().unwrap() {
-                                let name = name.as_str().unwrap();
-                                f.write(name, name.as_bytes());
+                if written.is_some() && late_age.is_none() {
+                    let age = first_missing.elapsed();
+                    late_age = Some(age);
+                }
+                if let Some(written) = written {
+                    // In this disposable fixture only the claim worker can
+                    // remove these freshly written source names. Fail on
+                    // lookup errors rather than mistaking them for claims.
+                    let mut claimed = 0;
+                    for (_, input) in &expected {
+                        for name in input["files"].as_array().unwrap() {
+                            if !f
+                                .root
+                                .join("source/current")
+                                .join(name.as_str().unwrap())
+                                .try_exists()
+                                .unwrap()
+                            {
+                                claimed += 1;
                             }
                         }
                     }
-                    if written.is_some() && late_age.is_none() {
-                        let age = first_missing.elapsed();
-                        late_age = Some(age);
+                    assert!(claimed >= claimed_files, "late claim progress regressed");
+                    let last_progress = last_claim_progress.get_or_insert(written);
+                    if claimed > claimed_files {
+                        claimed_files = claimed;
+                        *last_progress = Instant::now();
                     }
-                    if let Some(written) = written {
-                        // In this disposable fixture only the claim worker can
-                        // remove these freshly written source names. Fail on
-                        // lookup errors rather than mistaking them for claims.
-                        let mut claimed = 0;
+                    assert!(
+                        claimed_files == LATE_JOBS * LATE_FILES
+                            || last_progress.elapsed() < CLAIM_STALL,
+                        "late claims stalled for {:?}: {claimed_files}/{} claimed",
+                        last_progress.elapsed(),
+                        LATE_JOBS * LATE_FILES
+                    );
+                    for (index, (id, _)) in expected.iter().enumerate() {
+                        if !observed[index] {
+                            let (code, body) = status(&f, id);
+                            assert_eq!(code, 200, "{body}");
+                            assert_ne!(body["details"]["condition"], "ReviewRequired", "{body}");
+                            observed[index] = handed_off(&body);
+                        }
+                    }
+                    if late_claim.is_none() && observed.iter().all(|ready| *ready) {
+                        let elapsed = written.elapsed();
+                        assert!(
+                            Instant::now() < load_until
+                                && handles.iter().all(|handle| !handle.is_finished())
+                        );
+                        // Prove timer-only handoff BEFORE any late resend: a
+                        // producer resend must not be what claims the files.
                         for (_, input) in &expected {
                             for name in input["files"].as_array().unwrap() {
-                                if !f
-                                    .root
-                                    .join("source/current")
-                                    .join(name.as_str().unwrap())
-                                    .try_exists()
-                                    .unwrap()
-                                {
-                                    claimed += 1;
-                                }
+                                assert!(
+                                    !f.root
+                                        .join("source/current")
+                                        .join(name.as_str().unwrap())
+                                        .exists()
+                                );
                             }
                         }
-                        assert!(claimed >= claimed_files, "late claim progress regressed");
-                        let last_progress = last_claim_progress.get_or_insert(written);
-                        if claimed > claimed_files {
-                            claimed_files = claimed;
-                            *last_progress = Instant::now();
+                        late_claim = Some(elapsed);
+                        for (id, input) in &expected {
+                            let reply = confirmation_sender.ready(input).unwrap();
+                            assert_eq!(reply["job_id"], *id, "late replay changed identity");
                         }
                         assert!(
-                            claimed_files == LATE_JOBS * LATE_FILES
-                                || last_progress.elapsed() < CLAIM_STALL,
-                            "late claims stalled for {:?}: {claimed_files}/{} claimed",
-                            last_progress.elapsed(),
-                            LATE_JOBS * LATE_FILES
+                            Instant::now() < load_until
+                                && handles.iter().all(|handle| !handle.is_finished()),
+                            "late 202 confirmations must finish with all senders still running"
                         );
-                        for (index, (id, _)) in expected.iter().enumerate() {
-                            if !observed[index] {
-                                let (code, body) = status(&f, id);
-                                assert_eq!(code, 200, "{body}");
-                                assert_ne!(
-                                    body["details"]["condition"], "ReviewRequired",
-                                    "{body}"
-                                );
-                                observed[index] = handed_off(&body);
-                            }
-                        }
-                        if late_claim.is_none() && observed.iter().all(|ready| *ready) {
-                            let elapsed = written.elapsed();
-                            assert!(
-                                Instant::now() < load_until
-                                    && handles.iter().all(|handle| !handle.is_finished())
-                            );
-                            // Prove timer-only handoff BEFORE any late resend: a
-                            // producer resend must not be what claims the files.
-                            for (_, input) in &expected {
-                                for name in input["files"].as_array().unwrap() {
-                                    assert!(
-                                        !f.root
-                                            .join("source/current")
-                                            .join(name.as_str().unwrap())
-                                            .exists()
-                                    );
-                                }
-                            }
-                            late_claim = Some(elapsed);
-                            for (id, input) in &expected {
-                                let reply = confirmation_sender.ready(input).unwrap();
-                                assert_eq!(reply["job_id"], *id, "late replay changed identity");
-                            }
-                            assert!(
-                                Instant::now() < load_until
-                                    && handles.iter().all(|handle| !handle.is_finished()),
-                                "late 202 confirmations must finish with all senders still running"
-                            );
-                        }
                     }
-                    let health_started = Instant::now();
-                    let (code, body) = f.raw(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
-                    assert_eq!(code, 200, "health during load: {body}");
-                    let elapsed = health_started.elapsed();
-                    health_max = health_max.max(elapsed);
-                    assert!(
-                        elapsed < Duration::from_secs(5),
-                        "health stalled for {elapsed:?}"
-                    );
-                    health_count += 1;
-                    std::thread::sleep(Duration::from_millis(100));
                 }
-                let late_claim = late_claim.expect("no timer-driven late handoff during load");
-                let reports: Vec<_> = handles
-                    .into_iter()
-                    .map(|handle| handle.join().expect("sender failed"))
-                    .collect();
-                (
-                    reports,
-                    confirmation_sender.counts,
-                    late_claim,
-                    late_age.unwrap(),
-                    health_count,
-                    health_max,
-                )
-            });
+                let health_started = Instant::now();
+                let (code, body) = f.raw(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                assert_eq!(code, 200, "health during load: {body}");
+                let elapsed = health_started.elapsed();
+                health_max = health_max.max(elapsed);
+                assert!(
+                    elapsed < Duration::from_secs(5),
+                    "health stalled for {elapsed:?}"
+                );
+                health_count += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let late_claim = late_claim.expect("no timer-driven late handoff during load");
+            poll_quit.store(true, Ordering::Release);
+            let status_polls = poller.join().expect("status poller failed");
+            let reports: Vec<_> = handles
+                .into_iter()
+                .map(|handle| handle.join().expect("sender failed"))
+                .collect();
+            (
+                reports,
+                confirmation_sender.counts,
+                late_claim,
+                late_age.unwrap(),
+                health_count,
+                health_max,
+                status_polls,
+            )
+        });
         eprintln!("LOGGING_SUSTAINED level={logging_level}");
+        status_polls.report();
+        assert_eq!(
+            status_polls.busy, 0,
+            "ordinary status polling must not saturate the pool"
+        );
+        assert_eq!(
+            status_polls.unavailable, 0,
+            "healthy loaded status reads must remain available"
+        );
         let load_seconds = started.elapsed().as_secs_f64();
         let mut counts = confirmations;
         let mut initial_202 = 0;
