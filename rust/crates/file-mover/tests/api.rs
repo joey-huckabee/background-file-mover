@@ -7272,6 +7272,55 @@ mod sustained_sender_load {
         busy: u64,
         limited: u64,
     }
+    struct StatusPolls {
+        latencies: Vec<Duration>,
+        busy: usize,
+        unavailable: usize,
+    }
+    impl StatusPolls {
+        fn report(&mut self) {
+            assert!(!self.latencies.is_empty(), "status poller did not run");
+            self.latencies.sort_unstable();
+            eprintln!("SUSTAINED_STATUS_POLL samples={} service_busy={} storage_unavailable={} p50_seconds={:.6} p95_seconds={:.6} p99_seconds={:.6} max_seconds={:.6}",
+                self.latencies.len(), self.busy, self.unavailable,
+                percentile(&self.latencies, 50).as_secs_f64(), percentile(&self.latencies, 95).as_secs_f64(),
+                percentile(&self.latencies, 99).as_secs_f64(), self.latencies.last().unwrap().as_secs_f64());
+        }
+    }
+    fn percentile(sorted: &[Duration], percent: usize) -> Duration {
+        sorted[(sorted.len() * percent).div_ceil(100).saturating_sub(1)]
+    }
+    fn poll_status(address: SocketAddr, id: &str, quit: &AtomicBool, abort: &AtomicBool) -> StatusPolls {
+        // One bounded client, independent of the monitor/senders. Fifty ms
+        // between replies avoids intentionally saturating the reader pool.
+        let request = format!("GET /api/v2/jobs/{id} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut polls = StatusPolls { latencies: Vec::new(), busy: 0, unavailable: 0 };
+        while !quit.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            let (code, body) = exchange(address, request.as_bytes());
+            let elapsed = started.elapsed();
+            assert!(polls.latencies.len() < 4096, "status latency sample budget exhausted");
+            polls.latencies.push(elapsed);
+            polls.busy += usize::from(body["error"] == "service_busy");
+            polls.unavailable += usize::from(body["error"] == "storage_unavailable");
+            if code != 200 || elapsed >= Duration::from_secs(2) {
+                polls.report();
+                panic!("ordinary status poll failed: job={id} http={code} elapsed={elapsed:?} body={body}");
+            }
+            assert_eq!(body["job_id"], id);
+            assert_eq!(body["state"], "Committed");
+            assert!(handed_off(&body));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        polls
+    }
+    #[test]
+    fn latency_percentiles_use_nearest_rank() {
+        let sorted: Vec<_> = (1..=10).map(Duration::from_millis).collect();
+        assert_eq!(percentile(&sorted, 50), Duration::from_millis(5));
+        assert_eq!(percentile(&sorted, 95), Duration::from_millis(10));
+        assert_eq!(percentile(&sorted, 99), Duration::from_millis(10));
+    }
     struct Sender<'a> {
         address: SocketAddr,
         finish_by: Instant,
@@ -7387,9 +7436,17 @@ mod sustained_sender_load {
         let started = Instant::now();
         let load_until = started + LOAD;
         let address = f.address;
-        let (reports, confirmations, late_claim, late_age, health_count, health_max) =
+        let (reports, confirmations, late_claim, late_age, health_count, health_max, mut status_polls) =
             std::thread::scope(|scope| {
                 let _abort_on_exit = AbortOnDrop(abort.clone());
+                let poll_quit = Arc::new(AtomicBool::new(false));
+                let _stop_poller = AbortOnDrop(poll_quit.clone());
+                let poller = {
+                    let quit = poll_quit.clone();
+                    let abort = abort.clone();
+                    let id = seed_id.clone();
+                    scope.spawn(move || poll_status(address, &id, &quit, &abort))
+                };
                 let mut handles = Vec::new();
                 for jobs in inputs.into_iter().take(senders) {
                     let (abort, released, seed, seed_id) = (
@@ -7466,6 +7523,7 @@ mod sustained_sender_load {
                 let mut last_claim_progress = None;
                 let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
                 while Instant::now() < load_until {
+                    assert!(!poller.is_finished(), "status poller exited during load");
                     assert!(
                         handles.iter().all(|handle| !handle.is_finished()),
                         "sender exited during load"
@@ -7573,6 +7631,8 @@ mod sustained_sender_load {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 let late_claim = late_claim.expect("no timer-driven late handoff during load");
+                poll_quit.store(true, Ordering::Release);
+                let status_polls = poller.join().expect("status poller failed");
                 let reports: Vec<_> = handles
                     .into_iter()
                     .map(|handle| handle.join().expect("sender failed"))
@@ -7584,9 +7644,13 @@ mod sustained_sender_load {
                     late_age.unwrap(),
                     health_count,
                     health_max,
+                    status_polls,
                 )
             });
         eprintln!("LOGGING_SUSTAINED level={logging_level}");
+        status_polls.report();
+        assert_eq!(status_polls.busy, 0, "ordinary status polling must not saturate the pool");
+        assert_eq!(status_polls.unavailable, 0, "healthy loaded status reads must remain available");
         let load_seconds = started.elapsed().as_secs_f64();
         let mut counts = confirmations;
         let mut initial_202 = 0;
