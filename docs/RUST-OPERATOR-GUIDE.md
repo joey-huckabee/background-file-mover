@@ -716,6 +716,41 @@ The API exposes optional `details.private_leftovers` entries (`file_id` and
 `folder_path`) and a nonzero `private_leftovers_count` on job-list items. Older
 jobs and jobs without observations omit these fields.
 
+## Database display readers
+
+`database_readers` sets the number of read-only SQLite connections used for
+job status/detail, history, retention and file-name search. The pool is always
+on: omission selects **2** readers; allowed values are **1–8**. Add this setting
+to the existing service JSON configuration and restart after changing it:
+
+```json
+{
+  "database_readers": 2
+}
+```
+
+Display requests go directly to these readers, isolated from the single writer's
+claim and delivery queue. Each request uses one consistent read transaction;
+its results are for display only. Operator/admin actions and every read that
+authorizes an effect still go through the writer. Settings and SSE progress
+snapshots remain in memory. This setting does not increase delivery concurrency
+or change producer admission fairness.
+
+Reader connections open after guarded state validation. If any reader cannot
+open or validate, startup fails with an error such as
+`database reader 0 open or validation failed`; there is no fallback to the writer.
+State must still be on a supported private local filesystem, never NFS.
+
+For a display read, `503 service_busy` means the bounded read pool cannot accept
+more work. `503 storage_unavailable` means the read could not complete, for
+example because its two-second request deadline expired or a database read
+failed. Active transactions have a one-second cancellation budget. These replies
+do not themselves prove database corruption. Back off and retry the display
+read; recurring failures need investigation. They do not authorize retrying an
+operator action as though it were a read. See the
+[read-pool design](DATABASE-READ-POOL-DESIGN.md) and
+[measured results and limits](RUST-INCREMENT-173.md).
+
 ## Delivery speed settings: parallel delivery and copy buffer
 
 Three optional settings in the service configuration file (the same JSON file
