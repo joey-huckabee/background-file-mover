@@ -510,7 +510,8 @@ mod tests {
             };
             command.accept(&submission, &context).unwrap();
         }));
-        let query = || Query::Page { bound: None,
+        let query = || Query::Page {
+            bound: None,
             cursor: 0,
             limit: 256,
             descending: false,
@@ -545,7 +546,8 @@ mod tests {
         );
         assert!(matches!(
             reader.query(
-                Query::Page { bound: None,
+                Query::Page {
+                    bound: None,
                     cursor: 0,
                     limit: 0,
                     descending: false
@@ -558,7 +560,8 @@ mod tests {
         assert!(matches!(
             reader
                 .query(
-                    Query::Page { bound: None,
+                    Query::Page {
+                        bound: None,
                         cursor: 0,
                         limit: 1,
                         descending: false
@@ -571,7 +574,8 @@ mod tests {
         assert!(matches!(
             reader
                 .query(
-                    Query::Search { bound: None,
+                    Query::Search {
+                        bound: None,
                         needle: "data".into(),
                         before: i64::MAX,
                         until: 0
@@ -641,12 +645,24 @@ mod tests {
         let writer = Store::open(f.db()).unwrap();
         let mut reader = Reader::open(&writer.read_context().unwrap()).unwrap();
         for query in [
-            Query::Page { bound: Some("foreign-instance".into()), cursor: 0, limit: 0, descending: false },
-            Query::Search { bound: Some("foreign-instance".into()), needle: String::new(), before: 0, until: 0 },
+            Query::Page {
+                bound: Some("foreign-instance".into()),
+                cursor: 0,
+                limit: 0,
+                descending: false,
+            },
+            Query::Search {
+                bound: Some("foreign-instance".into()),
+                needle: String::new(),
+                before: 0,
+                until: 0,
+            },
         ] {
-            assert!(matches!(reader.query(query, &budget()).unwrap(), Snapshot::InvalidCursor));
+            assert!(matches!(
+                reader.query(query, &budget()).unwrap(),
+                Snapshot::InvalidCursor
+            ));
             assert!(reader.healthy());
         }
     }
-
 }

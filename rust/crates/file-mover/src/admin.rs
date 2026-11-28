@@ -958,7 +958,11 @@ async fn search(
         Ok(request) => request,
         Err(reply) => return reply,
     };
-    from_operator(display.reply(crate::display::Request::Search(request)).await)
+    from_operator(
+        display
+            .reply(crate::display::Request::Search(request))
+            .await,
+    )
 }
 
 fn from_operator(response: crate::Response) -> Reply {
