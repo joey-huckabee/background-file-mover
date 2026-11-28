@@ -70,11 +70,13 @@ impl Store {
 pub enum Query {
     Status(i64),
     Page {
+        bound: Option<String>,
         cursor: i64,
         limit: usize,
         descending: bool,
     },
     Search {
+        bound: Option<String>,
         needle: String,
         before: i64,
         until: i64,
@@ -84,6 +86,7 @@ pub enum Query {
     LongSql,
 }
 pub enum Snapshot {
+    InvalidCursor,
     Status(Option<Box<JobStatus>>),
     Page {
         instance: String,
@@ -313,10 +316,14 @@ fn run(
             retention::snapshot_in(tx, limits, id, &check)?.map(Box::new),
         )),
         Query::Page {
+            bound,
             cursor,
             limit,
             descending,
         } => {
+            if bound.as_ref().is_some_and(|bound| *bound != instance) {
+                return Ok(Snapshot::InvalidCursor);
+            }
             if !(1..=256).contains(&limit) {
                 return Err(StoreError::InvalidContext);
             }
@@ -343,10 +350,14 @@ fn run(
             })
         }
         Query::Search {
+            bound,
             needle,
             before,
             until,
         } => {
+            if bound.as_ref().is_some_and(|bound| *bound != instance) {
+                return Ok(Snapshot::InvalidCursor);
+            }
             if needle.is_empty() || until < 0 || before <= until {
                 return Err(StoreError::InvalidContext);
             }
@@ -499,7 +510,7 @@ mod tests {
             };
             command.accept(&submission, &context).unwrap();
         }));
-        let query = || Query::Page {
+        let query = || Query::Page { bound: None,
             cursor: 0,
             limit: 256,
             descending: false,
@@ -534,7 +545,7 @@ mod tests {
         );
         assert!(matches!(
             reader.query(
-                Query::Page {
+                Query::Page { bound: None,
                     cursor: 0,
                     limit: 0,
                     descending: false
@@ -547,7 +558,7 @@ mod tests {
         assert!(matches!(
             reader
                 .query(
-                    Query::Page {
+                    Query::Page { bound: None,
                         cursor: 0,
                         limit: 1,
                         descending: false
@@ -560,7 +571,7 @@ mod tests {
         assert!(matches!(
             reader
                 .query(
-                    Query::Search {
+                    Query::Search { bound: None,
                         needle: "data".into(),
                         before: i64::MAX,
                         until: 0
@@ -624,4 +635,18 @@ mod tests {
         ));
         assert!(reader.healthy());
     }
+    #[test]
+    fn foreign_cursor_is_rejected_in_snapshot_before_page_or_search_work() {
+        let f = Fixture::new();
+        let writer = Store::open(f.db()).unwrap();
+        let mut reader = Reader::open(&writer.read_context().unwrap()).unwrap();
+        for query in [
+            Query::Page { bound: Some("foreign-instance".into()), cursor: 0, limit: 0, descending: false },
+            Query::Search { bound: Some("foreign-instance".into()), needle: String::new(), before: 0, until: 0 },
+        ] {
+            assert!(matches!(reader.query(query, &budget()).unwrap(), Snapshot::InvalidCursor));
+            assert!(reader.healthy());
+        }
+    }
+
 }
