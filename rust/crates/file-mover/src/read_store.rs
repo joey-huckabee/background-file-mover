@@ -700,12 +700,12 @@ mod tests {
             Err(Error::GuardUnavailable)
         ));
         for query in [
-            Query::Page {
+            Query::Page { bound: None,
                 cursor: 0,
                 limit: 1,
                 descending: false,
             },
-            Query::Search {
+            Query::Search { bound: None,
                 needle: "data".into(),
                 before: i64::MAX,
                 until: 0,
@@ -781,4 +781,71 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read_link(sidecar).unwrap(), PathBuf::from("foreign"));
     }
+    #[test]
+    fn async_display_reads_complete_while_the_writer_owner_is_stalled() {
+        let f = Fixture::new(2);
+        let writer = f.writer();
+        let submission = mover_core::Submission::new("g", "display", "/source/current",
+            vec![mover_core::FileSpec::new("data", None).unwrap()]).unwrap();
+        writer.accept(&submission, &mover_store::AcceptanceContext {
+            source_root_id: "source".into(), source_root_path: "/source".into(),
+            source_relative_directory: "current".into(), destination_path: "/destination".into(),
+            destination_binding: None, missing_retry_seconds: 300,
+            policy: mover_core::DeliveryPolicy { destination_id: "destination".into(), group_by_generator: false, delete_source_after_commit: false },
+        }).unwrap();
+        let pool = f.pool();
+        let source = f.root.join("source");
+        fs::create_dir(&source).unwrap();
+        let area = source.join(".file-mover");
+        fs::create_dir(&area).unwrap();
+        for path in [&source, &area] { fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap(); }
+        let lock = area.join(mover_fs::COORDINATOR_LOCK);
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        let space = crate::source_space::Monitor::start(Default::default(),
+            Arc::new(mover_fs::LocalClaimLock::acquire(source.to_str().unwrap()).unwrap()),
+            Arc::new(AtomicBool::new(false))).unwrap();
+        let display = crate::display::Reads::new(pool.handle.clone(), space.handle.clone());
+        let (entered, reached) = mpsc::sync_channel(1);
+        let (release, wait) = mpsc::sync_channel(1);
+        let wait = Mutex::new(wait);
+        writer.set_change_listener(move || {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        });
+        std::thread::scope(|scope| {
+            struct Release(Option<mpsc::SyncSender<()>>);
+            impl Drop for Release { fn drop(&mut self) { if let Some(sender) = self.0.take() { let _ = sender.send(()); } } }
+            let command = scope.spawn(|| {
+                writer.enroll_source("/source", "binding", "observed")?;
+                writer.job_count()
+            });
+            // Release before scope joins even when a display assertion panics.
+            let release = Release(Some(release));
+            reached.recv_timeout(Duration::from_secs(5)).unwrap();
+            let status = block_on(display.reply(crate::display::Request::Status(1)));
+            assert_eq!(status.status, 200);
+            assert_eq!(status.job_id.as_deref(), Some("1"));
+            assert!(!status.source_paths_released);
+            assert_eq!(status.details.unwrap()["files"].as_array().unwrap().len(), 1);
+            let page = block_on(display.reply(crate::display::Request::Page(crate::PageRequest {
+                cursor: None, limit: 256, descending: false, bound: None,
+            })));
+            assert_eq!(page.status, 200);
+            assert_eq!(page.details.unwrap()["items"][0]["job_id"], "1");
+            let search = block_on(display.reply(crate::display::Request::Search(crate::SearchRequest {
+                needle: "data".into(), before: i64::MAX, until: 0, digest: "0".repeat(64), bound: None,
+            })));
+            assert_eq!(search.status, 200);
+            assert_eq!(search.details.unwrap()["job_ids"], serde_json::json!(["1"]));
+            let retention = block_on(display.reply(crate::display::Request::Retention(None)));
+            assert_eq!(retention.status, 200);
+            assert!(retention.details.as_ref().unwrap().get("source_space_admission").is_some());
+            assert_eq!(retention.details.unwrap()["configured_limits"]["max_retained_jobs"], 64);
+            assert!(!command.is_finished(), "writer must remain blocked during all display queries");
+            drop(release);
+            command.join().unwrap().unwrap();
+        });
+    }
+
 }

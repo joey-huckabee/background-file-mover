@@ -10,6 +10,7 @@ mod confirmation;
 pub mod control;
 pub mod delivery_worker;
 mod diagnostic;
+mod display;
 pub mod enrollment;
 mod http;
 pub mod ingress;
@@ -309,12 +310,6 @@ struct MissingResetInput {
     reason: String,
 }
 enum Observation {
-    Status(i64),
-    /// Admin history page (bounded; see PageRequest).
-    Page(PageRequest),
-    /// One bounded chunk of an admin file-name search (see SearchRequest).
-    Search(SearchRequest),
-    Retention(Option<i64>),
     Resume(i64, ResumeInput),
     ResetMissing(i64, MissingResetInput),
     /// Admin retry whole-request scope: instance ID and job-ID high-water mark.
@@ -355,6 +350,9 @@ struct Worker {
     readers: Option<read_store::ReadStore>,
 }
 impl Worker {
+    fn display(&self) -> display::Reads {
+        display::Reads::new(self.readers.as_ref().expect("reader pool").handle.clone(), self._source_space.handle.clone())
+    }
     fn start(
         c: &Config,
         guard: mover_fs::LocalClaimLock,
@@ -389,7 +387,6 @@ impl Worker {
             stop.clone(),
         )?;
         let admission = source_space.handle.clone();
-        let observation_admission = admission.clone();
         // Worker activity, shared by cancellation settlement and online clear.
         // Set while the claim thread processes a submission; cancellation
         // settlement reads it inside its store transaction (see Store docs).
@@ -415,20 +412,6 @@ impl Worker {
                         continue;
                     }
                     let response = match work {
-                        Observation::Status(id) => status_response(&observation_store, id),
-                        Observation::Page(request) => {
-                            page_response(&observation_store, request)
-                        }
-                        Observation::Search(request) => {
-                            search_response(&observation_store, request)
-                        }
-                        Observation::Retention(id) => {
-                            let mut response=retention_response(&observation_store,id);
-                            if id.is_none() && response.status==200 {
-                                response.details.as_mut().expect("retention details")["source_space_admission"]=observation_admission.snapshot();
-                            }
-                            response
-                        },
                         Observation::Resume(id, input) => {
                             resume_response(&observation_store, id, input)
                         }
@@ -1230,12 +1213,8 @@ fn cancellation_view(c: Option<&mover_store::Cancellation>) -> serde_json::Value
         }),
     }
 }
-fn status_response(store: &Store, id: i64) -> Response {
-    let snapshot = match store.status(id) {
-        Ok(Some(s)) => s,
-        Ok(None) => return error(404, "not_found", false, None),
-        Err(_) => return error(503, "storage_unavailable", true, Some(id)),
-    };
+fn status_response(snapshot: Option<Box<mover_store::JobStatus>>, id: i64) -> Response {
+    let Some(snapshot) = snapshot else { return error(404, "not_found", false, None); };
     let view = job_view(&snapshot);
     Response {
         status: 200,
@@ -1420,17 +1399,7 @@ pub(crate) fn search_cursor(instance: &str, digest: &str, until: i64, last: i64)
     format!("c1.{instance}.s.{digest}.{until}.{last}")
 }
 
-fn search_response(store: &Store, request: SearchRequest) -> Response {
-    let Ok(instance) = store.instance_id() else {
-        return error(503, "storage_unavailable", true, None);
-    };
-    if request.bound.as_ref().is_some_and(|b| *b != instance) {
-        return error(400, "invalid_cursor", false, None);
-    }
-    let chunk = match store.search_file_paths(request.needle, request.before, request.until) {
-        Ok(chunk) => chunk,
-        Err(_) => return error(503, "storage_unavailable", true, None),
-    };
+fn search_response(instance: String, chunk: mover_store::FileSearchChunk, request: SearchRequest) -> Response {
     let next = chunk
         .continue_before
         .map(|last| search_cursor(&instance, &request.digest, request.until, last));
@@ -1460,27 +1429,9 @@ pub(crate) fn history_cursor(instance: &str, descending: bool, last: i64) -> Str
     )
 }
 
-/// Bounded admin history page. Summary fields follow the frozen JobSummary
-/// shape. Action extensions report their real, unimplemented state: no
-/// cancellation was ever requested and no deletion pass exists.
-fn page_response(store: &Store, request: PageRequest) -> Response {
-    let PageRequest {
-        cursor,
-        limit,
-        descending,
-        bound,
-    } = request;
-    let Ok(instance) = store.instance_id() else {
-        return error(503, "storage_unavailable", true, None);
-    };
-    if bound.is_some_and(|b| b != instance) {
-        return error(400, "invalid_cursor", false, None);
-    }
-    let start = cursor.unwrap_or(if descending { i64::MAX } else { 0 });
-    let (rows, more) = match store.status_page(start, limit, descending) {
-        Ok(page) => page,
-        Err(_) => return error(503, "storage_unavailable", true, None),
-    };
+/// Bounded display snapshot using the frozen JobSummary shape. Action context
+/// is advisory; the command owner revalidates it before authorizing effects.
+fn page_response(instance: String, rows: Vec<(i64, mover_store::JobStatus)>, more: bool, descending: bool) -> Response {
     let next = if more {
         rows.last()
             .map(|(id, _)| history_cursor(&instance, descending, *id))
@@ -1852,12 +1803,8 @@ fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
-fn retention_response(store: &Store, id: Option<i64>) -> Response {
-    let r = match store.retention(id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return error(404, "not_found", false, None),
-        Err(_) => return error(503, "storage_unavailable", true, id),
-    };
+fn retention_response(snapshot: Option<Box<mover_store::RetentionSnapshot>>, id: Option<i64>) -> Response {
+    let Some(r) = snapshot else { return error(404, "not_found", false, None); };
     let limits=r.configured_limits.map(|(jobs,bytes)|serde_json::json!({"max_retained_jobs":jobs,"max_reserved_bytes":bytes.to_string()}));
     let headroom = if id.is_none() {
         r.configured_limits.map(|(jobs,bytes)|serde_json::json!({"new_job_slots":jobs.saturating_sub(r.jobs),"source_bytes":u128::from(bytes).saturating_sub(r.source_reserved_bytes).to_string(),"destination_bytes":u128::from(bytes).saturating_sub(r.destination_reserved_bytes).to_string(),"over_limit":r.jobs>jobs || r.source_reserved_bytes>u128::from(bytes) || r.destination_reserved_bytes>u128::from(bytes)}))
@@ -2013,11 +1960,13 @@ async fn submission_reply(
         )
     })
 }
+#[allow(clippy::too_many_arguments)]
 async fn connection(
     mut stream: ingress::Stream,
     c: Arc<Config>,
     sender: mpsc::SyncSender<Work>,
     observer: mpsc::SyncSender<OperatorWork>,
+    display: display::Reads,
     admission: source_space::Handle,
     audience: ingress::Audience,
     lease: Option<reload::Lease>,
@@ -2060,7 +2009,7 @@ async fn connection(
                     } else if !r.body.is_empty() {
                         error(400, "unexpected_body", false, None)
                     } else {
-                        operator_reply(&observer, Observation::Retention(None)).await
+                        display.reply(display::Request::Retention(None)).await
                     }
                 } else if r.head.target.starts_with(b"/api/v2/jobs/") {
                     let target = &r.head.target[13..];
@@ -2093,62 +2042,58 @@ async fn connection(
                                 .filter(|id| *id > 0 && id.to_string() == s)
                         });
                         if let Some(id) = id {
-                            let work = if resume {
-                                serde_json::from_slice::<ResumeInput>(&r.body)
-                                    .map(|input| Observation::Resume(id, input))
-                            } else if reset_missing {
-                                serde_json::from_slice::<MissingResetInput>(&r.body)
-                                    .map(|input| Observation::ResetMissing(id, input))
-                            } else if retention {
-                                Ok(Observation::Retention(Some(id)))
+                            if !control {
+                                display.reply(if retention { display::Request::Retention(Some(id)) } else { display::Request::Status(id) }).await
                             } else {
-                                Ok(Observation::Status(id))
-                            };
-                            if let Ok(work) = work {
-                                let command_id = match &work {
-                                    Observation::Resume(_, input) => Some(&input.command_id),
-                                    Observation::ResetMissing(_, input) => Some(&input.command_id),
-                                    Observation::Status(_)
-                                    | Observation::Retention(_)
-                                    | Observation::Page(..)
-                                    | Observation::Search(..)
-                                    | Observation::RetryScope
-                                    | Observation::Retry(..)
-                                    | Observation::Cancel(..)
-                                    | Observation::Clear(..)
-                                    | Observation::DeletePreview(..)
-                                    | Observation::DeleteStart { .. } => None,
-                                };
-                                let key_conflict = command_id.is_some_and(|id| {
-                                    r.head
-                                        .headers
-                                        .get("idempotency-key")
-                                        .is_some_and(|key| key.as_slice() != id.as_bytes())
-                                });
-                                if key_conflict {
-                                    error(400, "idempotency_key_conflict", false, Some(id))
+                                let work = if resume {
+                                    serde_json::from_slice::<ResumeInput>(&r.body)
+                                        .map(|input| Observation::Resume(id, input))
                                 } else {
-                                    let (reply, result) = oneshot::channel();
-                                    if observer.try_send((work, reply)).is_err() {
-                                        error(503, "service_busy", true, None)
+                                    serde_json::from_slice::<MissingResetInput>(&r.body)
+                                        .map(|input| Observation::ResetMissing(id, input))
+                                };
+                                if let Ok(work) = work {
+                                    let command_id = match &work {
+                                        Observation::Resume(_, input) => Some(&input.command_id),
+                                        Observation::ResetMissing(_, input) => Some(&input.command_id),
+                                        Observation::RetryScope
+                                        | Observation::Retry(..)
+                                        | Observation::Cancel(..)
+                                        | Observation::Clear(..)
+                                        | Observation::DeletePreview(..)
+                                        | Observation::DeleteStart { .. } => None,
+                                    };
+                                    let key_conflict = command_id.is_some_and(|id| {
+                                        r.head
+                                            .headers
+                                            .get("idempotency-key")
+                                            .is_some_and(|key| key.as_slice() != id.as_bytes())
+                                    });
+                                    if key_conflict {
+                                        error(400, "idempotency_key_conflict", false, Some(id))
                                     } else {
-                                        match timeout(Duration::from_secs(2), result).await {
-                                            Ok(Ok(r)) => r,
-                                            _ => error(503, "storage_unavailable", true, Some(id)),
+                                        let (reply, result) = oneshot::channel();
+                                        if observer.try_send((work, reply)).is_err() {
+                                            error(503, "service_busy", true, None)
+                                        } else {
+                                            match timeout(Duration::from_secs(2), result).await {
+                                                Ok(Ok(r)) => r,
+                                                _ => error(503, "storage_unavailable", true, Some(id)),
+                                            }
                                         }
                                     }
+                                } else {
+                                    error(
+                                        400,
+                                        if reset_missing {
+                                            "invalid_missing_reset"
+                                        } else {
+                                            "invalid_resume"
+                                        },
+                                        false,
+                                        Some(id),
+                                    )
                                 }
-                            } else {
-                                error(
-                                    400,
-                                    if reset_missing {
-                                        "invalid_missing_reset"
-                                    } else {
-                                        "invalid_resume"
-                                    },
-                                    false,
-                                    Some(id),
-                                )
                             }
                         } else {
                             error(400, "invalid_job_id", false, None)
@@ -2652,6 +2597,7 @@ async fn serve_inner(
                 });
                 let admin = bound.admin.clone();
                 let observer = worker.observer.as_ref().unwrap().clone();
+                let display = worker.display();
                 let future = Box::pin(async move {
                     let _close = close;
                     if tokio::time::Instant::now() >= tls_deadline {
@@ -2664,7 +2610,7 @@ async fn serve_inner(
                         return;
                     };
                     let _ = handshake_done.send(());
-                    admin::connection(stream, admin, observer, Box::new(release)).await;
+                    admin::connection(stream, admin, observer, display, Box::new(release)).await;
                 });
                 let _ = pool.try_spawn(Box::pin(TlsJob {
                     future,
@@ -2725,6 +2671,7 @@ async fn serve_inner(
             let c = c.clone();
             let sender = worker.sender.as_ref().unwrap().clone();
             let observer = worker.observer.as_ref().unwrap().clone();
+            let display = worker.display();
             let admission = worker._source_space.handle.clone();
             if let Some(manager) = tls_manager {
                 let ingress::Stream::Tcp(stream) = stream else {
@@ -2790,6 +2737,7 @@ async fn serve_inner(
                                 c,
                                 sender,
                                 observer,
+                                display,
                                 admission,
                                 audience,
                                 Some(lease),
@@ -2811,7 +2759,7 @@ async fn serve_inner(
                     let _permit = permit;
                     let _producer_permit = producer_permit;
                     let _network_permit = network_permit;
-                    connection(stream, c, sender, observer, admission, audience, None).await;
+                    connection(stream, c, sender, observer, display, admission, audience, None).await;
                 });
             }
         }
