@@ -847,12 +847,18 @@ mod tests {
                 }
             }
             let command = scope.spawn(|| {
-                writer.enroll_source("/source", "binding", "observed")?;
+                // Enrollment refuses once jobs exist and cannot trigger this
+                // listener. A first missing observation commits an actual row.
+                assert!(!writer.note_missing(1, 0, 100)?);
+                // The operation's reply precedes listener notification. Queue
+                // another writer read so this thread stays blocked as well.
                 writer.job_count()
             });
             // Release before scope joins even when a display assertion panics.
             let release = Release(Some(release));
-            reached.recv_timeout(Duration::from_secs(5)).unwrap();
+            reached
+                .recv_timeout(Duration::from_secs(5))
+                .expect("missing observation must enter the writer change listener");
             let status = block_on(display.reply(crate::display::Request::Status(1)));
             assert_eq!(status.status, 200);
             assert_eq!(status.job_id.as_deref(), Some("1"));
@@ -901,7 +907,7 @@ mod tests {
                 "writer must remain blocked during all display queries"
             );
             drop(release);
-            command.join().unwrap().unwrap();
+            assert_eq!(command.join().unwrap().unwrap(), 1);
         });
     }
 }
