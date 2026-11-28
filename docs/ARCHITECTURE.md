@@ -3,8 +3,8 @@
 ![Background File Mover runtime architecture](ARCHITECTURE.svg)
 
 Snapshot updated 2026-11-28 for the [read-pool design](DATABASE-READ-POOL-DESIGN.md)
-implementation. Coordinator runtime/qualification checks for display dispatch
-remain pending.
+implementation. See [increment 173](RUST-INCREMENT-173.md) for the coordinator's
+local measurements, reported SLES CI status and qualification limits.
 Update the SVG when listeners, routes, storage or ownership change. Solid shapes
 are implemented; dashed shapes are planned or alternative. This diagram describes
 the design; it does not claim release readiness. All eight FR release gates remain open.
@@ -53,10 +53,13 @@ identity. The public request deadline remains two seconds; active reads get a
 one-second cancellation budget. Settings and SSE progress snapshots remain in
 memory. Query results are for display only and never authorize an action.
 
-A separate sustained-load test change adds a serial status poller reporting
-p50/p95/p99/max latency, service_busy and storage_unavailable counts. Ordinary loaded polling
+The sustained-load test includes a serial status poller reporting p50/p95/p99/max
+latency, service_busy and storage_unavailable counts. Ordinary loaded polling
 must return successful status within two seconds with both refusal counts zero;
-deliberate saturation may return service_busy. No local results are claimed here.
+deliberate saturation may return service_busy. The coordinator's WSL comparison
+recorded no storage_unavailable over about 3,280 after-change samples in four
+runs; a fifth run failed in the separate producer lane. See
+[increment 173](RUST-INCREMENT-173.md) for the full comparison and limits.
 
 ## Ownership
 
