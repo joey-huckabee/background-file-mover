@@ -1,8 +1,8 @@
 # Bounded FIFO producer admission
 
-Design draft, requested 2026-11-28. **Review and user approval are required
-before implementation.** This document proposes scheduling changes only; it
-implements nothing and does not close any release gate.
+Design requested 2026-11-28; user decisions recorded below on the same date.
+**The revised design still requires review before implementation.** This
+document proposes scheduling changes only; it implements nothing and does not close any release gate.
 
 ## Scope and evidence
 
@@ -29,15 +29,58 @@ commands nor any read authorizing effects moves to ReadStore. Query-side results
 may only be displayed. The [read-pool boundary](DATABASE-READ-POOL-DESIGN.md)
 and display reply shapes remain unchanged.
 
-## Recommended policy and resource budget
+## Approved policy and resource budget
 
-Use **one FIFO, no replay priority**, with **five waiting entries and one active
-producer request**. Fixed constants, not new configuration, keep the policy
-small enough to qualify. Five waiting plus one executing matches the existing
-six producer connection permits; increasing the queue beyond this would mostly
-retain work after callers have gone away. The global eight connection permits,
-operator reservation, admin limits and two TLS executor threads remain unchanged.
-No new connection, worker thread or unbounded waiting task is created.
+**User decisions, 2026-11-28:** five waiting plus one active producer request;
+eight-second queue residence within the unchanged ten-second request deadline;
+FIFO with a bounded Ready202 replay credit from the start; a one-second retry
+hint on admission service_busy; reserved TLS capacity for admin and independent
+operator capacity; removal-only replay exclusion; the fairness scope below.
+Operator actions remain on the writer, unchanged.
+
+Five waiting plus one executing matches the existing six producer connection
+permits. Fixed constants, not new configuration, keep the policy small enough to
+qualify. There is one bounded ticket set, not five places per lane. FIFO applies
+within normal and replay classes, with at most one Ready202 replay overtaking
+before each normal dispatch, as specified below. No overflow waiting tasks.
+
+### Exact connection and TLS execution budgets
+
+Keep **8 global connection permits**, at most **6 producer connections**, at most
+**4 admin connections**, and a **7-connection combined producer/admin cap**,
+leaving **1 exclusively for the private operator**. The operator is a private
+Unix-socket audience on the main runtime, not TLS: it needs no TLS job slot and
+must never depend on the TLS executor to accept or answer. Do not add an operator
+HTTPS audience or let a producer consume its global connection reservation.
+
+Change the TLS job budget explicitly from today's shared six request slots plus
+two stream slots to **10 total queued/running TLS jobs**, partitioned:
+
+| TLS job class | Hard limit | Who can use it |
+|---|---|---|
+| Producer request | 6 | Producer listener only; includes FIFO waiting and actual running work |
+| Admin request/handshake | 2 | Admin listener only; producers cannot borrow these slots |
+| Admin SSE stream | 2 | Existing authenticated stream transition only; neither request class can borrow these slots |
+
+There remain **2 executor OS threads**. Bound each executor queue at **5** and
+the sum of queued/running jobs at **10**, with role permits held through actual
+future exit/drop. Select request class from the already separate listener before
+TLS dispatch, not from unauthenticated headers. Admin takes an admin-request
+permit even for its handshake. An SSE upgrade takes its dedicated stream permit
+before relinquishing the admin-request permit; the total budget still applies,
+and failed upgrades retain/release ownership correctly. No uncounted handoff or
+nested detached TLS task is allowed. A producer can't take more than six jobs,
+even if timed-out handlers or non-yielding futures have not actually exited.
+
+Thus six queued/running producers cannot exhaust the TLS queue/job budget for
+admin; two admin request slots remain protected. The operator's reserved global
+slot and separate runtime provide its isolation rather than an unused fictitious
+operator TLS slot. Existing four-browser/global connection limits still apply:
+this is capacity isolation from producers, not a guarantee against admin-only
+saturation or arbitrary CPU stalls. Two fixed TLS threads are not a CPU quota.
+No new thread or dependency is proposed. This bounded increase in retained TLS
+jobs must be covered by updated executor budget/lifetime tests before enabling
+producer waiting.
 
 A request enters only after existing framing, authorization, body validation,
 header/body binding and configured source-scope checks. An entry contains the
@@ -107,55 +150,120 @@ again before Store admission or effects. Keep certificate expiry/chain/generator
 policy generation and `Lifecycle::while_running` admission checks on the effect
 path. Final start authorization must use the lifecycle admission barrier for
 all transports, including HTTP/UDS with no TLS lease; a stop-check followed by
-an unprotected start is insufficient. Enqueue is not TLS policy admission. A queued old-policy request cannot
+an unprotected start is insufficient. Enqueue is not TLS policy admission.
+A queued old-policy request cannot
 outlive reload draining and gain authority. A source-space deferral finishes the
 old attempt and must requeue at the tail with renewed lease admission; it cannot
 keep its position or bypass the FIFO on the second attempt.
 
-## Replay priority and custody exclusion
+## Bounded replay credit and custody exclusion
 
-Recommendation: **no priority lane and no speculative Store lookup before
-queueing**. Ready202 replays join the same FIFO as new and unfinished requests.
-One file's replay is often cheaper than a new claim, but a 256-file replay still
-needs many supervised validations. Giving all Ready202 jobs priority would let
-frequent confirmation traffic starve new files. Separate lanes need weighted
-scheduling, classification races and another saturation policy. FIFO removes
-overtaking without either complication.
+**Approved: at most one completed-job Ready202 replay may go ahead of each
+normal claim.** Use the same five-entry bounded ticket set with two logical
+classes. New and unfinished requests, including unknown classification, are
+normal. Each class preserves enqueue-ticket order. A global credit starts at
+one; if both classes are waiting, dispatch the oldest replay only when credit
+is available, spending it. Once spent, the next eligible normal request must
+run before another replay may overtake it. Each normal dispatch replenishes
+exactly one credit; credits never accumulate. If only one class is waiting,
+serve it in FIFO order without inventing work. Serving replays while no normal
+waits does not replenish credit. Expiry/cancellation does not replenish credit;
+a normal dispatch does. Timer passes occur after either class as below.
+A newly arriving replay can therefore overtake a waiting normal request only
+within that one-credit rule; a flood cannot postpone the oldest normal dispatch
+through repeated credit resets. No credit is granted per client or per replay.
 
-A ReadStore lookup must never authorize a 202 or choose a path that skips
-validation. A future priority experiment could use a bounded writer lookup only
-as a hint, followed by full authoritative checks on execution. It is unnecessary
-for this proposal and would add writer traffic before admission. Even a writer
-Ready202 lookup is not itself sufficient custody proof. No request coalescing,
-shared reply cache, UUID deduplication queue or special completed-job fast path
-is proposed. Conflicting requests still get the existing conflict result in the
-contract's order, once executed.
+Classification is a bounded **writer-side hint**, never a ReadStore query or a
+202 authorization. After an authenticated, structurally valid request obtains a
+ticket, asynchronously submit one narrow lookup to the existing writer. It may
+mark the queued ticket replay-eligible only for a still-tracked, exactly matching
+request whose authoritative handoff is Ready202. No separate classification
+queue, thread or unbounded Store caller is allowed. A fixed five-permit
+classification budget covers queued/running lookups through actual writer
+completion, not just ticket lifetime. Expiring a ticket cannot free a lookup
+permit early. Use bounded nonblocking writer enqueue and existing oneshot replies;
+no detached waiter tasks. A ticket without a lookup permit stays normal. Do not call synchronous `Store::call` on a TLS executor or the
+reactor. Busy/error/no reply leaves the ticket normal, with unchanged expiry.
+The consumer does not wait for classification and no lookup extends a deadline.
+
+A hint updates class under the ticket lock only while Queued. A late result
+cannot revive a retired ticket, change its enqueue sequence, or affect Started
+work. Within the replay class choose the lowest enqueue ticket currently marked
+eligible. No precheck result is exposed to the caller; execution repeats exact
+immutable comparison, source scope, custody and all contract-order checks on
+the writer/claim path. A job cleared or changed after classification receives
+its current authoritative result. No request coalescing or cached receipt is
+introduced. This small writer lookup is the only extra pre-execution Store work;
+measure its effect on writer load and preserve query-side separation.
+
+### Measured-cost wait estimates, not guarantees
+
+Using the reviewer's WSL observations: a one-file new claim costs about
+5 × 0.15 = **0.75 s**, a one-file Ready202 replay about **0.15 s**, and a full due
+timer pass 16 × 0.15 = **2.4 s**. Ignore Store/dispatch overhead for this estimate.
+
+- **Without credit:** five new requests ahead, each followed by a due pass,
+  imply 5 × (0.75 + 2.4) = **15.75 s (about 16 s)**. This exceeds the eight-second
+  queue bound and explains why FIFO alone need not help a re-ask.
+- **With credit, oldest eligible replay, credit available:** wait for at most
+  the active one-file normal request and its pass: **3.15 s** before dispatch.
+  If credit was already spent by an active replay, then a due pass, one mandatory
+  normal and its pass may intervene: 0.15 + 2.4 + 0.75 + 2.4 = **5.7 s**.
+- **With older replay backlog:** each older replay plus mandatory normal/pass
+  pair can cost another **5.7 s**. With four older replays and an active normal,
+  a last replay can wait about 3.15 + 4 × 5.7 = **25.95 s**, allowing replacement
+  normals to arrive. Such a ticket expires at eight seconds instead. Credit
+  improves the first waiting replay, not all six recorders unconditionally.
+- **Normal-request cost of priority:** a later one-file replay plus its due pass
+  can add **2.55 s** per normal dispatch opportunity. A conservative five-normal
+  predecessor estimate can grow from 15.75 s to **28.5 s**, assuming a fresh
+  replay is available for each credit. Eight-second expiry still applies.
+
+These are bounded-work cost scenarios, not strict worst-case wall-clock bounds:
+256-file jobs, slow storage, Store delay and scheduler stalls cost more. The
+credit prevents unlimited replay overtaking of normal work, but neither class
+has a guaranteed successful 202 before expiry. Retain the 20-second realistic
+confirmation acceptance test; if it fails, bring evidence back for design review,
+not more priority or a larger timeout hidden in implementation.
 
 Retain `process`, authoritative replay comparison and
 [`validate_handoff` / `validate_existing`](../rust/crates/file-mover/src/claim_worker.rs).
 Never reopen reused original names to validate a handed-off job. Respect the
 recorded release of custody by confirmed deletion or move-mode cleanup.
 
-**Same-job exclusion is an implementation requirement, not an assumed property
-of FIFO.** Cleanup and deletion run on delivery threads today. The existing
-validator rechecks `retained_copy_released` when removal races a child failure;
-claim-thread serialization alone does not exclude those other threads.
-Before replay custody child operations, acquire the shared per-job
-`ActiveJobs::enter` token already used by deletion/cleanup. Perform fresh writer
-checks after acquiring it. If another owner holds it, return retryable
-`503 handoff_pending`; do not wait holding the claim thread or manufacture a 202.
-Hold the token and instance ownership through the last real child exit and
-required receipt checks. Release it on all error paths. Do not hold a SQLite
-transaction open around child I/O. If a token covers normal delivery as well,
-that can transiently defer replay; do not bypass it to improve measurements.
+**Same-job exclusion is against source removal/deletion only. Do not reuse
+`ActiveJobs::enter`: normal delivery holds that token for its whole duration.**
+A recorder whose 202 was lost must still get a fully validated 202 while its
+potentially long delivery is reading the retained source.
 
-Operator scheduling/authorization remains on the writer; this token only
-excludes overlapping same-job effects. Keep history-clear and cancellation
-checks, the existing global `claim_active` signal, and fresh cleanup eligibility
-checks after token acquisition. No clear/reconstruction or stale receipt may
-revive forgotten ownership. Integration must test both orderings of replay
-versus removal; it must not silently weaken this exclusion if adapting the
-existing token needs more work.
+Introduce a separate bounded, per-job removal gate shared by replay validation
+and *all* source-removal paths (confirmed retained deletion, move-mode source
+cleanup in either worker route). A replay takes a shared validation lease;
+removal takes an exclusive lease. Normal delivery reads take neither removal
+lease nor an exclusive replay-blocking token. Use short in-memory synchronization
+and nonblocking acquisition, no mutex held across child I/O. Keep entries only
+while leases/reservations exist, with owner counts bounded by actual active
+claim/removal workers; no permanent map of historical job IDs.
+
+Acquire the appropriate lease before the first fresh writer authorization check
+for the effect, and retain it through actual child exit and receipt/result
+persistence. No read-check-then-acquire gap. Exclusive removal cannot begin while
+validation runs, and replay cannot enter a removal interval. On replay contention
+return retryable `503 handoff_pending`, never a cached 202 or recording_blocked;
+removal contention defers its existing worker iteration without marking a failed
+deletion. No thread waits for a lease while holding the claim lane. Retain
+ActiveJobs for its existing delivery/clear/cancellation purposes; this separate
+gate does not replace it or change operator command serialization.
+
+After acquiring the removal/validation lease, re-read authoritative job/custody
+state on the writer. Honor custody already given up by deletion or cleanup;
+never reopen reused original names. Keep global `claim_active`, history-clear,
+cancellation and fresh cleanup eligibility checks. All file/SQLite checks remain;
+never hold a SQLite transaction around child I/O. Clear must not race active
+replay validation; use its existing claim-active exclusion. Release leases on
+all paths after actual child exit, including stop, error and lost replies.
+Integration must test every source-removal path and both replay/removal orderings;
+no successful replay during ordinary delivery may be gated on delivery finishing.
 
 ## Timer scheduling and the precise fairness promise
 
@@ -170,8 +278,9 @@ producer is not an excuse to skip a due pass indefinitely.
 
 Scheduling promises:
 
-- An eligible queued request cannot be overtaken by a later producer ticket.
-  At most five older producer requests (including active work) can precede it;
+- An eligible queued request cannot be overtaken within its class; the only
+  cross-class exception is one Ready202 replay credit per normal dispatch.
+  At enqueue at most five older producer requests (including active work) exist;
   at most one due timer pass intervenes between consecutive producer requests.
 - Every queued request reaches Started or a terminal pre-start response within
   eight seconds of enqueue, subject to runtime scheduling. Its timeout wakeup
@@ -184,7 +293,8 @@ This is not an unconditional promise of a 202 in eight/ten/twenty seconds, nor
 per-recorder bandwidth fairness. A full queue still refuses new arrivals, and a
 caller repeatedly arriving only when full has no persistent place across retries.
 A valid request can time out before execution if preceding work is slow. With
-finite operation times and an unexpired place, later arrivals cannot displace it;
+finite operation times and an unexpired place, later same-class arrivals cannot
+displace it, and replay overtaking is credit-limited;
 with blocked I/O no successful-admission wall-clock bound is possible.
 
 Producer processing currently runs a whole job between timer passes. This
@@ -203,16 +313,16 @@ No new status/error codes or error-envelope fields. The existing
 [producer retry table](PRODUCER-QUICKSTART.md#4-retry-timing) still applies:
 usable JSON delay, then a valid Retry-After, then 5/10/20/30-second fallback;
 `retryable:false` always stops automatic retries. Queue-full/queue-expired
-`service_busy` gets the proposed one-second hint. Implementation must update the
-quickstart's statement that only 429 supplies a delay and add controlled-503
-fixtures/checker coverage. The existing contract allows integer delays for
-controlled 503s; approval is requested for this policy, not a new error code or
-weaker source-release meaning.
+`service_busy` gets the approved one-second hint. The quickstart and structural contract
+fixtures record this approved target; runtime support is still pending. The
+existing contract allows integer delays for controlled 503s; no new error code
+or weaker source-release meaning is introduced. Add runtime header/body agreement
+checks during implementation; schema fixtures alone do not prove HTTP behavior.
 
 `handoff_pending` remains necessary: an already Started request can exceed the
 original ten-second reply deadline; an unknown child/RPC receipt, changed payload
 observation, incomplete handoff or same-job custody contention can also produce
-it. FIFO only reclassifies a **known unstarted** expiry as `service_busy`; it does
+it. The scheduler only reclassifies a **known unstarted** expiry as `service_busy`; it does
 not turn uncertainty into absence, a permanent block, or success. A deadline
 racing Started returns pending if processing won, even if effects have not yet
 been observed by the handler. Status reads remain on ReadStore and do not
@@ -236,13 +346,14 @@ the new admission implementation, plus real-service regressions in
 
 | Case | Required evidence |
 |---|---|
-| FIFO / no priority | Hold active A, enqueue B–F in controlled order, include Ready202 and new jobs, then release. Start tickets in exact enqueue order; later replays cannot overtake new jobs. |
+| FIFO / replay credit | Control enqueue and classification order. Assert FIFO per class, at most one replay overtakes before each normal dispatch, no accumulated/reset credits on expiry, and normal progress under a replay flood. Exercise late classification and full queues; stale hints never authorize 202. |
 | Bound / full | Exactly five waiting entries plus one executing; the next enqueue refuses immediately with service_busy, delay 1 in JSON and header. Cancellation/expiry reclaims capacity. No overflow waiters. |
 | Timeout / dequeue race | Advance the clock past eight seconds while A is held. Expired work replies busy without Store acceptance or child effects, even when A later exits. Exercise both sides of the Queued→Started race; only Started may continue after caller timeout. |
 | Disconnect / cancellation | Drop a handler before dequeue, observe ticket retirement and no job; drop after Started, release the child and verify one durable outcome and same-ID replay. Test unobserved-close semantics without assuming rollback. |
 | Stop / reload | Queue several tickets, stop, and prove all unstarted usable replies are service_stopping and no effects start. Revoke a queued TLS lease and prove no stale admission; retain guard until actual active child exit. |
 | Timer alternation | With both sources continuously ready, observe one producer then at most one due pass; every pass uses at most 16 child ops. Include full queue, expired entries and immediate retry continuation. |
-| Replay / removal | Qualification barriers exercise replay-first and deletion/cleanup-first. Assert no same-job custody child overlap, no false blocked result, and correct replay after recorded custody release; preserve reused original names. Clear cannot win while replay holds the active token. |
+| Replay / removal | Qualification barriers exercise replay-first and every deletion/cleanup-first path. Assert no overlap of validation and removal child operations, no false blocked result, and correct replay after custody release; preserve reused originals. Clear cannot win while replay is claim-active. Pause ordinary delivery and require a full replay 202 before releasing delivery. |
+| Reserved TLS capacity | Fill producer FIFO over native HTTPS; admin sign-in and authenticated detail still succeed, and private operator health/status answers. Assert role limits 6/2/2, total TLS jobs 10, queue limits 5 each, and global/operator reservation under stuck producer jobs and SSE upgrades. No producer borrows admin capacity. |
 | Deferral | Source-space re-probe requeues at the tail with the original end-to-end deadline and fresh TLS admission. It cannot overtake a waiting ticket. |
 | Contract | Exact five-field errors, matching Retry-After/JSON delay, unchanged conflict/cancellation/size precedence and 202 custody proof. Cover native HTTPS, protected UDS and loopback test transport. |
 
@@ -289,30 +400,24 @@ required. No new NFS, production or release qualification is implied by WSL
 measurements. Long I/O, CPU starvation and full-suite host contention remain
 explicit limits, not refusal or success evidence.
 
-## Proposed rollout and decisions requested
+## Rollout and decision status
 
-1. After approval and #117/#120 integration, add the bounded FIFO state machine
-   and deterministic tests, keeping the scheduler isolated from Store semantics.
-2. Wire producer handlers and the sole claim consumer, lifecycle/lease
-   cancellation and timer alternation. Add same-job replay exclusion and its
-   deterministic removal regressions. Keep operator actions on the writer.
-   Treat these invariants as necessary before enabling the new path.
-3. Add controlled-503 retry-hint fixtures/checker coverage and update the producer
-   quickstart/operator instructions. Run the full acceptance matrix and record
-   results in a new increment before merge. No feature switch retaining a
-   second instant-refusal path is proposed.
+The decisions at the top are **approved 2026-11-28**, including bounded replay
+credit from the first implementation, the retry hint, removal-only exclusion and
+the stated fairness scope. The exact TLS partition above is the design resolution
+of the approved reservation requirement, subject to review of this revision.
+No code is authorized by treating unreviewed implementation details as settled.
 
-Approval questions (recommendations above are proposals, not recorded answers):
-
-- Approve fixed five waiting plus one active, eight-second queue residence,
-  unchanged ten-second request deadline, and one FIFO without replay priority?
-- Approve one-second retry hints for known admission service_busy, with the
-  quickstart/contract fixtures updated and all uncertainty still pending?
-- Accept the stated scope of fairness: no overtaking within accepted FIFO work,
-  bounded terminal queue outcomes and alternating timer opportunities; no
-  unconditional per-recorder success bound across retries or stalled I/O?
-- Approve shared per-job replay/removal exclusion, with retryable deferral when
-  its token is busy, while operator commands remain on the writer?
+1. After review and #117/#120 integration, add the bounded FIFO/credit state
+   machine and deterministic tests. Add bounded writer classification without
+   moving authorization or operator actions to the query side.
+2. Implement reserved TLS class budgets **before enabling producer waiting**.
+   Wire handlers, lifecycle/lease cancellation and timer alternation. Add the
+   separate removal gate and all delivery/replay/removal regressions.
+3. Implement controlled-503 retry hints with runtime header/body tests. The
+   quickstart/structural fixtures in this docs PR describe the approved target,
+   not shipped support. Update operator instructions and record full acceptance
+   results before merge. No switch retaining a second instant-refusal path.
 
 No new dependencies are proposed; std collections/synchronization and already
 pinned Tokio facilities suffice. If implementation requires a new crate, feature,
@@ -325,5 +430,5 @@ Read the current claim dispatch/consumer, process/replay gates, handoff custody
 validation, deletion/cleanup ActiveJobs usage, TLS handshake watch and reload
 lease admission, missing-retry scheduling, producer contract/quickstart and the
 analysis/increment evidence cited above. Local document checks cover links,
-trace consistency and whitespace only. No code, Rust build, real-service run,
+trace consistency and whitespace only. No runtime code, Rust build, real-service run,
 SLES gate, installation or operational state was changed or exercised here.
