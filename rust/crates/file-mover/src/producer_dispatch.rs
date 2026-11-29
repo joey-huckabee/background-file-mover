@@ -138,8 +138,17 @@ impl Handle {
             if until.is_some_and(|until| Instant::now() >= until) {
                 return None;
             }
-            let dispatch = self.0.lifecycle.while_running(|| queue.take(Instant::now()));
-            (dispatch, self.0.lifecycle.stop.load(std::sync::atomic::Ordering::Acquire))
+            let dispatch = self
+                .0
+                .lifecycle
+                .while_running(|| queue.take(Instant::now()));
+            (
+                dispatch,
+                self.0
+                    .lifecycle
+                    .stop
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
         };
         if let Some(dispatch) = dispatch {
             expire_replies(dispatch.expired);
@@ -165,7 +174,12 @@ impl Handle {
             if let Some(work) = self.poll_before(Some(until)) {
                 return Some(work);
             }
-            if self.0.lifecycle.stop.load(std::sync::atomic::Ordering::Acquire) {
+            if self
+                .0
+                .lifecycle
+                .stop
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
                 return None;
             }
             let queue = self.0.queue.lock().expect("producer queue");
@@ -175,8 +189,12 @@ impl Handle {
             if queue.waiting() != 0 {
                 continue;
             }
-            drop(self.0.wake.wait_timeout(queue, until.saturating_duration_since(Instant::now()))
-                .expect("producer queue wake"));
+            drop(
+                self.0
+                    .wake
+                    .wait_timeout(queue, until.saturating_duration_since(Instant::now()))
+                    .expect("producer queue wake"),
+            );
         }
     }
     pub(crate) fn finish(&self, ticket: &Ticket) {

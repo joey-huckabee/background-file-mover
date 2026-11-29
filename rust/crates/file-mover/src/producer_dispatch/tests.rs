@@ -265,7 +265,9 @@ fn writer_ready_hint_applies_one_replay_credit_without_authorizing_a_reply() {
 fn elapsed_timer_wait_returns_to_retry_loop_even_with_a_full_producer_queue() {
     let f = Fixture::new();
     let handle = f.handle();
-    let waiters: Vec<_> = (0..5).map(|n| enqueue(&handle, &format!("waiting-{n}"))).collect();
+    let waiters: Vec<_> = (0..5)
+        .map(|n| enqueue(&handle, &format!("waiting-{n}")))
+        .collect();
     // Deterministic timer deadline already reached: the old next() dequeues a
     // producer first, so this assertion fails without the deadline-before-poll fix.
     assert!(handle.next(Duration::ZERO).is_none());
