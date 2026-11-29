@@ -261,7 +261,7 @@ pub(crate) async fn connection(
     admin: Arc<Admin>,
     observer: std::sync::mpsc::SyncSender<crate::OperatorWork>,
     display: crate::display::Reads,
-    release_request_permits: Box<dyn FnOnce() + Send>,
+    release_request_permits: Box<dyn FnOnce() -> bool + Send>,
 ) {
     let reply = match tokio::time::timeout(REQUEST_DEADLINE, crate::request(&mut stream)).await {
         Err(_) => Reply::error(408, "request_timeout"),
@@ -597,7 +597,7 @@ async fn events(
     mut stream: ingress::Stream,
     admin: Arc<Admin>,
     r: http::Request,
-    release_request_permits: Box<dyn FnOnce() + Send>,
+    release_request_permits: Box<dyn FnOnce() -> bool + Send>,
 ) {
     let reply = if r.head.method != "GET" {
         Some(Reply::method("GET"))
@@ -653,7 +653,10 @@ async fn events(
         return;
     }
     // From here on this connection no longer counts against request budgets.
-    release_request_permits();
+    if !release_request_permits() {
+        Reply::error(503, "service_busy").write(&mut stream, &admin.csp).await;
+        return;
+    }
     let version = *changes.borrow_and_update();
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\

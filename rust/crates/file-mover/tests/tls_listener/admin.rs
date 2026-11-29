@@ -2204,3 +2204,68 @@ fn admin_file_name_search_matches_nested_paths_in_bounded_chunks() {
     assert_eq!(marked(&format!("Mover-CSRF-Token: {csrf}\r\n")), 200);
     f.stop();
 }
+
+#[test]
+fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
+    let _suite = crate::test_support::enter();
+    if !cfg!(feature = "nfs-qualification") {
+        eprintln!("SKIP: full producer FIFO rendezvous requires nfs-qualification");
+        return;
+    }
+    struct Resume(PathBuf);
+    impl Drop for Resume { fn drop(&mut self) { let _ = fs::write(self.0.join("go"), b""); } }
+    let (mut f, a) = admin_fixture();
+    f.stop();
+    let rendezvous = f.root.join("producer-fifo");
+    fs::create_dir(&rendezvous).unwrap();
+    mode(&rendezvous, 0o700);
+    let _resume = Resume(rendezvous.clone());
+    f.start_paused(Some(("claim_allocate", &rendezvous)));
+    let mut body = f.input();
+    body["files"] = json!(["a"]);
+    body["expected_sizes_bytes"] = json!({"a":"5"});
+    let bytes = request("POST", "/api/v2/jobs", &format!("localhost:{}", f.address.port()), "", &serde_json::to_vec(&body).unwrap());
+    let mut config = ClientConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_root_certificates(roots("ca.der"))
+        .with_client_auth_cert(vec![certificate("client.der")], key("client.key.der")).unwrap();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.resumption = Resumption::disabled();
+    let config = Arc::new(config);
+    let mut clients = Vec::new();
+    for n in 0..6 {
+        let socket = std::net::TcpStream::connect_timeout(&f.address, crate::test_support::client_timeout(Duration::from_secs(5))).unwrap();
+        socket.set_read_timeout(Some(crate::test_support::client_timeout(Duration::from_secs(20)))).unwrap();
+        socket.set_write_timeout(Some(crate::test_support::client_timeout(Duration::from_secs(5)))).unwrap();
+        let connection = rustls::ClientConnection::new(config.clone(), ServerName::try_from("localhost").unwrap()).unwrap();
+        let mut stream = rustls::StreamOwned::new(connection, socket);
+        stream.write_all(&bytes).unwrap();
+        stream.flush().unwrap();
+        clients.push(stream);
+        if n == 0 {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !rendezvous.join("ready").exists() {
+                assert!(Instant::now() < until, "first producer did not enter claim allocation");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    // One active producer and five other authenticated requests own all six
+    // producer TLS jobs. The separate admin reservation must remain usable.
+    assert!(!rendezvous.join("go").exists());
+    let login = a.login("admin", PASSWORD);
+    assert_eq!(login.status, 200);
+    let cookie = login.cookie();
+    assert_eq!(a.session_path("/api/v2/jobs/1", &cookie, "").status, 200);
+    assert_eq!(f.operator("/healthz").0, 200);
+    fs::write(rendezvous.join("go"), b"").unwrap();
+    for mut stream in clients {
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).unwrap(); // Timeout is always failure evidence.
+        let (code, reply) = response(&out);
+        assert!(code == 202 || (code == 503 && matches!(reply["error"].as_str(), Some("service_busy" | "handoff_pending"))), "{code}: {reply}");
+    }
+    assert_eq!(f.https("POST", "/api/v2/jobs", "", &body).0, 202);
+    wait_commit(&f);
+    f.stop();
+}

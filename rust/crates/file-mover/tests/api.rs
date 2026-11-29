@@ -2948,11 +2948,18 @@ fn two_delivery_jobs_overlap_at_the_copy_pause() {
     for n in 0..2 {
         let name = format!("overlap-{n}");
         f.write(&name, format!("independent payload {n}").as_bytes());
-        let (code, response) = post_unbusy(f, &f.input(&name, json!([name.as_str()])));
+        let submission = f.input(&name, json!([name.as_str()]));
+        let (code, response) = post_unbusy(f, &submission);
         assert_eq!(code, 202, "{response}");
         assert!(handed_off(&response), "{response}");
         jobs.push(response["job_id"].as_str().unwrap().to_owned());
         pids.push(paused_pid(&rendezvous.join("ready")));
+        // Delivery owns ActiveJobs, but only source removal may exclude replay.
+        // This must finish before the paused delivery is allowed to continue.
+        let (replay_code, replay) = f.post(&submission);
+        assert_eq!(replay_code, 202, "replay during delivery: {replay}");
+        assert_eq!(replay["job_id"], response["job_id"]);
+        assert!(!rendezvous.join("go").exists());
         if n == 0 {
             // The first child keeps its directory FD and waits for go. Moving
             // its marker lets a second child use the existing exclusive marker
@@ -8090,6 +8097,9 @@ fn replay_validation_tolerates_a_deletion_that_starts_mid_check() {
     let rendezvous = f.root.join("replay-pause");
     std::fs::create_dir(&rendezvous).unwrap();
     std::fs::set_permissions(&rendezvous, std::fs::Permissions::from_mode(0o700)).unwrap();
+    struct Resume(PathBuf);
+    impl Drop for Resume { fn drop(&mut self) { let _ = std::fs::write(self.0.join("go"), b""); } }
+    let _resume = Resume(rendezvous.clone());
     let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
     command
         .env("FILE_MOVER_QUALIFICATION_PAUSE", "replay_validate")
@@ -8104,7 +8114,8 @@ fn replay_validation_tolerates_a_deletion_that_starts_mid_check() {
         assert!(Instant::now() < until, "replay did not reach validation");
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Meanwhile a confirmed deletion removes the retained copy.
+    // A confirmed deletion can be scheduled, but its removal must wait for
+    // this replay's validation lease. Operator command admission is unchanged.
     {
         let s = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
         let (_, digest) = s
@@ -8121,14 +8132,15 @@ fn replay_validation_tolerates_a_deletion_that_starts_mid_check() {
         )
         .unwrap();
     }
-    let until = Instant::now() + Duration::from_secs(10);
-    while f.root.join("source/.file-mover/1-0").exists() {
-        assert!(Instant::now() < until, "deletion did not run");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(f.root.join("source/.file-mover/1-0/data").exists(), "removal overlapped replay");
     std::fs::write(rendezvous.join("go"), b"").unwrap();
     let (code, _) = replay.join().unwrap();
     assert_eq!(code, 202, "replay keeps its original meaning");
+    let until = Instant::now() + Duration::from_secs(10);
+    while f.root.join("source/.file-mover/1-0").exists() {
+        assert!(Instant::now() < until, "deletion did not run after replay exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     f.stop();
 }
 

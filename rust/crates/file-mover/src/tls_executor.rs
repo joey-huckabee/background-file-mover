@@ -24,19 +24,49 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(crate) type Job = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 const THREADS: usize = 2;
 /// Request/producer TLS jobs, as qualified before live updates.
-const REQUEST_JOBS: usize = 6;
+const PRODUCER_JOBS: usize = 6;
+const ADMIN_JOBS: usize = 4;
 /// Long-lived admin event streams get their own slots so they never take
 /// capacity producers had (see docs/dashboard/LIVE-UPDATES-DESIGN.md).
 pub(crate) const STREAM_JOBS: usize = 2;
-const JOBS: usize = REQUEST_JOBS + STREAM_JOBS;
+const JOBS: usize = PRODUCER_JOBS + ADMIN_JOBS + STREAM_JOBS;
 const QUEUE: usize = JOBS / THREADS;
 const STOP_POLL: Duration = Duration::from_millis(100);
 const START_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Class { Producer, Admin }
+struct RoleState { _permit: OwnedSemaphorePermit, stream: bool }
+struct Role {
+    state: std::sync::Mutex<RoleState>,
+    streams: Arc<Semaphore>,
+    admin: bool,
+}
+/// A role reservation can be dispatched once; only the stream-switch capability
+/// is clonable, so sharing a callback cannot admit multiple jobs on one permit.
+pub(crate) struct Reservation(Arc<Role>);
+#[derive(Clone)]
+pub(crate) struct StreamSwitch(Arc<Role>);
+impl Reservation {
+    pub(crate) fn stream_switch(&self) -> StreamSwitch { StreamSwitch(self.0.clone()) }
+}
+impl StreamSwitch {
+    pub(crate) fn activate(&self) -> bool {
+        if !self.0.admin { return false; }
+        let mut state = self.0.state.lock().expect("TLS role");
+        if state.stream { return false; }
+        let Ok(permit) = self.0.streams.clone().try_acquire_owned() else { return false; };
+        state._permit = permit; // Obtain SSE capacity before returning admin capacity.
+        state.stream = true;
+        true
+    }
+}
 
 // Struct fields drop in declaration order: the future (including a synchronous
 // destructor) exits before its owned admission permit can be returned.
 struct Admitted {
     job: Job,
+    _role: Reservation,
     _permit: OwnedSemaphorePermit,
 }
 impl Future for Admitted {
@@ -50,6 +80,9 @@ pub(crate) struct Pool {
     senders: Vec<queue::Sender<Admitted>>,
     threads: Vec<JoinHandle<()>>,
     slots: Arc<Semaphore>,
+    producer: Arc<Semaphore>,
+    admin: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
     next: AtomicUsize,
     quit: Arc<AtomicBool>,
     lifecycle: Arc<Lifecycle>,
@@ -74,6 +107,9 @@ impl Pool {
             senders: Vec::with_capacity(THREADS),
             threads: Vec::with_capacity(THREADS),
             slots: Arc::new(Semaphore::new(JOBS)),
+            producer: Arc::new(Semaphore::new(PRODUCER_JOBS)),
+            admin: Arc::new(Semaphore::new(ADMIN_JOBS)),
+            streams: Arc::new(Semaphore::new(STREAM_JOBS)),
             next: AtomicUsize::new(0),
             quit: Arc::new(AtomicBool::new(false)),
             lifecycle,
@@ -149,18 +185,29 @@ impl Pool {
         Ok(pool)
     }
 
+    pub(crate) fn reserve(&self, class: Class) -> Option<Reservation> {
+        if stopping(&self.quit, &self.lifecycle) { return None; }
+        let semaphore = match class { Class::Producer => &self.producer, Class::Admin => &self.admin };
+        let permit = semaphore.clone().try_acquire_owned().ok()?;
+        Some(Reservation(Arc::new(Role {
+            state: std::sync::Mutex::new(RoleState { _permit: permit, stream: false }),
+            streams: self.streams.clone(), admin: matches!(class, Class::Admin),
+        })))
+    }
     /// True means queued, never authenticated/admitted by the transfer worker.
-    /// On false, ownership of the supplied future is dropped here. Each job must
-    /// own/join any nested work: detached child tasks cannot share this budget.
-    pub(crate) fn try_spawn(&self, job: Job) -> bool {
+    /// Both role and total permits outlive actual future exit/drop.
+    pub(crate) fn try_spawn_reserved(&self, role: Reservation, job: Job) -> bool {
         if stopping(&self.quit, &self.lifecycle) {
+            drop(job);
             return false;
         }
         let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+            drop(job);
             return false;
         };
         let mut admitted = Admitted {
             job,
+            _role: role,
             _permit: permit,
         };
         if stopping(&self.quit, &self.lifecycle) {
@@ -181,6 +228,16 @@ impl Pool {
         }
         false
     }
+    #[cfg(test)]
+    fn try_spawn(&self, job: Job) -> bool {
+        let role = self.reserve(Class::Producer).or_else(|| {
+            let role = self.reserve(Class::Admin)?;
+            let _ = role.stream_switch().activate();
+            Some(role)
+        });
+        match role { Some(role) => self.try_spawn_reserved(role, job), None => false }
+    }
+
 }
 impl Drop for Pool {
     fn drop(&mut self) {
@@ -189,6 +246,9 @@ impl Drop for Pool {
         self.lifecycle.request_stop();
         self.quit.store(true, Ordering::Release);
         self.slots.close();
+        self.producer.close();
+        self.admin.close();
+        self.streams.close();
         self.senders.clear();
         for thread in self.threads.drain(..) {
             if thread.join().is_err() {
@@ -325,6 +385,42 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    #[test]
+    fn producer_jobs_cannot_consume_four_admin_or_two_stream_reservations() {
+        let fixture = Fixture::new();
+        let (pool, _) = fixture.pool();
+        let mut roles: Vec<_> = (0..PRODUCER_JOBS).map(|_| pool.reserve(Class::Producer).unwrap()).collect();
+        assert!(pool.reserve(Class::Producer).is_none());
+        let streams: Vec<_> = (0..STREAM_JOBS).map(|_| {
+            let admin = pool.reserve(Class::Admin).unwrap();
+            assert!(admin.stream_switch().activate());
+            admin
+        }).collect();
+        roles.extend(streams);
+        for _ in 0..ADMIN_JOBS { roles.push(pool.reserve(Class::Admin).unwrap()); }
+        assert!(pool.reserve(Class::Admin).is_none());
+        assert!(!roles.last().unwrap().stream_switch().activate());
+        assert!(!roles[0].stream_switch().activate());
+        assert_eq!(roles.len(), JOBS);
+        let started = Arc::new(AtomicUsize::new(0));
+        for role in roles {
+            let started = started.clone();
+            assert!(pool.try_spawn_reserved(role, Box::pin(async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            })));
+        }
+        until(|| started.load(Ordering::SeqCst) == JOBS);
+        assert_eq!(pool.slots.available_permits(), 0);
+        let producer = pool.producer.clone();
+        let admin = pool.admin.clone();
+        let streams = pool.streams.clone();
+        drop(pool);
+        assert_eq!(producer.available_permits(), PRODUCER_JOBS);
+        assert_eq!(admin.available_permits(), ADMIN_JOBS);
+        assert_eq!(streams.available_permits(), STREAM_JOBS);
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub use deletions::{
 pub use private_leftovers::{PRIVATE_LEFTOVERS, PrivateLeftover};
 pub use source_cleanups::{CleanupWork, SourceCleanupView, backoff_seconds};
 mod problems;
+mod replay_hint;
 pub use cancellations::{CancelOutcome, CancelState, Cancellation};
 pub use problems::{JobProblem, ProblemStage, valid_diagnostic};
 mod history;
@@ -304,6 +305,7 @@ pub struct Store {
     commands: mpsc::SyncSender<Command>,
     worker: Option<thread::JoinHandle<()>>,
     listener: ChangeListener,
+    hints: Arc<std::sync::atomic::AtomicUsize>,
 }
 /// Called on the store worker thread after any operation that changed rows.
 /// It must be quick and must not call back into the store.
@@ -511,6 +513,7 @@ impl Store {
                 commands,
                 worker: Some(worker),
                 listener,
+                hints: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }),
             Err(error) => {
                 let _ = worker.join();

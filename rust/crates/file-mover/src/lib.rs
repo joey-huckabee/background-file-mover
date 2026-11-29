@@ -20,6 +20,8 @@ pub mod native;
 pub mod password;
 pub mod payload;
 pub mod producer_admission;
+mod producer_dispatch;
+mod source_removal;
 mod progress;
 pub mod read_store;
 mod reload;
@@ -338,7 +340,7 @@ enum Observation {
 pub(crate) type RetryGate = Box<dyn FnOnce(&mut dyn FnMut()) -> bool + Send>;
 type OperatorWork = (Observation, oneshot::Sender<Response>);
 struct Worker {
-    sender: Option<mpsc::SyncSender<Work>>,
+    sender: Option<producer_dispatch::Handle>,
     thread: Option<std::thread::JoinHandle<()>>,
     deliveries: Vec<std::thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
@@ -398,6 +400,7 @@ impl Worker {
         let settle_claim_active = claim_active.clone();
         // Jobs delivery workers are working on, for online clear and settlement.
         let delivering = ActiveJobs::default();
+        let source_removal = source_removal::Gate::default();
         let settle_delivering = delivering.clone();
         let (clear_claim_active, clear_delivery_job) = (claim_active.clone(), delivering.clone());
         let (observer, observations) = mpsc::sync_channel::<OperatorWork>(8);
@@ -519,6 +522,7 @@ impl Worker {
             let delivery_store = store.clone();
             let delivery_guard = guard.clone();
             let delivering = delivering.clone();
+            let source_removal = source_removal.clone();
             let (settle_claim_active, settle_delivering) =
                 (settle_claim_active.clone(), settle_delivering.clone());
             let spawned = std::thread::Builder::new()
@@ -560,6 +564,7 @@ impl Worker {
                         let Some(_working) = delivering.enter(job) else {
                             break; // Another worker is on this job; next tick.
                         };
+                        let Some(_removal) = source_removal.remove(job) else { break; };
                         let outcome = claim_worker::discard(
                             &delivery_store,
                             &delivery_guard,
@@ -710,6 +715,7 @@ impl Worker {
                         let Some(_working) = delivering.enter(work.job_id) else {
                             break; // Another worker is on this job; next tick.
                         };
+                        let Some(_removal) = source_removal.remove(work.job_id) else { break; };
                         // No pass protects discovery: recheck now that the job
                         // is marked busy (clear or a deletion pass may have won).
                         match delivery_store.source_cleanup_eligible(&work, now()) {
@@ -904,7 +910,8 @@ impl Worker {
                 }
             }
         }
-        let (sender, receiver) = mpsc::sync_channel::<Work>(1);
+        let sender = producer_dispatch::Handle::new(store.clone(), control.lifecycle.clone());
+        let receiver = sender.clone();
         let claim_stop = stop.clone();
         let check_expected_sizes = c.check_expected_sizes;
         let settle = Duration::from_secs(u64::from(c.missing_file_settle_seconds));
@@ -914,23 +921,19 @@ impl Worker {
                 // Timer-driven missing-file retries share this thread with
                 // producer claims (serialized); a due pass also runs after every
                 // request, so steady traffic cannot starve it.
+                let _exit = receiver.exit_guard();
                 let mut retry = missing_retry::Retry::new(settle);
                 loop {
-                    match receiver.recv_timeout(retry.wait(std::time::Instant::now())) {
-                        Ok((submission, context, reply, lease)) => {
-                            handle_submission(
-                                &store,
-                                &guard,
-                                &claim_stop,
-                                &claim_active,
-                                &admission,
-                                check_expected_sizes,
-                                &mut retry,
-                                (submission, context, reply, lease),
-                            );
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => (),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    if claim_stop.load(Ordering::Acquire) {
+                        receiver.stop();
+                        break;
+                    }
+                    if let Some(work) = receiver.next(retry.wait(std::time::Instant::now())) {
+                        handle_submission(
+                            &store, &guard, &claim_stop, &claim_active, &admission,
+                            check_expected_sizes, &mut retry, &source_removal, work.payload,
+                        );
+                        receiver.finish(&work.ticket);
                     }
                     if !claim_stop.load(Ordering::Relaxed) && retry.due(std::time::Instant::now()) {
                         claim_active.store(true, Ordering::SeqCst);
@@ -970,7 +973,7 @@ impl Drop for Worker {
         let _ = mover_fs::qualification_pause("shutdown_drain");
         self.stop.store(true, Ordering::Relaxed);
         self.readers.take(); // Join/close readers while writer and instance remain owned.
-        self.sender.take();
+        if let Some(sender) = self.sender.take() { sender.stop(); }
         self.observer.take();
         if let Some(t) = self.observation.take() {
             let _ = t.join();
@@ -1011,6 +1014,7 @@ fn handle_submission(
     admission: &source_space::Handle,
     check_expected_sizes: bool,
     retry: &mut missing_retry::Retry,
+    source_removal: &source_removal::Gate,
     (submission, context, reply, lease): Work,
 ) {
     if claim_stop.load(Ordering::Relaxed) {
@@ -1035,6 +1039,7 @@ fn handle_submission(
         &context,
         admission,
         check_expected_sizes,
+        source_removal,
     );
     claim_active.store(false, Ordering::SeqCst);
     if let Some(permit) = permit {
@@ -1111,6 +1116,7 @@ pub(crate) fn claim_gates(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process(
     store: &Store,
     guard: &mover_fs::LocalClaimLock,
@@ -1119,6 +1125,7 @@ fn process(
     c: &AcceptanceContext,
     admission: &source_space::Handle,
     check_expected_sizes: bool,
+    source_removal: &source_removal::Gate,
 ) -> Response {
     if !guard.matches_path(&c.source_root_path) {
         return error(409, "recording_blocked", false, None);
@@ -1160,6 +1167,9 @@ fn process(
             return error(409, "recording_blocked", false, None);
         }
         Err(_) => return error(503, "storage_unavailable", true, None),
+    };
+    let Some(_validation) = source_removal.validate(job.job_id) else {
+        return error(503, "handoff_pending", true, Some(job.job_id));
     };
     if job.recording.handoff() != Handoff::Ready202 {
         if let Err(refused) = claim_gates(store, guard, stop, &job, check_expected_sizes) {
@@ -1947,68 +1957,27 @@ async fn request(stream: &mut ingress::Stream) -> Result<http::Request, Response
     }
 }
 async fn submission_reply(
-    sender: &mpsc::SyncSender<Work>,
+    sender: &producer_dispatch::Handle,
     admission: &source_space::Handle,
     submission: Submission,
     context: AcceptanceContext,
     lease: Option<reload::Lease>,
 ) -> Response {
-    async fn once(
-        sender: &mpsc::SyncSender<Work>,
-        submission: Submission,
-        context: AcceptanceContext,
-        lease: Option<reload::Lease>,
-    ) -> Response {
-        let (reply, result) = oneshot::channel();
-        if let Some(lease) = &lease
-            && !lease.queue()
-        {
-            return error(403, "caller_not_authorized", false, None);
-        }
-        if sender
-            .try_send((submission, context, reply, lease))
-            .is_err()
-        {
-            return error(503, "service_busy", true, None);
-        }
-        result
-            .await
-            .unwrap_or_else(|_| error(503, "handoff_pending", true, None))
-    }
-    let mut capacity_wait = false;
-    let outcome = timeout(Duration::from_secs(10), async {
-        let first = once(sender, submission.clone(), context.clone(), lease.clone()).await;
-        if first.error != Some("source_space_unavailable") {
-            return first;
-        }
-        capacity_wait = true;
-        let ready = admission.wait_for_probe().await;
-        capacity_wait = false;
-        if ready {
-            once(sender, submission, context, lease).await
-        } else {
-            first
-        }
-    })
-    .await;
-    outcome.unwrap_or_else(|_| {
-        error(
-            503,
-            if capacity_wait {
-                "source_space_unavailable"
-            } else {
-                "handoff_pending"
-            },
-            true,
-            None,
-        )
-    })
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let first = sender.submit(submission.clone(), context.clone(), lease.clone(), until).await;
+    if first.error != Some("source_space_unavailable") { return first; }
+    let ready = timeout(
+        until.saturating_duration_since(std::time::Instant::now()),
+        admission.wait_for_probe(),
+    ).await.unwrap_or(false);
+    if ready { sender.submit(submission, context, lease, until).await } else { first }
 }
+
 #[allow(clippy::too_many_arguments)]
 async fn connection(
     mut stream: ingress::Stream,
     c: Arc<Config>,
-    sender: mpsc::SyncSender<Work>,
+    sender: producer_dispatch::Handle,
     observer: mpsc::SyncSender<OperatorWork>,
     display: display::Reads,
     admission: source_space::Handle,
@@ -2195,6 +2164,9 @@ async fn connection(
     };
     write_response(&mut stream, &response, recording_id, producer).await;
 }
+fn producer_retry_after(response: &Response) -> bool {
+    response.status == 429 || (response.status == 503 && response.error == Some("service_busy"))
+}
 async fn write_response(
     stream: &mut ingress::Stream,
     response: &Response,
@@ -2204,7 +2176,7 @@ async fn write_response(
     let body = if producer {
         let value = if response.status == 202 {
             serde_json::json!({"job_id":response.job_id,"recording_id":recording_id,"accepted":true,"source_paths_released":true})
-        } else {serde_json::json!({"recording_id":recording_id,"error":response.error.unwrap_or("internal_error"),"retryable":response.retryable,"retry_after_seconds":if response.status==429 {Some(1)} else {None},"source_paths_released":false})};
+        } else {serde_json::json!({"recording_id":recording_id,"error":response.error.unwrap_or("internal_error"),"retryable":response.retryable,"retry_after_seconds":if producer_retry_after(response) {Some(1)} else {None},"source_paths_released":false})};
         serde_json::to_vec(&value)
     } else {serde_json::to_vec(response)}.expect("fixed response serialization");
     let allow = if producer && response.status == 405 {
@@ -2217,7 +2189,7 @@ async fn write_response(
         response.status,
         body.len(),
         allow,
-        if producer && response.status == 429 {
+        if producer && producer_retry_after(response) {
             "Retry-After: 1\r\n"
         } else {
             ""
@@ -2306,8 +2278,7 @@ pub async fn serve_controlled(
 const TOTAL_CONNECTIONS: usize = 8;
 /// Global slots producer and admin TCP connections can never take together.
 const OPERATOR_RESERVED: usize = 1;
-/// Concurrent admin browser connections (each also needs a TLS executor slot,
-/// shared with producer TLS; a full producer pool can still refuse admin).
+/// Concurrent admin browser connections, with four reserved TLS request slots.
 const ADMIN_CONNECTIONS: usize = 4;
 // Both the deadline watcher and TLS job retain admission and instance ownership.
 struct TlsBudget {
@@ -2608,6 +2579,8 @@ async fn serve_inner(
                 let (Some(bound), Some(pool)) = (admin_ingress.as_ref(), tls_pool.as_ref()) else {
                     continue;
                 };
+                let Some(tls_role) = pool.reserve(tls_executor::Class::Admin) else { continue; };
+                let switch = tls_role.stream_switch();
                 // Permits precede TLS work; saturation refuses without plaintext.
                 let Ok(admin_permit) = admin_permits.clone().try_acquire_owned() else {
                     drop(stream);
@@ -2635,7 +2608,11 @@ async fn serve_inner(
                 ));
                 let release = {
                     let budget = budget.clone();
-                    move || budget.release_request()
+                    move || {
+                        if !switch.activate() { return false; }
+                        budget.release_request();
+                        true
+                    }
                 };
                 let watch = HandshakeWatch {
                     socket,
@@ -2669,7 +2646,7 @@ async fn serve_inner(
                     let _ = handshake_done.send(());
                     admin::connection(stream, admin, observer, display, Box::new(release)).await;
                 });
-                let _ = pool.try_spawn(Box::pin(TlsJob {
+                let _ = pool.try_spawn_reserved(tls_role, Box::pin(TlsJob {
                     future,
                     _budget: budget,
                 }));
@@ -2804,10 +2781,9 @@ async fn serve_inner(
                         .await;
                 });
                 // Nonblocking dispatch. Failure drops the transport and all permits.
-                let _ = tls_pool
-                    .as_ref()
-                    .expect("HTTPS executor")
-                    .try_spawn(Box::pin(TlsJob {
+                let pool = tls_pool.as_ref().expect("HTTPS executor");
+                let Some(tls_role) = pool.reserve(tls_executor::Class::Producer) else { continue; };
+                let _ = pool.try_spawn_reserved(tls_role, Box::pin(TlsJob {
                         future,
                         _budget: budget,
                     }));

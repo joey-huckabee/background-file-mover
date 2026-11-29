@@ -1,8 +1,8 @@
 //! Bounded producer scheduling, without Store, filesystem or HTTP authority.
 //!
-//! Foundation for PRODUCER-ADMISSION-DESIGN.md; not yet wired to the service.
-//! The eventual adapter must serialize calls under one short mutex, wake handlers
-//! on retirement, and invoke `take` inside lifecycle admission. Returned payloads
+//! Scheduling core for PRODUCER-ADMISSION-DESIGN.md. The producer_dispatch
+//! adapter serializes calls under one short mutex and wakes handlers
+//! on retirement and invokes `take` inside lifecycle admission. Returned payloads
 //! must be dropped/replied to outside that mutex. No operation here performs I/O.
 use std::{
     collections::VecDeque,
