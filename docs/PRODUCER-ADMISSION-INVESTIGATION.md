@@ -1,8 +1,100 @@
 # PR #132: blocking loaded-progress investigation
 
-Status: **unresolved; do not merge**. Coordinator results after `7ba11eb` plus
-fmt, combined locally with #120: 0/20 accepted. Unit tests and Clippy pass,
-but those results do not establish real-service timer or delivery progress.
+Status: **full-suite and qualification reruns pending; do not merge**.
+The coordinator reports 20/20 isolated logging-OFF runs at `31635fb`, 143/143
+unit tests, clean Clippy and a green production gate. The qualification gate and
+parallel-suite failures below still need reruns. Earlier failed evidence is
+preserved in the historical investigation sections; it is not counted as a pass.
+
+## Follow-up at 31635fb: qualification and parallel-suite failures
+
+### TLS allocation rendezvous: missing input, not just a short wait
+
+The new `queued_native_tls_producers_preserve_admin_and_private_operator_capacity`
+test called `admin_fixture`, which creates directories, configuration and an
+account but **no payload**. It submitted `a` without calling `prepare_payload`.
+The claim child therefore cannot reach `allocate_claim` / `claim_allocate`:
+observation returns missing first. Increasing the rendezvous wait alone cannot
+repair this fixture. The test now prepares the payload before submission and
+uses the existing `client_timeout(10 s)` rendezvous margin, with service output
+on failure. It still requires the actual ready marker, full producer capacity,
+admin sign-in/detail and private operator health. A timeout is still a failure.
+
+This case is compiled to skip without `nfs-qualification`; the production gate's
+pass does **not** prove its paused allocation scenario. CI run 46319540251's
+qualification failure is consistent with the absent input. Its corrected
+qualification execution remains pending.
+
+### Confirmation budget: per recorder, not four serial recorders together
+
+The isolated OFF scenario passed 20/20. In the parallel API suite all four
+confirmations returned 202, but their sequential custody validations took
+roughly 3.6, 6.8, 4.8 and 5.1 seconds, plus initial back-pressure/client-slot wait.
+A single shared twenty-second batch deadline falsely charged later recorders
+for earlier recorders' validation. This is different from a recorder failing to
+obtain its own 202 within twenty seconds.
+
+The test now starts a **twenty-second budget per recorder**, immediately before
+that recorder's first re-ask (including its client-slot wait and retries). This
+matches the design's focused criterion that *every completed-job re-ask* gets
+202 within its stated twenty-second fixture budget. The four re-asks remain
+sequential: simultaneous sends cannot parallelize the sole claim worker's
+custody checks and would consume more of the six wire slots. Neither product
+deadlines nor this individual fixture budget are scaled. All six background
+sender threads remain running; confirmations still replace one wire client,
+never create a seventh. The sender lifetime covers four full confirmation
+budgets after the load window plus five seconds, and the test ends senders early
+when confirmations and the load window finish.
+
+The pessimistic test ceiling consequently becomes about 160 seconds from load
+start (45 seconds load + four times 20 seconds + five seconds sender margin +
+30 seconds drain), plus fixture setup, rather than promising ninety seconds on
+a contended host. This is an explicit test bound, not a throughput or production
+fairness guarantee. The usual runtime need not grow: the reported replies were
+already successful, and senders stop as soon as the confirmations finish. The
+10-second late-claim no-progress check, handoff-before-load-end check, exact
+identity/custody/commit audits, no-recording_blocked rule and strict status
+poller are unchanged. A single recorder exceeding twenty seconds still fails.
+
+### Admin delete 503: existing action path; exact trigger unresolved
+
+The failing assertion is the confirmed `POST /api/v2/admin/jobs/delete-data`,
+not producer replay. The request first calls writer-side `RetryScope` through
+`instance_scope`, then `Observation::DeleteStart` through `operator_reply`.
+The latter's existing two-second deadline maps timeout/dropped response to
+`storage_unavailable`; `delete_start_response` also maps a Store error to that
+code. These paths, the session authorization gate, observer queue of eight,
+single writer, and 250 ms SQLite busy timeout are unchanged from main. The
+read pool intentionally does not run or authorize this mutation.
+
+#132 adds bounded writer-side replay hints, so extra producer activity could
+add writer work in general. However, this test finishes and commits its only
+producer job, stops and restarts the daemon, and makes no further producer
+submissions before deletion. Thus there is **no new producer/hint workload**
+in that daemon at the failing step. The new source-removal lease is taken by
+the subsequent removal worker, not by `DeleteStart` or its writer transaction;
+it cannot directly produce this 503. The new admin TLS reservation can refuse
+with `service_busy`, not this handler's `storage_unavailable`.
+
+This is an existing failure mechanism and a previously reported flaky test,
+not evidence of a new admission interaction. Whether this occurrence was the
+two-second observer deadline under CPU contention or a real Store error is
+**not determined by the available response**. A public action timeout while
+healthy is still a product availability concern; neither scaling the TLS
+client timeout nor retrying the mutation would fix or explain it. Operator
+actions remain on the writer, as approved. No production action behavior or
+assertion is changed in this follow-up.
+
+On failure the test now prints action elapsed time, response, service output
+and job status, without resubmitting. Rerun the full TLS suite under the same
+namespace/fixture configuration and retain `ADMIN_DELETE_FAILURE` output. An
+approximately two-second response supports the deadline hypothesis; a fast
+response points toward a Store error but is not proof. If it repeats without
+an attributable service diagnostic, a separately approved writer/observer
+error-stage diagnostic is needed to distinguish both writer operations and
+SQLite errors. Do not treat an uncertain mutation as safe to retry.
+
+## Historical investigation (superseded status, preserved evidence)
 
 ## Confirmation admission: latest evidence and scope
 

@@ -7580,7 +7580,10 @@ mod sustained_sender_load {
         // Handoff must be observed before load_until. Keep producers alive
         // beyond the latest possible confirmation deadline; finish_load ends
         // them once the load window and all confirmations have completed.
-        let sender_until = load_until + CONFIRM_GRACE + Duration::from_secs(5);
+        // Each of the four recorders gets its own 20-second re-ask budget.
+        // Claim custody checks are serialized even when clients send together;
+        // a shared batch deadline would charge later recorders for earlier IO.
+        let sender_until = load_until + CONFIRM_GRACE * LATE_JOBS as u32 + Duration::from_secs(5);
         let address = f.address;
         let (
             reports,
@@ -7772,8 +7775,6 @@ mod sustained_sender_load {
                     if late_claim.is_none() && observed.iter().all(|ready| *ready) {
                         let handoff_observed = Instant::now();
                         let elapsed = handoff_observed.duration_since(written);
-                        let confirmation_until = handoff_observed + CONFIRM_GRACE;
-                        confirmation_sender.finish_by = confirmation_until;
                         assert!(
                             handoff_observed < load_until
                                 && handles.iter().all(|handle| !handle.is_finished())
@@ -7797,24 +7798,29 @@ mod sustained_sender_load {
                         // reserved for confirmations until this batch completes.
                         let _confirmation_clients = clients.confirmations();
                         for (id, input) in &expected {
+                            let confirmation_started = Instant::now();
+                            let confirmation_until = confirmation_started + CONFIRM_GRACE;
+                            confirmation_sender.finish_by = confirmation_until;
                             let reply = confirmation_sender
                                 .ready(input)
                                 .unwrap_or_else(|| {
                                     panic!(
                                         "late 202 confirmation deadline {confirmation_until:?} expired: \
-                                         budget={CONFIRM_GRACE:?} from observed handoff \
+                                         budget={CONFIRM_GRACE:?} from this recorder's first re-ask \
                                          recording_id={} job={id}",
                                         input["recording_id"]
                                     )
                                 });
                             assert_eq!(reply["job_id"], *id, "late replay changed identity");
+                            assert!(
+                                Instant::now() < confirmation_until
+                                    && handles.iter().all(|handle| !handle.is_finished()),
+                                "late 202 confirmation recording_id={} job={id} must finish by \
+                                 {confirmation_until:?} with all senders still running \
+                                 (sender deadline {sender_until:?})",
+                                input["recording_id"]
+                            );
                         }
-                        assert!(
-                            Instant::now() < confirmation_until
-                                && handles.iter().all(|handle| !handle.is_finished()),
-                            "late 202 confirmations must finish by {confirmation_until:?} \
-                             with all senders still running (sender deadline {sender_until:?})"
-                        );
                     }
                 }
                 let health_started = Instant::now();

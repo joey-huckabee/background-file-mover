@@ -1720,7 +1720,23 @@ fn admin_delete_data_is_off_by_default_and_removes_only_retained_copies() {
         send(&a, &cookie, &csrf, partial, &other, br#"{"job_ids":[1]}"#).json(),
         json!({"deleted_count":0,"failed_count":0,"completion_pending":false})
     );
+    let action_started = Instant::now();
     let r = send(&a, &cookie, &csrf, delete, &proof, br#"{"job_ids":[1]}"#);
+    if r.status != 202 {
+        // Never retry an uncertain mutation: its writer command may still
+        // complete after the public two-second reply deadline.
+        eprintln!(
+            "ADMIN_DELETE_FAILURE elapsed={:?} status={} body={} service_stderr={}",
+            action_started.elapsed(),
+            r.status,
+            String::from_utf8_lossy(&r.body),
+            fs::read_to_string(f.root.join("service.log")).unwrap()
+        );
+        eprintln!(
+            "ADMIN_DELETE_FAILURE job=1 status={:?}",
+            f.operator("/api/v2/jobs/1")
+        );
+    }
     assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
     let until = Instant::now() + Duration::from_secs(10);
     while f.operator("/api/v2/jobs/1").1["details"]["deletion"]["completion_pending"] != false {
@@ -2219,6 +2235,9 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         }
     }
     let (mut f, a) = admin_fixture();
+    // Allocation is unreachable for a missing payload: source_file_missing is
+    // returned before the qualification rendezvous can be reached.
+    prepare_payload(&f);
     f.stop();
     let rendezvous = f.root.join("producer-fifo");
     fs::create_dir(&rendezvous).unwrap();
@@ -2271,11 +2290,13 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         stream.flush().unwrap();
         clients.push(stream);
         if n == 0 {
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now()
+                + crate::test_support::client_timeout(Duration::from_secs(10));
             while !rendezvous.join("ready").exists() {
                 assert!(
                     Instant::now() < until,
-                    "first producer did not enter claim allocation"
+                    "first producer did not enter claim allocation: {}",
+                    fs::read_to_string(f.root.join("service.log")).unwrap()
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
