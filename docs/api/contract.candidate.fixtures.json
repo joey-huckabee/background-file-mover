@@ -479,6 +479,30 @@
       }
     },
     {
+      "id": "producer-admission-queue-full-retry-delay",
+      "schema": "ProducerError",
+      "valid": true,
+      "value": {
+        "recording_id": "550e8400-e29b-41d4-a716-446655440000",
+        "error": "service_busy",
+        "retryable": true,
+        "retry_after_seconds": 1,
+        "source_paths_released": false
+      }
+    },
+    {
+      "id": "producer-admission-queue-expired-before-start-retry-delay",
+      "schema": "ProducerError",
+      "valid": true,
+      "value": {
+        "recording_id": "550e8400-e29b-41d4-a716-446655440000",
+        "error": "service_busy",
+        "retryable": true,
+        "retry_after_seconds": 1,
+        "source_paths_released": false
+      }
+    },
+    {
       "id": "producer-error-null-timing",
       "schema": "ProducerError",
       "valid": true,

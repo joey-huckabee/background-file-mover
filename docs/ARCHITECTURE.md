@@ -2,7 +2,9 @@
 
 ![Background File Mover runtime architecture](ARCHITECTURE.svg)
 
-Snapshot as of 2026-11-13 (main plus [increment136](RUST-INCREMENT-136.md)).
+Snapshot updated 2026-11-28 for the [read-pool design](DATABASE-READ-POOL-DESIGN.md)
+implementation. See [increment 173](RUST-INCREMENT-173.md) for the coordinator's
+local measurements, reported SLES CI status and qualification limits.
 Update the SVG when listeners, routes, storage or ownership change. Solid shapes
 are implemented; dashed shapes are planned or alternative. This diagram describes
 the design; it does not claim release readiness. All eight FR release gates remain open.
@@ -35,10 +37,36 @@ proxy UID instead, and there is no TCP listener.
    `{recording_id}/` in the destination with a `COMMITTED.json` v2 manifest.
    Originals are never deleted; production NFS is disabled.
 
+## Command and display reads
+
+The single writer Store remains the only owner of writes, decisions and reads
+that authorize effects. Admission, producer replays, claims, delivery, cleanup,
+retries and every operator/admin action keep that serialized path. Confirmation,
+retry-scope and deletion-preview reads also stay there.
+
+Authenticated status/detail, history pages, retention and file-name search submit
+directly from async handlers to ReadStore, bypassing the command observer thread.
+`database_readers` defaults to 2 (range 1–8); each reader owns a read-only SQLite
+connection and a one-slot queue, with at most 2N queued/running queries. Each
+request checks the instance guard and uses one read transaction, including cursor
+identity. The public request deadline remains two seconds; active reads get a
+one-second cancellation budget. Settings and SSE progress snapshots remain in
+memory. Query results are for display only and never authorize an action.
+
+The sustained-load test includes a serial status poller reporting p50/p95/p99/max
+latency, service_busy and storage_unavailable counts. Ordinary loaded polling
+must return successful status within two seconds with both refusal counts zero;
+deliberate saturation may return service_busy. The coordinator's WSL comparison
+recorded no storage_unavailable over about 3,280 after-change samples in four
+runs; a fifth run failed in the separate producer lane. See
+[increment 173](RUST-INCREMENT-173.md) for the full comparison and limits.
+
 ## Ownership
 
 `InstanceGuard` and the worker epoch give each state database exactly one owner.
-They are held until every worker and the password verifier have actually exited.
+They are held until every worker, reader/monitor thread and the password verifier
+have actually exited. Reader connections close before the writer; offline state
+commands cannot overlap live readers.
 Offline commands (bottom of the diagram) take the same guard, so they refuse
 while the service runs. The host administrator only provisions the service
 account, directories, unit, mounts and firewall; the service refuses root.

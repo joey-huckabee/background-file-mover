@@ -10,14 +10,18 @@ mod confirmation;
 pub mod control;
 pub mod delivery_worker;
 mod diagnostic;
+mod display;
 pub mod enrollment;
 mod http;
 pub mod ingress;
+pub mod logging;
 mod missing_retry;
 pub mod native;
 pub mod password;
 pub mod payload;
+pub mod producer_admission;
 mod progress;
+pub mod read_store;
 mod reload;
 mod retry_context;
 pub mod session;
@@ -49,6 +53,10 @@ use tokio::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub bind: SocketAddr,
+    #[serde(default = "database_readers_default")]
+    pub database_readers: u8,
+    #[serde(default)]
+    pub logging: logging::Logging,
     #[serde(default)]
     pub protected_ingress: Option<ingress::ProtectedIngress>,
     #[serde(default)]
@@ -127,9 +135,16 @@ fn absolute(path: &str) -> bool {
                 && !p.contains('\\')
         })
 }
+fn database_readers_default() -> u8 {
+    2
+}
 impl Config {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=8).contains(&self.database_readers) {
+            return Err("database_readers must be an integer from 1 through 8");
+        }
         self.source_space_admission.validate()?;
+        self.logging.validate_config(self)?;
         if !(1..=3600).contains(&self.shutdown_wait_seconds) {
             return Err("shutdown_wait_seconds must be an integer from 1 through 3600");
         }
@@ -296,12 +311,6 @@ struct MissingResetInput {
     reason: String,
 }
 enum Observation {
-    Status(i64),
-    /// Admin history page (bounded; see PageRequest).
-    Page(PageRequest),
-    /// One bounded chunk of an admin file-name search (see SearchRequest).
-    Search(SearchRequest),
-    Retention(Option<i64>),
     Resume(i64, ResumeInput),
     ResetMissing(i64, MissingResetInput),
     /// Admin retry whole-request scope: instance ID and job-ID high-water mark.
@@ -338,8 +347,16 @@ struct Worker {
     _source_space: source_space::Monitor,
     _instance: Arc<mover_fs::InstanceGuard>,
     control: control::Server,
+    _logging: Option<logging::Guard>,
+    readers: Option<read_store::ReadStore>,
 }
 impl Worker {
+    fn display(&self) -> display::Reads {
+        display::Reads::new(
+            self.readers.as_ref().expect("reader pool").handle.clone(),
+            self._source_space.handle.clone(),
+        )
+    }
     fn start(
         c: &Config,
         guard: mover_fs::LocalClaimLock,
@@ -360,14 +377,20 @@ impl Worker {
         enrollment::authorize(c, &store, &mut guard, false, &stop)?;
         let guard = Arc::new(guard);
         store.require_destination_bindings()?;
+        let logging = logging::start(&c.logging);
         store.configure_limits(c.max_retained_jobs, c.max_retained_bytes)?;
+        let readers = read_store::ReadStore::start(
+            c,
+            store.clone(),
+            instance.clone(),
+            control.lifecycle.clone(),
+        )?;
         let source_space = source_space::Monitor::start(
             c.source_space_admission.clone(),
             guard.clone(),
             stop.clone(),
         )?;
         let admission = source_space.handle.clone();
-        let observation_admission = admission.clone();
         // Worker activity, shared by cancellation settlement and online clear.
         // Set while the claim thread processes a submission; cancellation
         // settlement reads it inside its store transaction (see Store docs).
@@ -386,27 +409,14 @@ impl Worker {
             .spawn(move || {
                 while let Ok((work, reply)) = observations.recv() {
                     if observation_stop.load(Ordering::Relaxed) {
-                        let _ = reply.send(error(503, "service_stopping", true, None)); continue;
+                        let _ = reply.send(error(503, "service_stopping", true, None));
+                        continue;
                     }
                     if observation_instance.validate().is_err() {
                         let _ = reply.send(error(409, "recording_blocked", false, None));
                         continue;
                     }
                     let response = match work {
-                        Observation::Status(id) => status_response(&observation_store, id),
-                        Observation::Page(request) => {
-                            page_response(&observation_store, request)
-                        }
-                        Observation::Search(request) => {
-                            search_response(&observation_store, request)
-                        }
-                        Observation::Retention(id) => {
-                            let mut response=retention_response(&observation_store,id);
-                            if id.is_none() && response.status==200 {
-                                response.details.as_mut().expect("retention details")["source_space_admission"]=observation_admission.snapshot();
-                            }
-                            response
-                        },
                         Observation::Resume(id, input) => {
                             resume_response(&observation_store, id, input)
                         }
@@ -414,8 +424,17 @@ impl Worker {
                             missing_reset_response(&observation_store, id, input)
                         }
                         Observation::RetryScope => retry_scope_response(&observation_store),
-                        Observation::DeletePreview(id, scope) => delete_preview_response(&observation_store, id, scope),
-                        Observation::DeleteStart { job_id, scope, principal, proof_digest, confirmed, gate } => {
+                        Observation::DeletePreview(id, scope) => {
+                            delete_preview_response(&observation_store, id, scope)
+                        }
+                        Observation::DeleteStart {
+                            job_id,
+                            scope,
+                            principal,
+                            proof_digest,
+                            confirmed,
+                            gate,
+                        } => {
                             let mut decided = None;
                             if gate(&mut || {
                                 decided = Some(delete_start_response(
@@ -427,35 +446,49 @@ impl Worker {
                                     &confirmed,
                                 ))
                             }) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Clear(id, gate) => {
-                            let (claim, delivery) = (clear_claim_active.clone(), clear_delivery_job.clone());
+                            let (claim, delivery) =
+                                (clear_claim_active.clone(), clear_delivery_job.clone());
                             let busy = move |job: i64| {
                                 claim.load(Ordering::SeqCst) || delivery.contains(job)
                             };
                             let mut decided = None;
-                            if gate(&mut || decided = Some(clear_response(&observation_store, id, busy.clone()))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || {
+                                decided = Some(clear_response(&observation_store, id, busy.clone()))
+                            }) {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Cancel(id, principal, gate) => {
                             let mut decided = None;
-                            if gate(&mut || decided = Some(cancel_response(&observation_store, id, &principal))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || {
+                                decided = Some(cancel_response(&observation_store, id, &principal))
+                            }) {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
                         }
                         Observation::Retry(o, gate) => {
                             let mut decided = None;
-                            if gate(&mut || decided = Some(retry_response(&observation_store, &o))) {
-                                decided.unwrap_or_else(|| error(503, "storage_unavailable", true, None))
+                            if gate(&mut || decided = Some(retry_response(&observation_store, &o)))
+                            {
+                                decided.unwrap_or_else(|| {
+                                    error(503, "storage_unavailable", true, None)
+                                })
                             } else {
                                 error(401, "authentication_required", false, None)
                             }
@@ -505,7 +538,7 @@ impl Worker {
                         move |job| busy.contains(job),
                     )
                     {
-                        eprintln!("Cancellation settlement failed: {error}");
+                        crate::logging::diagnostic_line!(Error, "cancellation_settlement_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Cancellation settlement failed: {error}"));
                         delivery_stop.store(true, Ordering::Relaxed);
                         break;
                     }
@@ -518,7 +551,7 @@ impl Worker {
                             Ok(Some((job, index, _))) => (job, index),
                             Ok(None) => break,
                             Err(error) => {
-                                eprintln!("Deletion discovery failed: {error}");
+                                crate::logging::diagnostic_line!(Error, "retained_deletion_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
                                 delivery_stop.store(true, Ordering::Relaxed);
                                 break;
                             }
@@ -541,8 +574,9 @@ impl Worker {
                             let d: String = d.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(240).collect();
                             if d.is_empty() { "blocked_or_uncertain".to_owned() } else { d }
                         });
-                        if let Some(d) = &diagnostic {
-                            eprintln!("Deletion of job {job} file {index} failed: {d}");
+                        if let Some(d) = &diagnostic
+                            && d != mover_store::PRIVATE_LEFTOVERS {
+                            crate::logging::diagnostic_line!(Warn, "retained_deletion_failed", Some(job), Some(index), crate::logging::Detail::from_diagnostic(d), eprintln!("Deletion of job {job} file {index} failed: {d}"));
                         }
                         let diagnostic = diagnostic.or_else(|| {
                             matches!(&outcome, Ok(true)).then(|| mover_store::PRIVATE_LEFTOVERS.to_owned())
@@ -554,7 +588,7 @@ impl Worker {
                             diagnostic.as_deref(),
                             now(),
                         ) {
-                            eprintln!("Deletion result persistence failed: {error}");
+                            crate::logging::diagnostic_line!(Error, "retained_deletion_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
                             delivery_stop.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -577,7 +611,7 @@ impl Worker {
                             Ok(Some(found)) => found,
                             Ok(None) => break,
                             Err(error) => {
-                                eprintln!("Deletion discovery failed: {error}");
+                                crate::logging::diagnostic_line!(Error, "destination_cleanup_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
                                 delivery_stop.store(true, Ordering::Relaxed);
                                 break;
                             }
@@ -594,7 +628,7 @@ impl Worker {
                                 Ok(true) => (),
                                 Ok(false) => continue,
                                 Err(error) => {
-                                    eprintln!("Deletion discovery failed: {error}");
+                                    crate::logging::diagnostic_line!(Error, "destination_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
                                     delivery_stop.store(true, Ordering::Relaxed);
                                     break;
                                 }
@@ -628,12 +662,12 @@ impl Worker {
                             if d.is_empty() { "blocked_or_uncertain".to_owned() } else { d }
                         });
                         if let Some(d) = &diagnostic {
-                            eprintln!(
+                            crate::logging::diagnostic_line!(Warn, "destination_cleanup_failed", Some(work.job_id), None, crate::logging::Detail::from_diagnostic(d), eprintln!(
                                 "{} of job {} {} failed: {d}",
                                 if automatic { "Cleanup" } else { "Deletion" },
                                 work.job_id,
                                 work.kind.code()
-                            );
+                            ));
                         }
                         let recorded = if automatic {
                             delivery_store.finish_automatic_cleanup(
@@ -650,7 +684,7 @@ impl Worker {
                             )
                         };
                         if let Err(error) = recorded {
-                            eprintln!("Deletion result persistence failed: {error}");
+                            crate::logging::diagnostic_line!(Error, "destination_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
                             delivery_stop.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -666,7 +700,7 @@ impl Worker {
                             Ok(Some(work)) => work,
                             Ok(None) => break,
                             Err(error) => {
-                                eprintln!("Source cleanup discovery failed: {error}");
+                                crate::logging::diagnostic_line!(Error, "source_cleanup_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup discovery failed: {error}"));
                                 delivery_stop.store(true, Ordering::Relaxed);
                                 break;
                             }
@@ -682,7 +716,7 @@ impl Worker {
                             Ok(true) => (),
                             Ok(false) => continue,
                             Err(error) => {
-                                eprintln!("Source cleanup discovery failed: {error}");
+                                crate::logging::diagnostic_line!(Error, "source_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup discovery failed: {error}"));
                                 delivery_stop.store(true, Ordering::Relaxed);
                                 break;
                             }
@@ -722,7 +756,7 @@ impl Worker {
                         for (i, d) in &outcomes {
                             if let Some(d) = d
                                 && d != mover_store::PRIVATE_LEFTOVERS {
-                                eprintln!("Source cleanup of job {} file {i} failed: {d}", work.job_id);
+                                crate::logging::diagnostic_line!(Warn, "source_cleanup_failed", Some(work.job_id), Some(*i), crate::logging::Detail::from_diagnostic(d), eprintln!("Source cleanup of job {} file {i} failed: {d}", work.job_id));
                             }
                         }
                         // Still holding the busy marker and the lane.
@@ -730,7 +764,7 @@ impl Worker {
                             delivery_store.finish_source_cleanup(work.job_id, &outcomes, now());
                         drop(lane);
                         if let Err(error) = recorded {
-                            eprintln!("Source cleanup result persistence failed: {error}");
+                            crate::logging::diagnostic_line!(Error, "source_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup result persistence failed: {error}"));
                             delivery_stop.store(true, Ordering::Relaxed);
                             break;
                         }
@@ -757,7 +791,7 @@ impl Worker {
                                     }
                                     Ok(false) => continue,
                                     Err(error) => {
-                                        eprintln!("Delivery discovery failed: {error}");
+                                        crate::logging::diagnostic_line!(Error, "delivery_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery discovery failed: {error}"));
                                         delivery_stop.store(true, Ordering::Relaxed);
                                         break;
                                     }
@@ -782,6 +816,7 @@ impl Worker {
                                     Lane::Wait => continue, // Next tick.
                                 };
                                 let mut problem = None;
+                                logging::context(logging::Level::Debug, "delivery_started", Some(id), None);
                                 let result = delivery_worker::deliver(
                                     &delivery_store,
                                     id,
@@ -799,6 +834,7 @@ impl Worker {
                                 {
                                     custody.forget(lock);
                                 }
+                                let reported_failure = problem.as_ref().filter(|_| logging::enabled(logging::Level::Warn)).and_then(|p| logging::Detail::from_diagnostic(&p.diagnostic));
                                 // Informational record first, so the review shows the cause.
                                 if let Some(p) = problem
                                     && let Err(error) = delivery_store.record_problem(
@@ -809,23 +845,23 @@ impl Worker {
                                         now(),
                                     )
                                 {
-                                    eprintln!("Delivery {id} problem record failed: {error}");
+                                    crate::logging::diagnostic_line!(Error, "delivery_problem_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery {id} problem record failed: {error}"));
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DeliveryCancelled>()) {
-                                    eprintln!("Delivery {id} stopped: job cancelled");
+                                    crate::logging::diagnostic_line!(Info, "delivery_cancelled", Some(id), None, eprintln!("Delivery {id} stopped: job cancelled"));
                                     continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DestinationBindingRefused>()) {
                                     if let Err(error)=delivery_store.destination_binding_refused(id,now()) {
-                                        eprintln!("Destination refusal persistence failed: {error}");
+                                        crate::logging::diagnostic_line!(Error, "destination_refusal_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Destination refusal persistence failed: {error}"));
                                         delivery_stop.store(true,Ordering::Relaxed);
                                     }
                                     continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DestinationCapacity>()) {
-                                    eprintln!("Delivery {id} destination capacity backoff scheduled");
+                                    crate::logging::diagnostic_line!(Warn, "delivery_capacity_backoff", Some(id), None, reported_failure, eprintln!("Delivery {id} destination capacity backoff scheduled"));
                                     if let Err(error) = delivery_store.delivery_failed_with_kind(id, now(), mover_core::DeliveryFailureKind::DestinationCapacity) {
-                                        eprintln!("Delivery capacity retry persistence failed: {error}");
+                                        crate::logging::diagnostic_line!(Error, "delivery_capacity_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery capacity retry persistence failed: {error}"));
                                         delivery_stop.store(true, Ordering::Relaxed);
                                     }
                                     continue;
@@ -833,22 +869,24 @@ impl Worker {
                                 if matches!(result, Ok(false)) {
                                     if let Err(error) = delivery_store.delivery_deferred(id, now())
                                     {
-                                        eprintln!("Delivery deferral persistence failed: {error}");
+                                        crate::logging::diagnostic_line!(Error, "delivery_deferral_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery deferral persistence failed: {error}"));
                                         delivery_stop.store(true, Ordering::Relaxed);
                                     }
                                     continue;
                                 }
                                 if let Err(error) = result {
-                                    eprintln!("Delivery {id} requires reconciliation: {error}");
+                                    crate::logging::diagnostic_line!(Warn, "delivery_requires_reconciliation", Some(id), None, reported_failure.or_else(|| Some(crate::logging::Detail::error(error.as_ref()))), eprintln!("Delivery {id} requires reconciliation: {error}"));
                                     if let Err(error) = delivery_store.delivery_failed(id, now()) {
-                                        eprintln!("Delivery retry persistence failed: {error}");
+                                        crate::logging::diagnostic_line!(Error, "delivery_retry_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery retry persistence failed: {error}"));
                                         delivery_stop.store(true, Ordering::Relaxed);
                                     }
+                                } else {
+                                    logging::context(logging::Level::Info, "delivery_completed", Some(id), None);
                                 }
                             }
                         }
                         Err(error) => {
-                            eprintln!("Delivery discovery failed: {error}");
+                            crate::logging::diagnostic_line!(Error, "delivery_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery discovery failed: {error}"));
                             delivery_stop.store(true, Ordering::Relaxed);
                         }
                     }
@@ -920,6 +958,8 @@ impl Worker {
             _source_space: source_space,
             _instance: instance,
             control,
+            _logging: logging,
+            readers: Some(readers),
         })
     }
 }
@@ -929,6 +969,7 @@ impl Drop for Worker {
         self.control.lifecycle.phase("Draining");
         let _ = mover_fs::qualification_pause("shutdown_drain");
         self.stop.store(true, Ordering::Relaxed);
+        self.readers.take(); // Join/close readers while writer and instance remain owned.
         self.sender.take();
         self.observer.take();
         if let Some(t) = self.observation.take() {
@@ -944,7 +985,9 @@ impl Drop for Worker {
 }
 fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
     match failure {
-        mover_fs::ClaimError::OutcomeUncertain => error(503, "handoff_pending", true, Some(id)),
+        mover_fs::ClaimError::OutcomeUncertain | mover_fs::ClaimError::ObservationChanged => {
+            error(503, "handoff_pending", true, Some(id))
+        }
         mover_fs::ClaimError::ExpectedSizeMismatch => {
             error(409, "source_size_mismatch", false, Some(id))
         }
@@ -1198,11 +1241,9 @@ fn cancellation_view(c: Option<&mover_store::Cancellation>) -> serde_json::Value
         }),
     }
 }
-fn status_response(store: &Store, id: i64) -> Response {
-    let snapshot = match store.status(id) {
-        Ok(Some(s)) => s,
-        Ok(None) => return error(404, "not_found", false, None),
-        Err(_) => return error(503, "storage_unavailable", true, Some(id)),
+fn status_response(snapshot: Option<Box<mover_store::JobStatus>>, id: i64) -> Response {
+    let Some(snapshot) = snapshot else {
+        return error(404, "not_found", false, None);
     };
     let view = job_view(&snapshot);
     Response {
@@ -1388,17 +1429,11 @@ pub(crate) fn search_cursor(instance: &str, digest: &str, until: i64, last: i64)
     format!("c1.{instance}.s.{digest}.{until}.{last}")
 }
 
-fn search_response(store: &Store, request: SearchRequest) -> Response {
-    let Ok(instance) = store.instance_id() else {
-        return error(503, "storage_unavailable", true, None);
-    };
-    if request.bound.as_ref().is_some_and(|b| *b != instance) {
-        return error(400, "invalid_cursor", false, None);
-    }
-    let chunk = match store.search_file_paths(request.needle, request.before, request.until) {
-        Ok(chunk) => chunk,
-        Err(_) => return error(503, "storage_unavailable", true, None),
-    };
+fn search_response(
+    instance: String,
+    chunk: mover_store::FileSearchChunk,
+    request: SearchRequest,
+) -> Response {
     let next = chunk
         .continue_before
         .map(|last| search_cursor(&instance, &request.digest, request.until, last));
@@ -1428,27 +1463,14 @@ pub(crate) fn history_cursor(instance: &str, descending: bool, last: i64) -> Str
     )
 }
 
-/// Bounded admin history page. Summary fields follow the frozen JobSummary
-/// shape. Action extensions report their real, unimplemented state: no
-/// cancellation was ever requested and no deletion pass exists.
-fn page_response(store: &Store, request: PageRequest) -> Response {
-    let PageRequest {
-        cursor,
-        limit,
-        descending,
-        bound,
-    } = request;
-    let Ok(instance) = store.instance_id() else {
-        return error(503, "storage_unavailable", true, None);
-    };
-    if bound.is_some_and(|b| b != instance) {
-        return error(400, "invalid_cursor", false, None);
-    }
-    let start = cursor.unwrap_or(if descending { i64::MAX } else { 0 });
-    let (rows, more) = match store.status_page(start, limit, descending) {
-        Ok(page) => page,
-        Err(_) => return error(503, "storage_unavailable", true, None),
-    };
+/// Bounded display snapshot using the frozen JobSummary shape. Action context
+/// is advisory; the command owner revalidates it before authorizing effects.
+fn page_response(
+    instance: String,
+    rows: Vec<(i64, mover_store::JobStatus)>,
+    more: bool,
+    descending: bool,
+) -> Response {
     let next = if more {
         rows.last()
             .map(|(id, _)| history_cursor(&instance, descending, *id))
@@ -1683,8 +1705,17 @@ impl SharedCustody {
                     return Lane::Shared(lock);
                 }
                 Err(error) => {
-                    eprintln!(
-                        "Shared destination custody for delivery {id} unavailable ({error}); using the serialized lane"
+                    crate::logging::diagnostic_line!(
+                        Warn,
+                        "destination_serialized_fallback",
+                        Some(id),
+                        None,
+                        Some(crate::logging::Detail::error(
+                            Box::<dyn std::error::Error>::from(error.clone()).as_ref()
+                        )),
+                        eprintln!(
+                            "Shared destination custody for delivery {id} unavailable ({error}); using the serialized lane"
+                        )
                     );
                     return Lane::Serialized(serial);
                 }
@@ -1811,11 +1842,12 @@ fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
-fn retention_response(store: &Store, id: Option<i64>) -> Response {
-    let r = match store.retention(id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return error(404, "not_found", false, None),
-        Err(_) => return error(503, "storage_unavailable", true, id),
+fn retention_response(
+    snapshot: Option<Box<mover_store::RetentionSnapshot>>,
+    id: Option<i64>,
+) -> Response {
+    let Some(r) = snapshot else {
+        return error(404, "not_found", false, None);
     };
     let limits=r.configured_limits.map(|(jobs,bytes)|serde_json::json!({"max_retained_jobs":jobs,"max_reserved_bytes":bytes.to_string()}));
     let headroom = if id.is_none() {
@@ -1972,11 +2004,13 @@ async fn submission_reply(
         )
     })
 }
+#[allow(clippy::too_many_arguments)]
 async fn connection(
     mut stream: ingress::Stream,
     c: Arc<Config>,
     sender: mpsc::SyncSender<Work>,
     observer: mpsc::SyncSender<OperatorWork>,
+    display: display::Reads,
     admission: source_space::Handle,
     audience: ingress::Audience,
     lease: Option<reload::Lease>,
@@ -2019,7 +2053,7 @@ async fn connection(
                     } else if !r.body.is_empty() {
                         error(400, "unexpected_body", false, None)
                     } else {
-                        operator_reply(&observer, Observation::Retention(None)).await
+                        display.reply(display::Request::Retention(None)).await
                     }
                 } else if r.head.target.starts_with(b"/api/v2/jobs/") {
                     let target = &r.head.target[13..];
@@ -2052,62 +2086,71 @@ async fn connection(
                                 .filter(|id| *id > 0 && id.to_string() == s)
                         });
                         if let Some(id) = id {
-                            let work = if resume {
-                                serde_json::from_slice::<ResumeInput>(&r.body)
-                                    .map(|input| Observation::Resume(id, input))
-                            } else if reset_missing {
-                                serde_json::from_slice::<MissingResetInput>(&r.body)
-                                    .map(|input| Observation::ResetMissing(id, input))
-                            } else if retention {
-                                Ok(Observation::Retention(Some(id)))
-                            } else {
-                                Ok(Observation::Status(id))
-                            };
-                            if let Ok(work) = work {
-                                let command_id = match &work {
-                                    Observation::Resume(_, input) => Some(&input.command_id),
-                                    Observation::ResetMissing(_, input) => Some(&input.command_id),
-                                    Observation::Status(_)
-                                    | Observation::Retention(_)
-                                    | Observation::Page(..)
-                                    | Observation::Search(..)
-                                    | Observation::RetryScope
-                                    | Observation::Retry(..)
-                                    | Observation::Cancel(..)
-                                    | Observation::Clear(..)
-                                    | Observation::DeletePreview(..)
-                                    | Observation::DeleteStart { .. } => None,
-                                };
-                                let key_conflict = command_id.is_some_and(|id| {
-                                    r.head
-                                        .headers
-                                        .get("idempotency-key")
-                                        .is_some_and(|key| key.as_slice() != id.as_bytes())
-                                });
-                                if key_conflict {
-                                    error(400, "idempotency_key_conflict", false, Some(id))
-                                } else {
-                                    let (reply, result) = oneshot::channel();
-                                    if observer.try_send((work, reply)).is_err() {
-                                        error(503, "service_busy", true, None)
+                            if !control {
+                                display
+                                    .reply(if retention {
+                                        display::Request::Retention(Some(id))
                                     } else {
-                                        match timeout(Duration::from_secs(2), result).await {
-                                            Ok(Ok(r)) => r,
-                                            _ => error(503, "storage_unavailable", true, Some(id)),
+                                        display::Request::Status(id)
+                                    })
+                                    .await
+                            } else {
+                                let work = if resume {
+                                    serde_json::from_slice::<ResumeInput>(&r.body)
+                                        .map(|input| Observation::Resume(id, input))
+                                } else {
+                                    serde_json::from_slice::<MissingResetInput>(&r.body)
+                                        .map(|input| Observation::ResetMissing(id, input))
+                                };
+                                if let Ok(work) = work {
+                                    let command_id = match &work {
+                                        Observation::Resume(_, input) => Some(&input.command_id),
+                                        Observation::ResetMissing(_, input) => {
+                                            Some(&input.command_id)
+                                        }
+                                        Observation::RetryScope
+                                        | Observation::Retry(..)
+                                        | Observation::Cancel(..)
+                                        | Observation::Clear(..)
+                                        | Observation::DeletePreview(..)
+                                        | Observation::DeleteStart { .. } => None,
+                                    };
+                                    let key_conflict = command_id.is_some_and(|id| {
+                                        r.head
+                                            .headers
+                                            .get("idempotency-key")
+                                            .is_some_and(|key| key.as_slice() != id.as_bytes())
+                                    });
+                                    if key_conflict {
+                                        error(400, "idempotency_key_conflict", false, Some(id))
+                                    } else {
+                                        let (reply, result) = oneshot::channel();
+                                        if observer.try_send((work, reply)).is_err() {
+                                            error(503, "service_busy", true, None)
+                                        } else {
+                                            match timeout(Duration::from_secs(2), result).await {
+                                                Ok(Ok(r)) => r,
+                                                _ => error(
+                                                    503,
+                                                    "storage_unavailable",
+                                                    true,
+                                                    Some(id),
+                                                ),
+                                            }
                                         }
                                     }
+                                } else {
+                                    error(
+                                        400,
+                                        if reset_missing {
+                                            "invalid_missing_reset"
+                                        } else {
+                                            "invalid_resume"
+                                        },
+                                        false,
+                                        Some(id),
+                                    )
                                 }
-                            } else {
-                                error(
-                                    400,
-                                    if reset_missing {
-                                        "invalid_missing_reset"
-                                    } else {
-                                        "invalid_resume"
-                                    },
-                                    false,
-                                    Some(id),
-                                )
                             }
                         } else {
                             error(400, "invalid_job_id", false, None)
@@ -2217,6 +2260,9 @@ pub fn check_state_compatibility(
             }
             Ok(())
         })?;
+        for root in snapshot.payload_roots()? {
+            c.logging.exclude(&root)?;
+        }
         if let Some(ingress) = &c.protected_ingress {
             for root in snapshot.payload_roots()? {
                 ingress.validate_payload_root(&root)?;
@@ -2534,6 +2580,7 @@ async fn serve_inner(
     } else {
         println!("Ready on protected local producer and operator sockets");
     }
+    logging::emit(logging::Level::Info, "service_ready");
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     while !stop.load(Ordering::Relaxed) {
@@ -2607,6 +2654,7 @@ async fn serve_inner(
                 });
                 let admin = bound.admin.clone();
                 let observer = worker.observer.as_ref().unwrap().clone();
+                let display = worker.display();
                 let future = Box::pin(async move {
                     let _close = close;
                     if tokio::time::Instant::now() >= tls_deadline {
@@ -2619,7 +2667,7 @@ async fn serve_inner(
                         return;
                     };
                     let _ = handshake_done.send(());
-                    admin::connection(stream, admin, observer, Box::new(release)).await;
+                    admin::connection(stream, admin, observer, display, Box::new(release)).await;
                 });
                 let _ = pool.try_spawn(Box::pin(TlsJob {
                     future,
@@ -2680,6 +2728,7 @@ async fn serve_inner(
             let c = c.clone();
             let sender = worker.sender.as_ref().unwrap().clone();
             let observer = worker.observer.as_ref().unwrap().clone();
+            let display = worker.display();
             let admission = worker._source_space.handle.clone();
             if let Some(manager) = tls_manager {
                 let ingress::Stream::Tcp(stream) = stream else {
@@ -2745,6 +2794,7 @@ async fn serve_inner(
                                 c,
                                 sender,
                                 observer,
+                                display,
                                 admission,
                                 audience,
                                 Some(lease),
@@ -2766,7 +2816,10 @@ async fn serve_inner(
                     let _permit = permit;
                     let _producer_permit = producer_permit;
                     let _network_permit = network_permit;
-                    connection(stream, c, sender, observer, admission, audience, None).await;
+                    connection(
+                        stream, c, sender, observer, display, admission, audience, None,
+                    )
+                    .await;
                 });
             }
         }

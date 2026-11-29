@@ -716,6 +716,41 @@ The API exposes optional `details.private_leftovers` entries (`file_id` and
 `folder_path`) and a nonzero `private_leftovers_count` on job-list items. Older
 jobs and jobs without observations omit these fields.
 
+## Database display readers
+
+`database_readers` sets the number of read-only SQLite connections used for
+job status/detail, history, retention and file-name search. The pool is always
+on: omission selects **2** readers; allowed values are **1–8**. Add this setting
+to the existing service JSON configuration and restart after changing it:
+
+```json
+{
+  "database_readers": 2
+}
+```
+
+Display requests go directly to these readers, isolated from the single writer's
+claim and delivery queue. Each request uses one consistent read transaction;
+its results are for display only. Operator/admin actions and every read that
+authorizes an effect still go through the writer. Settings and SSE progress
+snapshots remain in memory. This setting does not increase delivery concurrency
+or change producer admission fairness.
+
+Reader connections open after guarded state validation. If any reader cannot
+open or validate, startup fails with an error such as
+`database reader 0 open or validation failed`; there is no fallback to the writer.
+State must still be on a supported private local filesystem, never NFS.
+
+For a display read, `503 service_busy` means the bounded read pool cannot accept
+more work. `503 storage_unavailable` means the read could not complete, for
+example because its two-second request deadline expired or a database read
+failed. Active transactions have a one-second cancellation budget. These replies
+do not themselves prove database corruption. Back off and retry the display
+read; recurring failures need investigation. They do not authorize retrying an
+operator action as though it were a read. See the
+[read-pool design](DATABASE-READ-POOL-DESIGN.md) and
+[measured results and limits](RUST-INCREMENT-173.md).
+
 ## Delivery speed settings: parallel delivery and copy buffer
 
 Three optional settings in the service configuration file (the same JSON file
@@ -1456,3 +1491,59 @@ Use the same executable version for the daemon and TLS control commands.
 Increment 125 uses private TLS-control wire version 2 for this required field;
 mixed-version TLS status/reload commands refuse before reload activation. The
 lifecycle-control protocol and public REST contract are unchanged.
+
+## Logging
+
+Configurable daemon logging is implemented for qualification; local fmt/Clippy,
+both SLES modes, the actual journal test and the 2% info-mode performance
+comparison are still pending. See [LOGGING-DESIGN.md](LOGGING-DESIGN.md).
+
+Omit `logging` (or set `enabled: false` / `level: "off"`) for exact legacy
+stdout/stderr behavior: readiness remains on stdout, existing stderr messages
+are unchanged, and no logging threads, queues, files or locks are created.
+
+To enable, provision a dedicated local directory owned by the non-root service
+UID and primary GID with mode 0700. It must be disjoint from state, source,
+destination, credential/account and socket directories, including retained
+payload roots. Do not use symlinks, bind aliases or NFS. Then set in config:
+
+```json
+"logging": {
+  "enabled": true,
+  "level": "info",
+  "file": "/var/log/file-mover/service.log",
+  "max_file_bytes": 67108864,
+  "max_files": 16
+}
+```
+
+Restart applies changes. Levels are off/error/warn/info/debug. Enabling needs a
+file; no journal-only mode exists. Enabled events go to stderr with systemd
+`<N>` priority prefixes and to the file. Readiness also retains its original
+stdout line. Foreground commands/JSON and worker IPC are unchanged. Runtime
+logging uses fixed event codes, numeric job/file context and the available
+validated operation diagnostic (at most 240 printable ASCII characters), with
+an optional numeric errno, for example `operation="payload_copy_write errno=28"`
+and `errno=28`. Journal and file carry the same detail. Persistence errors use
+safe typed categories; arbitrary error/config/credential text is excluded.
+At warn/info/debug levels, periodic summaries report queue drops, limiter
+contention, coalescing and limiter evictions independently for each sink. A `delivery_requires_reconciliation` code is a
+diagnostic, not proof that a retry or deletion is safe; use job status.
+
+File and lock modes are 0600. `max_files` includes the active file plus numbered
+archives, defaulting to 16 × 64 MiB = 1 GiB. Rotation removes only validated
+oldest managed archives; unknown files are preserved. No external logrotate is
+needed or supported on this namespace. Open readers can retain unlinked file
+storage; the named-file cap is not a physical quota or reserved space.
+
+Shared disk is allowed. Logger errors/full queues never become delivery errors;
+records can be dropped. A failed file sink is disabled until restart, with one
+safe stderr warning attempt. Never repair permissions/names or delete unknown
+files while the service is active. A bad sink can hide diagnostics; a shared
+full filesystem can still fail real payload/state I/O. Logging is not an audit
+receipt. The shutdown logging drain has one 250 ms total budget; it cannot
+weaken custody-owning worker shutdown or release surviving workers early.
+
+The candidate unit explicitly routes stderr to the journal and enables priority
+prefix parsing. Confirm actual target journal PRIORITY values before deployment.
+No production deployment, host provisioning or release is authorized here.

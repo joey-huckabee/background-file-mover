@@ -1,7 +1,8 @@
 # Supported deployment and qualification matrix (DOC-05)
 
 What the current Rust mover is built and tested for, and what is not yet
-qualified. Status as of 2026-11-21 ([increment 169](RUST-INCREMENT-169.md)).
+qualified. Baseline status as of 2026-11-21 ([increment 169](RUST-INCREMENT-169.md));
+read-pool row updated 2026-11-28 ([increment 173](RUST-INCREMENT-173.md)).
 This is a summary of existing evidence; each row links its source. It is not a
 release approval: **all eight release gates remain open**, and no deployment is
 authorized by this page.
@@ -24,6 +25,7 @@ authorized by this page.
 | Area | What is supported | Status | Evidence and limits |
 |---|---|---|---|
 | Mover state (SQLite, locks) | A private local directory (mode 0700) on ext-family, tmpfs or overlay. NFS state is always refused. | **Tested** | [Operator guide: local ownership](RUST-OPERATOR-GUIDE.md#local-ownership-and-refused-starts). Container admission does not prove persistence for a deployment. |
+| Display read pool | Always on; `database_readers` defaults to 2, range 1–8. Read-only snapshots are separate from the single command writer. | **Tested** (bounded local measurements) | [Increment 173](RUST-INCREMENT-173.md): coordinator WSL debug status-poll comparison; coordinator reports SLES CI passed #127/#128. Not deployment or production qualification. Reader-open failure refuses startup; NFS state remains refused. |
 | Source and destination on local disks | Local filesystems for both roots. | **Tested** | Real-service API and SLES-gate tests. |
 | Source or destination on NFS | Built and lab-tested in NFS-qualification builds only. | **Open** (P05) | **Production NFS is disabled.** [NFS qualification](NFS-QUALIFICATION.md) records the finite lab matrix; server durability, delayed RPC settlement and physical NAS behavior remain unqualified. |
 | Power loss, host reboot, NAS restart | State and custody are designed to survive them. | **Open** | Not physically qualified: [restart runbook](RUST-RESTART-RUNBOOK.md), [release closure](RUST-RELEASE-CLOSURE.md). |

@@ -1,3 +1,9 @@
+mod isolation {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-support/isolation.rs"
+    ));
+}
 use serde_json::{Value, json};
 #[path = "support/account_cli.rs"]
 mod account_tests;
@@ -695,6 +701,9 @@ fn live_source_lock_replacement_blocks_claim_without_releasing_paths() {
 }
 #[test]
 fn claim_worker_rejects_directory_and_readonly_lock_descriptors() {
+    if isolation::run("claim_worker_rejects_directory_and_readonly_lock_descriptors") {
+        return;
+    }
     use std::os::fd::AsFd;
     let mut f = Fixture::new(300);
     f.stop();
@@ -707,15 +716,17 @@ fn claim_worker_rejects_directory_and_readonly_lock_descriptors() {
         )
         .unwrap();
         instance.prepare_workers().unwrap();
-        let mut child = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
-            .arg("--internal-claim-worker")
-            .stdin(Stdio::from(
-                descriptor.as_fd().try_clone_to_owned().unwrap(),
-            ))
-            .stdout(Stdio::from(descriptor))
-            .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-            .spawn()
-            .unwrap();
+        let mut child = isolation::OwnedChild::new(
+            Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+                .arg("--internal-claim-worker")
+                .stdin(Stdio::from(
+                    descriptor.as_fd().try_clone_to_owned().unwrap(),
+                ))
+                .stdout(Stdio::from(descriptor))
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
+                .spawn()
+                .unwrap(),
+        );
         channel
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -736,6 +747,9 @@ fn claim_worker_rejects_directory_and_readonly_lock_descriptors() {
 }
 #[test]
 fn delivery_worker_refuses_replaced_destination_lock_before_payload() {
+    if isolation::run("delivery_worker_refuses_replaced_destination_lock_before_payload") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"retained");
     assert_eq!(f.post(&f.input("lock-session", json!(["data"]))).0, 202);
@@ -1086,7 +1100,10 @@ fn stopped_startup_exits_cleanly_without_source_or_database_access() {
     assert!(!source.exists());
     assert!(!database.exists());
 }
-fn bootstrap_child(f: &Fixture, body: &Value) -> (Child, std::os::unix::net::UnixStream) {
+fn bootstrap_child(
+    f: &Fixture,
+    body: &Value,
+) -> (isolation::OwnedChild, std::os::unix::net::UnixStream) {
     let mut body = body.clone();
     body["source_binding"] = json!(binding());
     let (mut channel, worker) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1097,13 +1114,15 @@ fn bootstrap_child(f: &Fixture, body: &Value) -> (Child, std::os::unix::net::Uni
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     guard.prepare_workers().unwrap();
-    let child = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
-        .arg("--internal-bootstrap-worker")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-        .spawn()
-        .unwrap();
+    let child = isolation::OwnedChild::new(
+        Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+            .arg("--internal-bootstrap-worker")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
+            .spawn()
+            .unwrap(),
+    );
     guard.send(&mut channel).unwrap();
     channel
         .write_all(&serde_json::to_vec(&body).unwrap())
@@ -1113,6 +1132,9 @@ fn bootstrap_child(f: &Fixture, body: &Value) -> (Child, std::os::unix::net::Uni
 }
 #[test]
 fn bootstrap_transfers_the_locked_description_without_reopening_source() {
+    if isolation::run("bootstrap_transfers_the_locked_description_without_reopening_source") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     let path = f.root.join("source").to_str().unwrap().to_owned();
@@ -1140,6 +1162,9 @@ fn bootstrap_transfers_the_locked_description_without_reopening_source() {
 }
 #[test]
 fn bootstrap_rejects_wrong_scope_and_invalid_requests() {
+    if isolation::run("bootstrap_rejects_wrong_scope_and_invalid_requests") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     let path = f.root.join("source").to_str().unwrap().to_owned();
@@ -1289,6 +1314,9 @@ fn session_authorized_reply(
 }
 #[test]
 fn delivery_session_validates_the_copy_buffer_it_is_given() {
+    if isolation::run("delivery_session_validates_the_copy_buffer_it_is_given") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"buffer checked");
     assert_eq!(f.post(&f.input("session-buffer", json!(["data"]))).0, 202);
@@ -1343,6 +1371,10 @@ fn small_copy_buffer_delivers_identical_files() {
 }
 #[test]
 fn delivery_session_checks_source_binding_and_rejects_authorization_downgrade() {
+    if isolation::run("delivery_session_checks_source_binding_and_rejects_authorization_downgrade")
+    {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"source retained");
     assert_eq!(f.post(&f.input("session-binding", json!(["data"]))).0, 202);
@@ -1404,6 +1436,9 @@ fn delivery_session_checks_source_binding_and_rejects_authorization_downgrade() 
 }
 #[test]
 fn source_removal_requires_the_full_set_verified_in_the_same_session() {
+    if isolation::run("source_removal_requires_the_full_set_verified_in_the_same_session") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     provision_destination(&f);
@@ -1504,6 +1539,11 @@ fn transfer_from_wire(t: &Value) -> mover_core::Transfer {
 }
 #[test]
 fn delivery_session_allocates_restarts_and_commits_manifest_between_parent_receipts() {
+    if isolation::run(
+        "delivery_session_allocates_restarts_and_commits_manifest_between_parent_receipts",
+    ) {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"abcdefgh");
     assert_eq!(f.post(&f.input("session", json!(["data"]))).0, 202);
@@ -1617,6 +1657,11 @@ fn delivery_session_allocates_restarts_and_commits_manifest_between_parent_recei
 }
 #[test]
 fn delivery_session_keeps_both_locks_after_parent_closes_and_rejects_stale_sequence_or_version() {
+    if isolation::run(
+        "delivery_session_keeps_both_locks_after_parent_closes_and_rejects_stale_sequence_or_version",
+    ) {
+        return;
+    }
     for version in [2, 1] {
         let mut f = Fixture::new(300);
         f.stop();
@@ -1651,6 +1696,9 @@ fn delivery_session_keeps_both_locks_after_parent_closes_and_rejects_stale_seque
 
 #[test]
 fn delivery_session_refuses_oversized_frame_before_any_allocation() {
+    if isolation::run("delivery_session_refuses_oversized_frame_before_any_allocation") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     provision_destination(&f);
@@ -1664,14 +1712,14 @@ fn delivery_session_refuses_oversized_frame_before_any_allocation() {
 fn payload_child(
     source: &mover_fs::LocalClaimLock,
     destination: &mover_fs::LocalClaimLock,
-) -> (Child, std::os::unix::net::UnixStream) {
+) -> (isolation::OwnedChild, std::os::unix::net::UnixStream) {
     effect_child(source, destination, "--internal-payload-worker")
 }
 fn effect_child(
     source: &mover_fs::LocalClaimLock,
     destination: &mover_fs::LocalClaimLock,
     mode: &str,
-) -> (Child, std::os::unix::net::UnixStream) {
+) -> (isolation::OwnedChild, std::os::unix::net::UnixStream) {
     let (mut channel, worker) = std::os::unix::net::UnixStream::pair().unwrap();
     channel
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -1682,13 +1730,15 @@ fn effect_child(
         .join("state/jobs.sqlite");
     let instance = mover_fs::InstanceGuard::for_database(database.to_str().unwrap()).unwrap();
     instance.prepare_workers().unwrap();
-    let child = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
-        .arg(mode)
-        .stdin(Stdio::from(source.inherit().unwrap()))
-        .stdout(Stdio::from(destination.inherit().unwrap()))
-        .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-        .spawn()
-        .unwrap();
+    let child = isolation::OwnedChild::new(
+        Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+            .arg(mode)
+            .stdin(Stdio::from(source.inherit().unwrap()))
+            .stdout(Stdio::from(destination.inherit().unwrap()))
+            .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
+            .spawn()
+            .unwrap(),
+    );
     instance.send(&mut channel).unwrap();
     if mode == "--internal-delivery-worker" {
         // As the coordinator does: the advisory progress channel follows the
@@ -1736,6 +1786,9 @@ fn claim_from_wire(c: &Value) -> mover_core::ClaimIntent {
 }
 #[test]
 fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
+    if isolation::run("claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply") {
+        return;
+    }
     let mut f = Fixture::new(300);
     let input = f.input("child-claim", json!(["data"]));
     assert_eq!(f.post(&input).0, 409);
@@ -1766,7 +1819,7 @@ fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
         &guard,
         &guard,
         "--internal-claim-worker",
-        &json!({"operation":"allocate","version":1,"claim":observed["claim"]}),
+        &json!({"operation":"allocate","version":1,"claim":observed["claim"],"directory_modes":observed["directory_modes"]}),
     );
     let intent = claim_from_wire(&allocated["claim"]);
     assert!(store.claim_intent(1, 0).unwrap().is_none());
@@ -1800,6 +1853,11 @@ fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
 }
 #[test]
 fn claim_child_reports_missing_and_refuses_changed_observation_before_allocation() {
+    if isolation::run(
+        "claim_child_reports_missing_and_refuses_changed_observation_before_allocation",
+    ) {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     let guard = mover_fs::LocalClaimLock::acquire(f.root.join("source").to_str().unwrap()).unwrap();
@@ -1813,9 +1871,9 @@ fn claim_child_reports_missing_and_refuses_changed_observation_before_allocation
         &guard,
         &guard,
         "--internal-claim-worker",
-        &json!({"operation":"allocate","version":1,"claim":observed["claim"]}),
+        &json!({"operation":"allocate","version":1,"claim":observed["claim"],"directory_modes":observed["directory_modes"]}),
     );
-    assert_eq!(refused["error"], "expected_size_mismatch");
+    assert_eq!(refused["error"], "observation_changed");
     assert!(!f.root.join("source/.file-mover/1-0").exists());
     assert_eq!(
         std::fs::read(f.root.join("source/current/data")).unwrap(),
@@ -1824,6 +1882,11 @@ fn claim_child_reports_missing_and_refuses_changed_observation_before_allocation
 }
 #[test]
 fn publication_child_reconciles_file_and_manifest_effects_without_database_receipts() {
+    if isolation::run(
+        "publication_child_reconciles_file_and_manifest_effects_without_database_receipts",
+    ) {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"publication");
     assert_eq!(f.post(&f.input("publish-child", json!(["data"]))).0, 202);
@@ -1896,6 +1959,9 @@ fn payload_assignment(t: &mover_core::Transfer, c: &mover_core::ClaimIntent) -> 
 }
 #[test]
 fn payload_children_copy_verify_without_database_access_or_publication() {
+    if isolation::run("payload_children_copy_verify_without_database_access_or_publication") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"child payload");
     assert_eq!(f.post(&f.input("payload", json!(["data"]))).0, 202);
@@ -1943,6 +2009,9 @@ fn payload_children_copy_verify_without_database_access_or_publication() {
 }
 #[test]
 fn live_payload_child_retains_both_locks_after_parent_descriptors_close() {
+    if isolation::run("live_payload_child_retains_both_locks_after_parent_descriptors_close") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     provision_destination(&f);
@@ -1964,6 +2033,9 @@ fn live_payload_child_retains_both_locks_after_parent_descriptors_close() {
 }
 #[test]
 fn malformed_payload_assignments_preserve_stage_and_source() {
+    if isolation::run("malformed_payload_assignments_preserve_stage_and_source") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"protected");
     assert_eq!(f.post(&f.input("invalid-payload", json!(["data"]))).0, 202);
@@ -2576,9 +2648,211 @@ fn slow_client_does_not_block_health_and_concurrent_replays_are_bounded() {
     let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
     assert_eq!(store.job_count().unwrap(), 1);
 }
+fn configure_logging_measurement(f: &Fixture) -> String {
+    let level = std::env::var("FILE_MOVER_TEST_LOGGING_LEVEL").unwrap_or_else(|_| "off".into());
+    assert!(
+        ["off", "info", "debug"].contains(&level.as_str()),
+        "invalid measurement log level"
+    );
+    if level != "off" {
+        let directory = f.root.join("logs");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        f.set_config(
+            "logging",
+            json!({"enabled":true,"level":level,"file":directory.join("service.log")}),
+        );
+    }
+    level
+}
+
+#[test]
+#[ignore = "fixed-work logging performance comparison; run OFF/info/debug explicitly"]
+fn logging_fixed_work_delivery_benchmark() {
+    let mut f = Fixture::uninitialized(300);
+    let level = configure_logging_measurement(&f);
+    f.set_config("delivery_concurrency", json!(4));
+    assert!(
+        initialize_source(&f.root.join("config.json"))
+            .status
+            .success()
+    );
+    provision_destination(&f);
+    let bytes = vec![b'x'; 1024 * 1024];
+    for n in 0..8 {
+        f.write(&format!("benchmark-{n}"), &bytes);
+    }
+    f.start();
+    let started = Instant::now();
+    let mut jobs = Vec::new();
+    for n in 0..8 {
+        let name = format!("benchmark-{n}");
+        let (code, reply) = post_unbusy(&f, &f.input(&name, json!([name.as_str()])));
+        assert_eq!(code, 202, "{reply}");
+        jobs.push(reply["job_id"].as_str().unwrap().to_owned());
+    }
+    for (n, id) in jobs.iter().enumerate() {
+        wait_manifest(&f, id);
+        assert_eq!(
+            std::fs::read(f.destination(id, &format!("benchmark-{n}"))).unwrap(),
+            bytes
+        );
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    f.stop();
+    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    assert_eq!(store.job_count().unwrap(), 8);
+    for id in jobs {
+        let status = store.status(id.parse().unwrap()).unwrap().unwrap();
+        assert!(status.job.recording.is_committed());
+        assert!(status.delivery.is_none());
+    }
+    eprintln!(
+        "LOGGING_DELIVERY level={level} jobs=8 bytes={} elapsed_seconds={seconds:.6} bytes_per_second={:.3}",
+        8 * bytes.len(),
+        (8 * bytes.len()) as f64 / seconds
+    );
+}
+
+#[test]
+fn enabled_logging_keeps_secrets_out_of_private_leveled_files_and_refuses_root_overlap() {
+    let mut f = Fixture::uninitialized(300);
+    let directory = f.root.join("logs");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    f.set_config(
+        "logging",
+        json!({"enabled":true,"level":"debug","file":directory.join("service.log")}),
+    );
+    let mut c: file_mover::Config =
+        serde_json::from_slice(&std::fs::read(f.root.join("config.json")).unwrap()).unwrap();
+    assert!(c.validate().is_ok());
+    for root in [
+        c.source_root.clone(),
+        c.destination_root.clone(),
+        f.root.join("state").to_str().unwrap().into(),
+    ] {
+        c.logging.file = Some(format!("{root}/logs/service.log"));
+        assert!(c.validate().is_err());
+    }
+    assert!(
+        initialize_source(&f.root.join("config.json"))
+            .status
+            .success()
+    );
+    provision_destination(&f);
+    f.write(
+        "private-name-sentinel",
+        b"password cookie token key-bytes-sentinel",
+    );
+    f.start();
+    let (code, reply) = post_unbusy(
+        &f,
+        &f.input("logging-private", json!(["private-name-sentinel"])),
+    );
+    assert_eq!(code, 202, "{reply}");
+    let id = reply["job_id"].as_str().unwrap();
+    wait_manifest(&f, id);
+    f.stop();
+    let text = std::fs::read_to_string(directory.join("service.log")).unwrap();
+    assert!(text.contains("level=info code=service_ready"), "{text}");
+    assert!(text.contains("code=delivery_started"));
+    assert!(text.contains("code=delivery_completed"));
+    assert!(!text.contains("private-name-sentinel"));
+    assert!(!text.contains("key-bytes-sentinel"));
+    assert!(!text.contains("password"));
+    assert!(!text.contains("cookie"));
+    assert!(text.lines().all(|line| line.len() <= 1024));
+}
+
+#[test]
+fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
+    let mut f = Fixture::uninitialized(300);
+    assert!(
+        initialize_source(&f.root.join("config.json"))
+            .status
+            .success()
+    );
+    let mut captured = Vec::new();
+    for explicit_off in [false, true] {
+        if explicit_off {
+            f.set_config(
+                "logging",
+                json!({"enabled":false,"level":"off",
+                "file":f.root.join("never-created-logs/service.log")}),
+            );
+        }
+        let c: file_mover::Config =
+            serde_json::from_slice(&std::fs::read(f.root.join("config.json")).unwrap()).unwrap();
+        f.child = Some(
+            Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+                .arg(f.root.join("config.json"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(mut stream) =
+                TcpStream::connect_timeout(&f.address, Duration::from_millis(100))
+            {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                stream
+                    .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    .unwrap();
+                let mut response = String::new();
+                if stream.read_to_string(&mut response).is_ok()
+                    && response.starts_with("HTTP/1.1 200 ")
+                {
+                    break;
+                }
+            }
+            assert!(
+                f.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "OFF startup exited"
+            );
+            assert!(Instant::now() < deadline, "OFF readiness timeout");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for task in
+            std::fs::read_dir(format!("/proc/{}/task", f.child.as_ref().unwrap().id())).unwrap()
+        {
+            let comm = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap();
+            assert!(!comm.starts_with("mover-log-"), "OFF started {comm}");
+        }
+        let mut stdout = f.child.as_mut().unwrap().stdout.take().unwrap();
+        let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
+        f.stop();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        stdout.read_to_end(&mut out).unwrap();
+        stderr.read_to_end(&mut err).unwrap();
+        assert_eq!(out, format!("Ready on {}\n", f.address).as_bytes());
+        let mut expected = String::new();
+        if cfg!(feature = "nfs-qualification") {
+            expected.push_str(
+                "NFS QUALIFICATION BUILD: isolated testing only; not approved for deployment\n",
+            );
+        }
+        expected.push_str(&format!(
+            "Source-space admission policy: {}\n",
+            serde_json::to_string(&c.source_space_admission).unwrap()
+        ));
+        assert_eq!(err, expected.as_bytes());
+        assert!(!f.root.join("never-created-logs").exists());
+        captured.push((out, err));
+    }
+    assert_eq!(captured[0], captured[1]);
+}
+
 #[test]
 fn unsafe_startup_configuration_is_rejected() {
     let c = file_mover::Config {
+        database_readers: 2,
+        logging: Default::default(),
         protected_ingress: None,
         native_ingress: None,
         admin_ingress: None,
@@ -4214,6 +4488,9 @@ fn destination_root_replacement_is_refused_before_first_allocation() {
 }
 #[test]
 fn delivery_session_rechecks_destination_marker_before_payload() {
+    if isolation::run("delivery_session_rechecks_destination_marker_before_payload") {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.write("data", b"retained");
     assert_eq!(
@@ -4604,6 +4881,9 @@ fn local_instance_refuses_all_effect_entry_points_before_bootstrap_or_sqlite() {
 }
 #[test]
 fn every_worker_mode_retains_explicit_local_ownership_without_parent_holder() {
+    if isolation::run("every_worker_mode_retains_explicit_local_ownership_without_parent_holder") {
+        return;
+    }
     use std::os::unix::net::UnixStream;
     let f = Fixture::uninitialized(300);
     let db = f.root.join("state/jobs.sqlite");
@@ -4626,13 +4906,15 @@ fn every_worker_mode_retains_explicit_local_ownership_without_parent_holder() {
             .set_write_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         guard.prepare_workers().unwrap();
-        let mut child = Command::new(&exe)
-            .arg(format!("--internal-{mode}-worker"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-            .spawn()
-            .unwrap();
+        let mut child = isolation::OwnedChild::new(
+            Command::new(&exe)
+                .arg(format!("--internal-{mode}-worker"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
+                .spawn()
+                .unwrap(),
+        );
         guard.send(&mut channel).unwrap(); // ACK proves child validation, not just a queued fd.
         drop(guard);
         assert!(child.try_wait().unwrap().is_none(), "{mode}");
@@ -4647,13 +4929,15 @@ fn every_worker_mode_retains_explicit_local_ownership_without_parent_holder() {
         assert!(!db.exists());
         // Same internal mode without the descriptor prefix cannot reach effects.
         let (mut channel, worker) = UnixStream::pair().unwrap();
-        let mut child = Command::new(&exe)
-            .arg(format!("--internal-{mode}-worker"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
-            .spawn()
-            .unwrap();
+        let mut child = isolation::OwnedChild::new(
+            Command::new(&exe)
+                .arg(format!("--internal-{mode}-worker"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(worker)))
+                .spawn()
+                .unwrap(),
+        );
         channel.write_all(b"I").unwrap();
         channel.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(!child.wait().unwrap().success());
@@ -5822,6 +6106,11 @@ fn seed_legacy(f: &Fixture, legacy_id: &str, claim: bool) -> i64 {
 
 #[test]
 fn seeded_uuid_looking_legacy_job_recovers_numeric_destination_and_v1_after_restart() {
+    if isolation::run(
+        "seeded_uuid_looking_legacy_job_recovers_numeric_destination_and_v1_after_restart",
+    ) {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     f.write("data", b"original legacy payload");
@@ -6151,6 +6440,11 @@ fn uuid_identity_conflicts_globally_after_configured_generator_changes() {
 
 #[test]
 fn partial_legacy_refuses_before_payload_bootstrap_and_preserves_original_custody() {
+    if isolation::run(
+        "partial_legacy_refuses_before_payload_bootstrap_and_preserves_original_custody",
+    ) {
+        return;
+    }
     let mut f = Fixture::new(300);
     f.stop();
     f.write("data", b"legacy producer still owns this");
@@ -7021,6 +7315,75 @@ mod sustained_sender_load {
         pending: u64,
         limited: u64,
     }
+    struct StatusPolls {
+        latencies: Vec<Duration>,
+        busy: usize,
+        unavailable: usize,
+    }
+    impl StatusPolls {
+        fn report(&mut self) {
+            assert!(!self.latencies.is_empty(), "status poller did not run");
+            self.latencies.sort_unstable();
+            eprintln!(
+                "SUSTAINED_STATUS_POLL samples={} service_busy={} storage_unavailable={} p50_seconds={:.6} p95_seconds={:.6} p99_seconds={:.6} max_seconds={:.6}",
+                self.latencies.len(),
+                self.busy,
+                self.unavailable,
+                percentile(&self.latencies, 50).as_secs_f64(),
+                percentile(&self.latencies, 95).as_secs_f64(),
+                percentile(&self.latencies, 99).as_secs_f64(),
+                self.latencies.last().unwrap().as_secs_f64()
+            );
+        }
+    }
+    fn percentile(sorted: &[Duration], percent: usize) -> Duration {
+        sorted[(sorted.len() * percent).div_ceil(100).saturating_sub(1)]
+    }
+    fn poll_status(
+        address: SocketAddr,
+        id: &str,
+        quit: &AtomicBool,
+        abort: &AtomicBool,
+    ) -> StatusPolls {
+        // One bounded client, independent of the monitor/senders. Fifty ms
+        // between replies avoids intentionally saturating the reader pool.
+        let request = format!("GET /api/v2/jobs/{id} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut polls = StatusPolls {
+            latencies: Vec::new(),
+            busy: 0,
+            unavailable: 0,
+        };
+        while !quit.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            let (code, body) = exchange(address, request.as_bytes());
+            let elapsed = started.elapsed();
+            assert!(
+                polls.latencies.len() < 4096,
+                "status latency sample budget exhausted"
+            );
+            polls.latencies.push(elapsed);
+            polls.busy += usize::from(body["error"] == "service_busy");
+            polls.unavailable += usize::from(body["error"] == "storage_unavailable");
+            if code != 200 || elapsed >= Duration::from_secs(2) {
+                polls.report();
+                panic!(
+                    "ordinary status poll failed: job={id} http={code} elapsed={elapsed:?} body={body}"
+                );
+            }
+            assert_eq!(body["job_id"], id);
+            assert_eq!(body["state"], "Committed");
+            assert!(handed_off(&body));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        polls
+    }
+    #[test]
+    fn latency_percentiles_use_nearest_rank() {
+        let sorted: Vec<_> = (1..=10).map(Duration::from_millis).collect();
+        assert_eq!(percentile(&sorted, 50), Duration::from_millis(5));
+        assert_eq!(percentile(&sorted, 95), Duration::from_millis(10));
+        assert_eq!(percentile(&sorted, 99), Duration::from_millis(10));
+    }
     struct Sender<'a> {
         address: SocketAddr,
         finish_by: Instant,
@@ -7131,6 +7494,7 @@ mod sustained_sender_load {
         let mut f = Fixture::new_diagnosed(300, (LATE_JOBS + 1 + SENDERS * JOBS_PER_SENDER) as u64);
         let diagnostics = f.diagnostics.as_ref().unwrap().clone();
         f.stop();
+        let logging_level = configure_logging_measurement(&f);
         provision_destination(&f);
         f.set_config("missing_file_settle_seconds", json!(1));
         f.set_config("delivery_concurrency", json!(4));
@@ -7187,246 +7551,279 @@ mod sustained_sender_load {
         // them once the load window and all confirmations have completed.
         let sender_until = load_until + CONFIRM_GRACE + Duration::from_secs(5);
         let address = f.address;
-        let (reports, confirmations, late_claim, late_age, health_count, health_max) =
-            std::thread::scope(|scope| {
-                let _abort_on_exit = AbortOnDrop(abort.clone());
-                let mut handles = Vec::new();
-                for (sender_index, jobs) in inputs.into_iter().take(senders).enumerate() {
-                    let (abort, released, seed, seed_id) = (
-                        abort.clone(),
-                        released.clone(),
-                        seed.clone(),
-                        seed_id.clone(),
-                    );
-                    let diagnostics = diagnostics.clone();
-                    let finish_load = finish_load.clone();
-                    handles.push(scope.spawn(move || {
-                        let _on_panic = diagnostics.on_panic();
-                        let mut sender = Sender {
-                            address,
-                            finish_by: sender_until,
-                            abort: &abort,
-                            finish_load: Some(&finish_load),
-                            jitter: sender_index as u64 + 1,
-                            last_attempted: false,
-                            counts: Counts::default(),
-                            diagnostics: &diagnostics,
-                        };
-                        let mut jobs = jobs.into_iter();
-                        let mut new_jobs = Vec::new();
-                        let mut replay_index = 0;
-                        // Unlike a Barrier, this also releases already-started
-                        // threads if another spawn fails and the scope unwinds.
-                        while !released.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
-                            std::thread::yield_now();
-                        }
-                        while Instant::now() < sender_until
-                            && !finish_load.load(Ordering::Acquire)
-                            && !abort.load(Ordering::Relaxed)
-                        {
-                            if let Some(input) = jobs.next() {
-                                // Record even an attempted request without a 202:
-                                // handoff_pending may have admitted/claimed it.
-                                new_jobs.push((None, input));
-                                let (id, input) = new_jobs.last_mut().unwrap();
-                                let Some(reply) = sender.ready(input) else {
-                                    if !sender.last_attempted {
-                                        new_jobs.pop();
-                                    }
-                                    break;
-                                };
-                                *id = Some(reply["job_id"].as_str().unwrap().to_owned());
-                                let Some(replay) = sender.ready(input) else {
-                                    break;
-                                };
-                                assert_eq!(
-                                    replay["job_id"].as_str(),
-                                    id.as_deref(),
-                                    "new job replay changed identity"
-                                );
-                            }
-                            let Some(replay) = sender.ready(&seed) else {
+        let (
+            reports,
+            confirmations,
+            late_claim,
+            late_age,
+            health_count,
+            health_max,
+            mut status_polls,
+        ) = std::thread::scope(|scope| {
+            let _abort_on_exit = AbortOnDrop(abort.clone());
+            let poll_quit = Arc::new(AtomicBool::new(false));
+            let _stop_poller = AbortOnDrop(poll_quit.clone());
+            let poller = {
+                let quit = poll_quit.clone();
+                let abort = abort.clone();
+                let id = seed_id.clone();
+                let diagnostics = diagnostics.clone();
+                scope.spawn(move || {
+                    let _on_panic = diagnostics.on_panic();
+                    poll_status(address, &id, &quit, &abort)
+                })
+            };
+            let mut handles = Vec::new();
+            for (sender_index, jobs) in inputs.into_iter().take(senders).enumerate() {
+                let (abort, released, seed, seed_id) = (
+                    abort.clone(),
+                    released.clone(),
+                    seed.clone(),
+                    seed_id.clone(),
+                );
+                let diagnostics = diagnostics.clone();
+                let finish_load = finish_load.clone();
+                handles.push(scope.spawn(move || {
+                    let _on_panic = diagnostics.on_panic();
+                    let mut sender = Sender {
+                        address,
+                        finish_by: sender_until,
+                        abort: &abort,
+                        finish_load: Some(&finish_load),
+                        jitter: sender_index as u64 + 1,
+                        last_attempted: false,
+                        counts: Counts::default(),
+                        diagnostics: &diagnostics,
+                    };
+                    let mut jobs = jobs.into_iter();
+                    let mut new_jobs = Vec::new();
+                    let mut replay_index = 0;
+                    // Unlike a Barrier, this also releases already-started
+                    // threads if another spawn fails and the scope unwinds.
+                    while !released.load(Ordering::Acquire) && !abort.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
+                    while Instant::now() < sender_until
+                        && !finish_load.load(Ordering::Acquire)
+                        && !abort.load(Ordering::Relaxed)
+                    {
+                        if let Some(input) = jobs.next() {
+                            // Record even an attempted request without a 202:
+                            // handoff_pending may have admitted/claimed it.
+                            new_jobs.push((None, input));
+                            let (id, input) = new_jobs.last_mut().unwrap();
+                            let Some(reply) = sender.ready(input) else {
+                                if !sender.last_attempted {
+                                    new_jobs.pop();
+                                }
+                                break;
+                            };
+                            *id = Some(reply["job_id"].as_str().unwrap().to_owned());
+                            let Some(replay) = sender.ready(input) else {
                                 break;
                             };
                             assert_eq!(
-                                replay["job_id"], seed_id,
-                                "committed replay changed identity"
+                                replay["job_id"].as_str(),
+                                id.as_deref(),
+                                "new job replay changed identity"
                             );
-                            // Keep claim-thread pressure after the finite new-job
-                            // cap without building an unbounded delivery backlog.
-                            if !new_jobs.is_empty() {
-                                let (id, input) = &new_jobs[replay_index];
-                                let id = id
-                                    .as_ref()
-                                    .expect("active sender completed its initial handoff");
-                                let Some(replay) = sender.ready(input) else {
-                                    break;
-                                };
-                                assert_eq!(
-                                    replay["job_id"], *id,
-                                    "own job replay changed identity"
-                                );
-                                replay_index = (replay_index + 1) % new_jobs.len();
-                            }
                         }
-                        (sender.counts, new_jobs)
-                    }));
+                        let Some(replay) = sender.ready(&seed) else {
+                            break;
+                        };
+                        assert_eq!(
+                            replay["job_id"], seed_id,
+                            "committed replay changed identity"
+                        );
+                        // Keep claim-thread pressure after the finite new-job
+                        // cap without building an unbounded delivery backlog.
+                        if !new_jobs.is_empty() {
+                            let (id, input) = &new_jobs[replay_index];
+                            let id = id
+                                .as_ref()
+                                .expect("active sender completed its initial handoff");
+                            let Some(replay) = sender.ready(input) else {
+                                break;
+                            };
+                            assert_eq!(
+                                replay["job_id"], *id,
+                                "own job replay changed identity"
+                            );
+                            replay_index = (replay_index + 1) % new_jobs.len();
+                        }
+                    }
+                    (sender.counts, new_jobs)
+                }));
+            }
+            released.store(true, Ordering::Release);
+            let mut confirmation_sender = Sender {
+                address,
+                finish_by: sender_until,
+                abort: &abort,
+                finish_load: None,
+                jitter: 71,
+                last_attempted: false,
+                counts: Counts::default(),
+                diagnostics: &diagnostics,
+            };
+            let mut written = None;
+            let mut observed = [false; LATE_JOBS];
+            let mut late_claim = None;
+            let mut late_age = None;
+            let mut claimed_files = 0;
+            let mut last_claim_progress = None;
+            let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
+            while Instant::now() < load_until {
+                assert!(!poller.is_finished(), "status poller exited during load");
+                assert!(
+                    handles.iter().all(|handle| !handle.is_finished()),
+                    "sender exited during load"
+                );
+                assert!(
+                    f.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                    "service exited during load"
+                );
+                if written.is_none() && started.elapsed() >= Duration::from_secs(2) {
+                    // Conservative clock: includes writing every late file.
+                    written = Some(Instant::now());
+                    for (_, input) in &expected {
+                        for name in input["files"].as_array().unwrap() {
+                            let name = name.as_str().unwrap();
+                            f.write(name, name.as_bytes());
+                        }
+                    }
                 }
-                released.store(true, Ordering::Release);
-                let mut confirmation_sender = Sender {
-                    address,
-                    finish_by: sender_until,
-                    abort: &abort,
-                    finish_load: None,
-                    jitter: 71,
-                    last_attempted: false,
-                    counts: Counts::default(),
-                    diagnostics: &diagnostics,
-                };
-                let mut written = None;
-                let mut observed = [false; LATE_JOBS];
-                let mut late_claim = None;
-                let mut late_age = None;
-                let mut claimed_files = 0;
-                let mut last_claim_progress = None;
-                let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
-                while Instant::now() < load_until {
-                    assert!(
-                        handles.iter().all(|handle| !handle.is_finished()),
-                        "sender exited during load"
-                    );
-                    assert!(
-                        f.child.as_mut().unwrap().try_wait().unwrap().is_none(),
-                        "service exited during load"
-                    );
-                    if written.is_none() && started.elapsed() >= Duration::from_secs(2) {
-                        // Conservative clock: includes writing every late file.
-                        written = Some(Instant::now());
-                        for (_, input) in &expected {
-                            for name in input["files"].as_array().unwrap() {
-                                let name = name.as_str().unwrap();
-                                f.write(name, name.as_bytes());
+                if written.is_some() && late_age.is_none() {
+                    let age = first_missing.elapsed();
+                    late_age = Some(age);
+                }
+                if let Some(written) = written {
+                    // In this disposable fixture only the claim worker can
+                    // remove these freshly written source names. Fail on
+                    // lookup errors rather than mistaking them for claims.
+                    let mut claimed = 0;
+                    for (_, input) in &expected {
+                        for name in input["files"].as_array().unwrap() {
+                            if !f
+                                .root
+                                .join("source/current")
+                                .join(name.as_str().unwrap())
+                                .try_exists()
+                                .unwrap()
+                            {
+                                claimed += 1;
                             }
                         }
                     }
-                    if written.is_some() && late_age.is_none() {
-                        let age = first_missing.elapsed();
-                        late_age = Some(age);
+                    assert!(claimed >= claimed_files, "late claim progress regressed");
+                    let last_progress = last_claim_progress.get_or_insert(written);
+                    if claimed > claimed_files {
+                        claimed_files = claimed;
+                        *last_progress = Instant::now();
                     }
-                    if let Some(written) = written {
-                        // In this disposable fixture only the claim worker can
-                        // remove these freshly written source names. Fail on
-                        // lookup errors rather than mistaking them for claims.
-                        let mut claimed = 0;
+                    assert!(
+                        claimed_files == LATE_JOBS * LATE_FILES
+                            || last_progress.elapsed() < CLAIM_STALL,
+                        "late claims stalled for {:?}: {claimed_files}/{} claimed",
+                        last_progress.elapsed(),
+                        LATE_JOBS * LATE_FILES
+                    );
+                    for (index, (id, _)) in expected.iter().enumerate() {
+                        if !observed[index] {
+                            let (code, body) = status(&f, id);
+                            assert_eq!(code, 200, "{body}");
+                            assert_ne!(
+                                body["details"]["condition"], "ReviewRequired",
+                                "{body}"
+                            );
+                            observed[index] = handed_off(&body);
+                        }
+                    }
+                    if late_claim.is_none() && observed.iter().all(|ready| *ready) {
+                        let handoff_observed = Instant::now();
+                        let elapsed = handoff_observed.duration_since(written);
+                        let confirmation_until = handoff_observed + CONFIRM_GRACE;
+                        confirmation_sender.finish_by = confirmation_until;
+                        assert!(
+                            handoff_observed < load_until
+                                && handles.iter().all(|handle| !handle.is_finished())
+                        );
+                        // Prove timer-only handoff BEFORE any late resend: a
+                        // producer resend must not be what claims the files.
                         for (_, input) in &expected {
                             for name in input["files"].as_array().unwrap() {
-                                if !f
-                                    .root
-                                    .join("source/current")
-                                    .join(name.as_str().unwrap())
-                                    .try_exists()
-                                    .unwrap()
-                                {
-                                    claimed += 1;
-                                }
+                                assert!(
+                                    !f.root
+                                        .join("source/current")
+                                        .join(name.as_str().unwrap())
+                                        .exists()
+                                );
                             }
                         }
-                        assert!(claimed >= claimed_files, "late claim progress regressed");
-                        let last_progress = last_claim_progress.get_or_insert(written);
-                        if claimed > claimed_files {
-                            claimed_files = claimed;
-                            *last_progress = Instant::now();
+                        late_claim = Some(elapsed);
+                        for (id, input) in &expected {
+                            let reply = confirmation_sender
+                                .ready(input)
+                                .unwrap_or_else(|| {
+                                    panic!(
+                                        "late 202 confirmation deadline {confirmation_until:?} expired: \
+                                         budget={CONFIRM_GRACE:?} from observed handoff \
+                                         recording_id={} job={id}",
+                                        input["recording_id"]
+                                    )
+                                });
+                            assert_eq!(reply["job_id"], *id, "late replay changed identity");
                         }
                         assert!(
-                            claimed_files == LATE_JOBS * LATE_FILES
-                                || last_progress.elapsed() < CLAIM_STALL,
-                            "late claims stalled for {:?}: {claimed_files}/{} claimed",
-                            last_progress.elapsed(),
-                            LATE_JOBS * LATE_FILES
+                            Instant::now() < confirmation_until
+                                && handles.iter().all(|handle| !handle.is_finished()),
+                            "late 202 confirmations must finish by {confirmation_until:?} \
+                             with all senders still running (sender deadline {sender_until:?})"
                         );
-                        for (index, (id, _)) in expected.iter().enumerate() {
-                            if !observed[index] {
-                                let (code, body) = status(&f, id);
-                                assert_eq!(code, 200, "{body}");
-                                assert_ne!(
-                                    body["details"]["condition"], "ReviewRequired",
-                                    "{body}"
-                                );
-                                observed[index] = handed_off(&body);
-                            }
-                        }
-                        if late_claim.is_none() && observed.iter().all(|ready| *ready) {
-                            let handoff_observed = Instant::now();
-                            let elapsed = handoff_observed.duration_since(written);
-                            let confirmation_until = handoff_observed + CONFIRM_GRACE;
-                            confirmation_sender.finish_by = confirmation_until;
-                            assert!(
-                                handoff_observed < load_until
-                                    && handles.iter().all(|handle| !handle.is_finished())
-                            );
-                            // Prove timer-only handoff BEFORE any late resend: a
-                            // producer resend must not be what claims the files.
-                            for (_, input) in &expected {
-                                for name in input["files"].as_array().unwrap() {
-                                    assert!(
-                                        !f.root
-                                            .join("source/current")
-                                            .join(name.as_str().unwrap())
-                                            .exists()
-                                    );
-                                }
-                            }
-                            late_claim = Some(elapsed);
-                            for (id, input) in &expected {
-                                let reply = confirmation_sender
-                                    .ready(input)
-                                    .unwrap_or_else(|| {
-                                        panic!(
-                                            "late 202 confirmation deadline {confirmation_until:?} expired: \
-                                             budget={CONFIRM_GRACE:?} from observed handoff \
-                                             recording_id={} job={id}",
-                                            input["recording_id"]
-                                        )
-                                    });
-                                assert_eq!(reply["job_id"], *id, "late replay changed identity");
-                            }
-                            assert!(
-                                Instant::now() < confirmation_until
-                                    && handles.iter().all(|handle| !handle.is_finished()),
-                                "late 202 confirmations must finish by {confirmation_until:?} \
-                                 with all senders still running (sender deadline {sender_until:?})"
-                            );
-                        }
                     }
-                    let health_started = Instant::now();
-                    let (code, body) = f.raw(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
-                    assert_eq!(code, 200, "health during load: {body}");
-                    let elapsed = health_started.elapsed();
-                    health_max = health_max.max(elapsed);
-                    assert!(
-                        elapsed < Duration::from_secs(5),
-                        "health stalled for {elapsed:?}"
-                    );
-                    health_count += 1;
-                    std::thread::sleep(Duration::from_millis(100));
                 }
-                let late_claim = late_claim.expect("no timer-driven late handoff during load");
-                // The load window ends after confirmations, never in their
-                // middle. Senders keep applying pressure until finish_load.
-                finish_load.store(true, Ordering::Release);
-                let reports: Vec<_> = handles
-                    .into_iter()
-                    .map(|handle| handle.join().expect("sender failed"))
-                    .collect();
-                (
-                    reports,
-                    confirmation_sender.counts,
-                    late_claim,
-                    late_age.unwrap(),
-                    health_count,
-                    health_max,
-                )
-            });
+                let health_started = Instant::now();
+                let (code, body) = f.raw(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                assert_eq!(code, 200, "health during load: {body}");
+                let elapsed = health_started.elapsed();
+                health_max = health_max.max(elapsed);
+                assert!(
+                    elapsed < Duration::from_secs(5),
+                    "health stalled for {elapsed:?}"
+                );
+                health_count += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let late_claim = late_claim.expect("no timer-driven late handoff during load");
+            // The load window ends after confirmations, never in their
+            // middle. Senders keep applying pressure until finish_load.
+            finish_load.store(true, Ordering::Release);
+            poll_quit.store(true, Ordering::Release);
+            let status_polls = poller.join().expect("status poller failed");
+            let reports: Vec<_> = handles
+                .into_iter()
+                .map(|handle| handle.join().expect("sender failed"))
+                .collect();
+            (
+                reports,
+                confirmation_sender.counts,
+                late_claim,
+                late_age.unwrap(),
+                health_count,
+                health_max,
+                status_polls,
+            )
+        });
+        eprintln!("LOGGING_SUSTAINED level={logging_level}");
+        status_polls.report();
+        assert_eq!(
+            status_polls.busy, 0,
+            "ordinary status polling must not saturate the pool"
+        );
+        assert_eq!(
+            status_polls.unavailable, 0,
+            "healthy loaded status reads must remain available"
+        );
         let load_seconds = started.elapsed().as_secs_f64();
         let mut counts = confirmations;
         let mut initial_202 = 0;
@@ -7986,4 +8383,199 @@ fn retained_copy_deletion_reports_kept_private_folder_without_deleting_extra_fil
     // Clearing history forgets the warning; it does not clean unknown files.
     assert!(area.is_dir());
     assert_eq!(std::fs::read(extra).unwrap(), b"must stay untouched");
+}
+
+#[derive(Clone, Copy)]
+enum AllocationChange {
+    Sibling,
+    Payload,
+    Parent,
+    ParentSymlink,
+}
+fn allocation_pause_change(change: AllocationChange) {
+    if !cfg!(feature = "nfs-qualification") {
+        eprintln!("SKIP: allocation race requires nfs-qualification pause support");
+        return;
+    }
+    use std::os::unix::fs::{MetadataExt, symlink};
+    struct ReleasePause(PathBuf);
+    impl Drop for ReleasePause {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, b"");
+        }
+    }
+    let mut f = Fixture::new(300);
+    f.stop();
+    provision_destination(&f);
+    f.write("data", b"original");
+    let input = f.input("allocation-parent-metadata", json!(["data"]));
+    let before = std::fs::metadata(f.root.join("source/current/data")).unwrap();
+    let rendezvous = f.root.join("allocation-pause");
+    std::fs::create_dir(&rendezvous).unwrap();
+    std::fs::set_permissions(&rendezvous, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+    command
+        .env("FILE_MOVER_QUALIFICATION_PAUSE", "claim_allocate")
+        .env("FILE_MOVER_QUALIFICATION_RENDEZVOUS", &rendezvous);
+    f.start_command(command);
+    let address = f.address;
+    let bytes = post_bytes(&input);
+    let reply = std::thread::scope(|scope| {
+        let posted = scope.spawn(move || exchange(address, &bytes));
+        // Drop runs before scope joins on every panic path; never strand a child.
+        let _release = ReleasePause(rendezvous.join("go"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !rendezvous.join("ready").exists() {
+            assert!(Instant::now() < until, "claim did not reach Allocate");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        match change {
+            AllocationChange::Sibling => f.write("unrelated", b"leave this file alone"),
+            AllocationChange::Payload => {
+                std::fs::rename(
+                    f.root.join("source/current/data"),
+                    f.root.join("original-payload"),
+                )
+                .unwrap();
+                f.write("data", b"replacement");
+            }
+            AllocationChange::Parent | AllocationChange::ParentSymlink => {
+                std::fs::rename(f.root.join("source/current"), f.root.join("moved-current"))
+                    .unwrap();
+                if matches!(change, AllocationChange::ParentSymlink) {
+                    symlink(f.root.join("moved-current"), f.root.join("source/current")).unwrap();
+                } else {
+                    std::fs::create_dir(f.root.join("source/current")).unwrap();
+                    std::fs::set_permissions(
+                        f.root.join("source/current"),
+                        std::fs::Permissions::from_mode(0o700),
+                    )
+                    .unwrap();
+                    // Same source inode/bytes, genuinely different parent inode.
+                    std::fs::rename(
+                        f.root.join("moved-current/data"),
+                        f.root.join("source/current/data"),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        if !matches!(change, AllocationChange::Payload) {
+            let after = std::fs::metadata(f.root.join("source/current/data")).unwrap();
+            assert_eq!(
+                (
+                    before.dev(),
+                    before.ino(),
+                    before.uid(),
+                    before.mode(),
+                    before.len(),
+                    before.mtime(),
+                    before.mtime_nsec(),
+                    before.nlink()
+                ),
+                (
+                    after.dev(),
+                    after.ino(),
+                    after.uid(),
+                    after.mode(),
+                    after.len(),
+                    after.mtime(),
+                    after.mtime_nsec(),
+                    after.nlink()
+                )
+            );
+        }
+        std::fs::write(rendezvous.join("go"), b"").unwrap();
+        posted.join().unwrap()
+    });
+    if matches!(change, AllocationChange::Sibling) {
+        assert_eq!(reply.0, 202, "{}", reply.1);
+        assert_accepted(&reply.1, input["recording_id"].as_str().unwrap());
+        wait_status(&f, "1", 15, |b| b["state"] == "Committed");
+        assert_eq!(
+            std::fs::read(f.destination("1", "data")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/unrelated")).unwrap(),
+            b"leave this file alone"
+        );
+        f.stop();
+        return;
+    }
+    let changed_payload = matches!(change, AllocationChange::Payload);
+    assert_eq!(
+        reply.0,
+        if changed_payload { 503 } else { 409 },
+        "{}",
+        reply.1
+    );
+    assert_eq!(
+        reply.1["error"],
+        if changed_payload {
+            "handoff_pending"
+        } else {
+            "recording_blocked"
+        }
+    );
+    assert_eq!(reply.1["retryable"], changed_payload);
+    assert_eq!(reply.1["source_paths_released"], false);
+    assert!(!f.root.join("source/.file-mover/1-0").exists());
+    assert!(f.root.join("source/current/data").exists());
+    f.stop();
+    {
+        let store = mover_store::Store::open_read_only(f.root.join("state/jobs.sqlite")).unwrap();
+        assert!(store.claim_intent(1, 0).unwrap().is_none());
+        let snapshot = store.status(1).unwrap().unwrap();
+        assert!(snapshot.missing.is_empty());
+        if !matches!(change, AllocationChange::ParentSymlink) {
+            assert!(snapshot.problem.is_none());
+        }
+        assert!(snapshot.transfers.iter().all(Option::is_none));
+        assert!(snapshot.manifest_phase.is_none());
+    }
+    if changed_payload {
+        assert_eq!(
+            std::fs::read(f.root.join("original-payload")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/data")).unwrap(),
+            b"replacement"
+        );
+        // A new stable observation on the identical request needs no reset/resume.
+        f.start();
+        assert_eq!(f.post(&input).0, 202);
+        wait_status(&f, "1", 15, |b| b["state"] == "Committed");
+        assert_eq!(
+            std::fs::read(f.destination("1", "data")).unwrap(),
+            b"replacement"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("original-payload")).unwrap(),
+            b"original"
+        );
+        f.stop();
+    } else {
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/data")).unwrap(),
+            b"original"
+        );
+    }
+}
+#[test]
+fn claim_allocation_accepts_unrelated_parent_entries_during_the_pause() {
+    allocation_pause_change(AllocationChange::Sibling);
+}
+#[test]
+fn claim_allocation_retries_a_changed_payload_without_claiming_it() {
+    allocation_pause_change(AllocationChange::Payload);
+}
+#[test]
+fn claim_allocation_refuses_a_replaced_parent_with_the_same_source_inode() {
+    allocation_pause_change(AllocationChange::Parent);
+}
+#[test]
+fn claim_allocation_refuses_a_symlinked_parent() {
+    allocation_pause_change(AllocationChange::ParentSymlink);
 }
