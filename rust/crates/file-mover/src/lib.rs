@@ -932,11 +932,15 @@ impl Worker {
                     // If a pass exhausts its budget and remains due, still allow
                     // one producer below, preserving alternation in both directions.
                     if !claim_stop.load(Ordering::Relaxed) && retry.due(std::time::Instant::now()) {
+                        logging::emit(logging::Level::Debug, "claim_timer_pass_started");
                         claim_active.store(true, Ordering::SeqCst);
                         retry.pass(&store, &guard, &claim_stop, check_expected_sizes);
                         claim_active.store(false, Ordering::SeqCst);
+                        logging::emit(logging::Level::Debug, "claim_timer_pass_finished");
                     }
+                    logging::emit(logging::Level::Debug, "claim_queue_wait_started");
                     if let Some(work) = receiver.next(retry.wait(std::time::Instant::now())) {
+                        logging::emit(logging::Level::Debug, "claim_producer_started");
                         handle_submission(
                             &store,
                             &guard,
@@ -949,7 +953,9 @@ impl Worker {
                             work.payload,
                         );
                         receiver.finish(&work.ticket);
+                        logging::emit(logging::Level::Debug, "claim_producer_finished");
                     }
+                    logging::emit(logging::Level::Debug, "claim_queue_wait_finished");
                 }
             }) {
             Ok(thread) => thread,
