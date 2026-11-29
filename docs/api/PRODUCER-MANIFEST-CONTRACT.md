@@ -174,6 +174,16 @@ retryable:false stops automatic retries regardless of headers. Controlled 429/50
 with known delay send the same integer Retry-After; null timing omits it. For 409
 use the JSON delay. The five-minute warning and configurable recorder retry
 settings do not alter the mover's missing window or delivery retry policy.
+Approved 2026-11-28, implementation pending: admission queue-full and known
+pre-start queue-expiry replies use 503 service_busy, retryable:true,
+retry_after_seconds:1 and matching Retry-After: 1. They grant no source release.
+Queue expiry must retire unstarted work so it cannot later perform effects.
+If processing already started or its outcome is uncertain, retain handoff_pending
+and existing lost-reply semantics rather than claiming no work occurred. Other
+503 causes do not acquire this delay automatically. See the
+[admission design](../PRODUCER-ADMISSION-DESIGN.md). Structural busy fixtures
+check the JSON envelope; runtime tests must also prove header/body agreement.
+
 Unexpected 2xx, redirect or invalid 202 is a protocol error: preserve paths and
 alert. Lost replies/temporary transport failure keep the same UUID/body. Never
 infer no effects from a failed response or fabricate success/counts.
