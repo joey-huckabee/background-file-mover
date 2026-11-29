@@ -21,7 +21,7 @@ impl Store {
     ) -> bool {
         if self
             .hints
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < LIMIT).then_some(used + 1)
             })
             .is_err()
