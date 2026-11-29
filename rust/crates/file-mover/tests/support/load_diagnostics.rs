@@ -70,21 +70,36 @@ struct AttemptRow {
     finished: Option<Instant>,
 }
 #[derive(Default)]
-struct Attempts { rows: VecDeque<AttemptRow>, omitted: usize }
-pub(super) struct Attempt<'a> { owner: &'a Diagnostics, row: Option<AttemptRow> }
+struct Attempts {
+    rows: VecDeque<AttemptRow>,
+    omitted: usize,
+}
+pub(super) struct Attempt<'a> {
+    owner: &'a Diagnostics,
+    row: Option<AttemptRow>,
+}
 impl Attempt<'_> {
     pub(super) fn sent(&mut self) {
         let row = self.row.as_mut().unwrap();
         row.sent = Some(Instant::now());
-        row.unix_millis = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis());
+        row.unix_millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis());
     }
     pub(super) fn complete(mut self, code: u16, body: &Value) {
         let row = self.row.as_mut().unwrap();
         row.http = Some(code);
         row.error = body["error"].as_str().map(|code| {
-            if code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            if code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
                 code.to_owned()
-            } else { "invalid_error_code".to_owned() }
+            } else {
+                "invalid_error_code".to_owned()
+            }
         });
         row.retry_after_seconds = body["retry_after_seconds"].as_u64();
     }
@@ -93,7 +108,11 @@ impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if let Some(mut row) = self.row.take() {
             row.finished = Some(Instant::now());
-            let mut attempts = self.owner.attempts.lock().unwrap_or_else(|p| p.into_inner());
+            let mut attempts = self
+                .owner
+                .attempts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             if attempts.rows.len() == ATTEMPT_LIMIT {
                 attempts.rows.pop_front();
                 attempts.omitted += 1;
@@ -134,30 +153,59 @@ impl Diagnostics {
     /// Only the confirmation client records attempts. No server logging, file
     /// writes or network requests are added, and hot background senders skip it.
     pub(super) fn attempt(&self, input: &Value) -> Attempt<'_> {
-        Attempt { owner: self, row: Some(AttemptRow {
-            recording: input["recording_id"].as_str()
-                .filter(|id| id.len() <= 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-                .unwrap_or("invalid_recording_id").to_owned(),
-            began: Instant::now(), sent: None, unix_millis: None,
-            http: None, error: None, retry_after_seconds: None, finished: None,
-        }) }
+        Attempt {
+            owner: self,
+            row: Some(AttemptRow {
+                recording: input["recording_id"]
+                    .as_str()
+                    .filter(|id| {
+                        id.len() <= 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                    })
+                    .unwrap_or("invalid_recording_id")
+                    .to_owned(),
+                began: Instant::now(),
+                sent: None,
+                unix_millis: None,
+                http: None,
+                error: None,
+                retry_after_seconds: None,
+                finished: None,
+            }),
+        }
     }
     fn print_attempts(&self) {
         let (rows, omitted) = {
             let attempts = self.attempts.lock().unwrap_or_else(|p| p.into_inner());
             (attempts.rows.clone(), attempts.omitted)
         };
-        eprintln!("SUSTAINED_FAILURE confirmation_attempts={} omitted_attempts={omitted} limit={ATTEMPT_LIMIT}", rows.len());
+        eprintln!(
+            "SUSTAINED_FAILURE confirmation_attempts={} omitted_attempts={omitted} limit={ATTEMPT_LIMIT}",
+            rows.len()
+        );
         for row in rows {
             let finished = row.finished.unwrap_or_else(Instant::now);
             eprintln!(
                 "SUSTAINED_FAILURE reask recording_id={} send_unix_millis={:?} send_after_ms={:?} http={:?} error={:?} retry_after_seconds={:?} latency_ms={:?} client_slot_wait_ms={} outcome={}",
-                row.recording, row.unix_millis,
-                row.sent.map(|t| t.saturating_duration_since(self.began).as_millis()),
-                row.http, row.error, row.retry_after_seconds,
-                row.sent.map(|t| finished.saturating_duration_since(t).as_millis()),
-                row.sent.unwrap_or(finished).saturating_duration_since(row.began).as_millis(),
-                if row.http.is_some() { "reply" } else if row.sent.is_some() { "transport_or_parse_failure" } else { "client_slot_deadline_or_cancel" },
+                row.recording,
+                row.unix_millis,
+                row.sent
+                    .map(|t| t.saturating_duration_since(self.began).as_millis()),
+                row.http,
+                row.error,
+                row.retry_after_seconds,
+                row.sent
+                    .map(|t| finished.saturating_duration_since(t).as_millis()),
+                row.sent
+                    .unwrap_or(finished)
+                    .saturating_duration_since(row.began)
+                    .as_millis(),
+                if row.http.is_some() {
+                    "reply"
+                } else if row.sent.is_some() {
+                    "transport_or_parse_failure"
+                } else {
+                    "client_slot_deadline_or_cancel"
+                },
             );
         }
     }
@@ -499,7 +547,10 @@ fn confirmation_attempts_capture_send_reply_delay_and_incomplete_exchange() {
     let input = serde_json::json!({"recording_id":"2324adcf-e98e-846e-5d1f-26c4d9fbe474"});
     let mut attempt = diagnostics.attempt(&input);
     attempt.sent();
-    attempt.complete(503, &serde_json::json!({"error":"service_busy","retry_after_seconds":1}));
+    attempt.complete(
+        503,
+        &serde_json::json!({"error":"service_busy","retry_after_seconds":1}),
+    );
     let mut incomplete = diagnostics.attempt(&input);
     incomplete.sent();
     drop(incomplete);
@@ -517,11 +568,20 @@ fn confirmation_attempts_capture_send_reply_delay_and_incomplete_exchange() {
 fn confirmation_attempt_history_is_bounded_and_does_not_capture_raw_error_text() {
     let diagnostics = Diagnostics::new("127.0.0.1:1".parse().unwrap(), 1);
     for _ in 0..=ATTEMPT_LIMIT {
-        diagnostics.attempt(&serde_json::json!({"recording_id":"fixture-uuid"}))
-            .complete(503, &serde_json::json!({"error":"private path /credential/key"}));
+        diagnostics
+            .attempt(&serde_json::json!({"recording_id":"fixture-uuid"}))
+            .complete(
+                503,
+                &serde_json::json!({"error":"private path /credential/key"}),
+            );
     }
     let attempts = diagnostics.attempts.lock().unwrap();
     assert_eq!(attempts.rows.len(), ATTEMPT_LIMIT);
     assert_eq!(attempts.omitted, 1);
-    assert!(attempts.rows.iter().all(|row| row.error.as_deref() == Some("invalid_error_code")));
+    assert!(
+        attempts
+            .rows
+            .iter()
+            .all(|row| row.error.as_deref() == Some("invalid_error_code"))
+    );
 }

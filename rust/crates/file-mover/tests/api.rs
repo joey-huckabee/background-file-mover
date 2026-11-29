@@ -7,10 +7,10 @@ mod isolation {
 use serde_json::{Value, json};
 #[path = "support/account_cli.rs"]
 mod account_tests;
-#[path = "support/producer_clients.rs"]
-mod producer_clients;
 #[path = "support/load_diagnostics.rs"]
 mod load_diagnostics;
+#[path = "support/producer_clients.rs"]
+mod producer_clients;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -7425,16 +7425,25 @@ mod sustained_sender_load {
                 let diagnostics = self.diagnostics;
                 let clients = self.clients;
                 let mut attempt = self.confirmation.then(|| diagnostics.attempt(input));
-                let Some(connection) = clients.connection(self.confirmation, self.finish_by, self.abort) else {
+                let Some(connection) =
+                    clients.connection(self.confirmation, self.finish_by, self.abort)
+                else {
                     return None;
                 };
-                if self.finish_load.is_some_and(|done| done.load(Ordering::Acquire)) {
+                if self
+                    .finish_load
+                    .is_some_and(|done| done.load(Ordering::Acquire))
+                {
                     return None;
                 }
                 self.last_attempted = true;
-                if let Some(attempt) = &mut attempt { attempt.sent(); }
+                if let Some(attempt) = &mut attempt {
+                    attempt.sent();
+                }
                 let (code, body) = exchange(self.address, &bytes);
-                if let Some(attempt) = attempt { attempt.complete(code, &body); }
+                if let Some(attempt) = attempt {
+                    attempt.complete(code, &body);
+                }
                 drop(connection); // Never retain a wire slot over retry backoff.
 
                 match (code, body["error"].as_str()) {
@@ -7673,10 +7682,7 @@ mod sustained_sender_load {
                             let Some(replay) = sender.ready(input) else {
                                 break;
                             };
-                            assert_eq!(
-                                replay["job_id"], *id,
-                                "own job replay changed identity"
-                            );
+                            assert_eq!(replay["job_id"], *id, "own job replay changed identity");
                             replay_index = (replay_index + 1) % new_jobs.len();
                         }
                     }
@@ -7762,10 +7768,7 @@ mod sustained_sender_load {
                         if !observed[index] {
                             let (code, body) = status(&f, id);
                             assert_eq!(code, 200, "{body}");
-                            assert_ne!(
-                                body["details"]["condition"], "ReviewRequired",
-                                "{body}"
-                            );
+                            assert_ne!(body["details"]["condition"], "ReviewRequired", "{body}");
                             observed[index] = handed_off(&body);
                         }
                     }
