@@ -2290,8 +2290,8 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         stream.flush().unwrap();
         clients.push(stream);
         if n == 0 {
-            let until = Instant::now()
-                + crate::test_support::client_timeout(Duration::from_secs(10));
+            let until =
+                Instant::now() + crate::test_support::client_timeout(Duration::from_secs(10));
             while !rendezvous.join("ready").exists() {
                 assert!(
                     Instant::now() < until,
