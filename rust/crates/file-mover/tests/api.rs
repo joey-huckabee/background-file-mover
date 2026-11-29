@@ -7425,11 +7425,8 @@ mod sustained_sender_load {
                 let diagnostics = self.diagnostics;
                 let clients = self.clients;
                 let mut attempt = self.confirmation.then(|| diagnostics.attempt(input));
-                let Some(connection) =
-                    clients.connection(self.confirmation, self.finish_by, self.abort)
-                else {
-                    return None;
-                };
+                let connection =
+                    clients.connection(self.confirmation, self.finish_by, self.abort)?;
                 if self
                     .finish_load
                     .is_some_and(|done| done.load(Ordering::Acquire))
