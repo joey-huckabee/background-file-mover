@@ -54,16 +54,16 @@ must never depend on the TLS executor to accept or answer. Do not add an operato
 HTTPS audience or let a producer consume its global connection reservation.
 
 Change the TLS job budget explicitly from today's shared six request slots plus
-two stream slots to **10 total queued/running TLS jobs**, partitioned:
+two stream slots to **12 total queued/running TLS jobs**, partitioned:
 
 | TLS job class | Hard limit | Who can use it |
 |---|---|---|
 | Producer request | 6 | Producer listener only; includes FIFO waiting and actual running work |
-| Admin request/handshake | 2 | Admin listener only; producers cannot borrow these slots |
+| Admin request/handshake | 4 | Admin listener only; producers cannot borrow these slots |
 | Admin SSE stream | 2 | Existing authenticated stream transition only; neither request class can borrow these slots |
 
-There remain **2 executor OS threads**. Bound each executor queue at **5** and
-the sum of queued/running jobs at **10**, with role permits held through actual
+There remain **2 executor OS threads**. Bound each executor queue at **6** and
+the sum of queued/running jobs at **12**, with role permits held through actual
 future exit/drop. Select request class from the already separate listener before
 TLS dispatch, not from unauthenticated headers. Admin takes an admin-request
 permit even for its handshake. An SSE upgrade takes its dedicated stream permit
@@ -73,14 +73,31 @@ nested detached TLS task is allowed. A producer can't take more than six jobs,
 even if timed-out handlers or non-yielding futures have not actually exited.
 
 Thus six queued/running producers cannot exhaust the TLS queue/job budget for
-admin; two admin request slots remain protected. The operator's reserved global
+admin; four admin request slots remain protected. The operator's reserved global
 slot and separate runtime provide its isolation rather than an unused fictitious
 operator TLS slot. Existing four-browser/global connection limits still apply:
 this is capacity isolation from producers, not a guarantee against admin-only
 saturation or arbitrary CPU stalls. Two fixed TLS threads are not a CPU quota.
+The role maxima sum exactly to the executor cap: **6 + 4 + 2 = 12**.
+Two queues of six can hold all twelve jobs even before either reactor polls
+one. Queued and running jobs share the same twelve permits, so running work
+cannot be added on top of twelve queued jobs. Separate role permits prevent
+producers borrowing any of the four admin slots. Connection limits can reduce
+simultaneous admission further: with six live producer connections, the existing
+seven-connection network cap permits only one live admin request, not four.
+With capacity available under that existing cap, all four admin requests must
+be supported; no new two-request restriction is introduced. Unexited producer
+jobs can retain six TLS permits after their client goes away without consuming
+admin's four executor permits.
+
 No new thread or dependency is proposed. This bounded increase in retained TLS
 jobs must be covered by updated executor budget/lifetime tests before enabling
-producer waiting.
+producer waiting. Keep
+`several_admin_connections_are_served_and_the_operator_keeps_its_slot` in
+[`tls_listener/admin.rs`](../rust/crates/file-mover/tests/tls_listener/admin.rs)
+**unchanged**: hold three admin connections, serve a fourth, refuse a fifth,
+and serve private operator health. Preserve its existing assertion and timeouts;
+do not lower the supported concurrency to fit the new partition.
 
 A request enters only after existing framing, authorization, body validation,
 header/body binding and configured source-scope checks. An entry contains the
@@ -313,8 +330,10 @@ No new status/error codes or error-envelope fields. The existing
 [producer retry table](PRODUCER-QUICKSTART.md#4-retry-timing) still applies:
 usable JSON delay, then a valid Retry-After, then 5/10/20/30-second fallback;
 `retryable:false` always stops automatic retries. Queue-full/queue-expired
-`service_busy` gets the approved one-second hint. The quickstart and structural contract
-fixtures record this approved target; runtime support is still pending. The
+`service_busy` gets the approved one-second hint. The design, contract and
+structural fixtures record this approved target; runtime support is still
+pending. Keep the quickstart describing shipped behavior until implementation
+adds the hint, then update its timing guidance and busy row in the same PR. The
 existing contract allows integer delays for controlled 503s; no new error code
 or weaker source-release meaning is introduced. Add runtime header/body agreement
 checks during implementation; schema fixtures alone do not prove HTTP behavior.
@@ -353,7 +372,7 @@ the new admission implementation, plus real-service regressions in
 | Stop / reload | Queue several tickets, stop, and prove all unstarted usable replies are service_stopping and no effects start. Revoke a queued TLS lease and prove no stale admission; retain guard until actual active child exit. |
 | Timer alternation | With both sources continuously ready, observe one producer then at most one due pass; every pass uses at most 16 child ops. Include full queue, expired entries and immediate retry continuation. |
 | Replay / removal | Qualification barriers exercise replay-first and every deletion/cleanup-first path. Assert no overlap of validation and removal child operations, no false blocked result, and correct replay after custody release; preserve reused originals. Clear cannot win while replay is claim-active. Pause ordinary delivery and require a full replay 202 before releasing delivery. |
-| Reserved TLS capacity | Fill producer FIFO over native HTTPS; admin sign-in and authenticated detail still succeed, and private operator health/status answers. Assert role limits 6/2/2, total TLS jobs 10, queue limits 5 each, and global/operator reservation under stuck producer jobs and SSE upgrades. No producer borrows admin capacity. |
+| Reserved TLS capacity | Fill producer FIFO over native HTTPS; admin sign-in and authenticated detail still succeed, and private operator health/status answers. Keep the existing four-admin concurrency test unchanged. Assert role limits 6/4/2, total TLS jobs 12, queue limits 6 each, and global/operator reservation under stuck producer jobs and SSE upgrades. No producer borrows admin capacity. |
 | Deferral | Source-space re-probe requeues at the tail with the original end-to-end deadline and fresh TLS admission. It cannot overtake a waiting ticket. |
 | Contract | Exact five-field errors, matching Retry-After/JSON delay, unchanged conflict/cancellation/size precedence and 202 custody proof. Cover native HTTPS, protected UDS and loopback test transport. |
 
@@ -415,8 +434,9 @@ No code is authorized by treating unreviewed implementation details as settled.
    Wire handlers, lifecycle/lease cancellation and timer alternation. Add the
    separate removal gate and all delivery/replay/removal regressions.
 3. Implement controlled-503 retry hints with runtime header/body tests. The
-   quickstart/structural fixtures in this docs PR describe the approved target,
-   not shipped support. Update operator instructions and record full acceptance
+   contract/structural fixtures in this docs PR describe the approved target,
+   not shipped support. Update the quickstart and operator instructions together
+   with the runtime behavior, and record full acceptance
    results before merge. No switch retaining a second instant-refusal path.
 
 No new dependencies are proposed; std collections/synchronization and already
