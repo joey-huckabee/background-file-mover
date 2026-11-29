@@ -7,6 +7,8 @@ mod isolation {
 use serde_json::{Value, json};
 #[path = "support/account_cli.rs"]
 mod account_tests;
+#[path = "support/producer_clients.rs"]
+mod producer_clients;
 #[path = "support/load_diagnostics.rs"]
 mod load_diagnostics;
 use std::{
@@ -7400,6 +7402,8 @@ mod sustained_sender_load {
         last_attempted: bool,
         counts: Counts,
         diagnostics: &'a Arc<load_diagnostics::Diagnostics>,
+        clients: &'a producer_clients::Clients,
+        confirmation: bool,
     }
     impl Sender<'_> {
         /// Compressed producer retry delays with deterministic per-sender jitter.
@@ -7418,8 +7422,21 @@ mod sustained_sender_load {
                 {
                     return None;
                 }
+                let diagnostics = self.diagnostics;
+                let clients = self.clients;
+                let mut attempt = self.confirmation.then(|| diagnostics.attempt(input));
+                let Some(connection) = clients.connection(self.confirmation, self.finish_by, self.abort) else {
+                    return None;
+                };
+                if self.finish_load.is_some_and(|done| done.load(Ordering::Acquire)) {
+                    return None;
+                }
                 self.last_attempted = true;
+                if let Some(attempt) = &mut attempt { attempt.sent(); }
                 let (code, body) = exchange(self.address, &bytes);
+                if let Some(attempt) = attempt { attempt.complete(code, &body); }
+                drop(connection); // Never retain a wire slot over retry backoff.
+
                 match (code, body["error"].as_str()) {
                     (202, None) => {
                         assert_accepted(&body, input["recording_id"].as_str().unwrap());
@@ -7548,6 +7565,7 @@ mod sustained_sender_load {
             expected.push((id.to_string(), input));
         }
         let first_missing = first_missing.unwrap();
+        let clients = producer_clients::Clients::default();
         let abort = Arc::new(AtomicBool::new(false));
         let released = Arc::new(AtomicBool::new(false));
         let finish_load = Arc::new(AtomicBool::new(false));
@@ -7590,6 +7608,7 @@ mod sustained_sender_load {
                 );
                 let diagnostics = diagnostics.clone();
                 let finish_load = finish_load.clone();
+                let clients = &clients;
                 handles.push(scope.spawn(move || {
                     let _on_panic = diagnostics.on_panic();
                     let mut sender = Sender {
@@ -7601,6 +7620,8 @@ mod sustained_sender_load {
                         last_attempted: false,
                         counts: Counts::default(),
                         diagnostics: &diagnostics,
+                        clients,
+                        confirmation: false,
                     };
                     let mut jobs = jobs.into_iter();
                     let mut new_jobs = Vec::new();
@@ -7672,6 +7693,8 @@ mod sustained_sender_load {
                 last_attempted: false,
                 counts: Counts::default(),
                 diagnostics: &diagnostics,
+                clients: &clients,
+                confirmation: true,
             };
             let mut written = None;
             let mut observed = [false; LATE_JOBS];
@@ -7768,6 +7791,11 @@ mod sustained_sender_load {
                             }
                         }
                         late_claim = Some(elapsed);
+                        // These are re-asks by the same six-client producer pool,
+                        // not a seventh producer competing outside its full FIFO.
+                        // Existing requests finish normally; one released slot is
+                        // reserved for confirmations until this batch completes.
+                        let _confirmation_clients = clients.confirmations();
                         for (id, input) in &expected {
                             let reply = confirmation_sender
                                 .ready(input)
@@ -7848,6 +7876,8 @@ mod sustained_sender_load {
             last_attempted: false,
             counts: Counts::default(),
             diagnostics: &diagnostics,
+            clients: &clients,
+            confirmation: false,
         };
         for (sender_counts, jobs) in reports {
             initial_202 += jobs.iter().filter(|(id, _)| id.is_some()).count();
