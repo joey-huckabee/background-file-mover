@@ -222,7 +222,11 @@ impl<T> Queue<T> {
     /// Call only after actual processing exit. Wrong/stale tickets never release
     /// another request's slot. Client cancellation alone must not call this.
     pub fn finish(&mut self, ticket: &Ticket) -> bool {
-        if self.active.as_ref().is_some_and(|active| active.same(ticket)) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.same(ticket))
+        {
             self.active
                 .take()
                 .expect("matched active ticket")

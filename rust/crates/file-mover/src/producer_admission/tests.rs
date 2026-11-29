@@ -2,7 +2,9 @@ use super::*;
 use std::sync::{Barrier, Mutex, atomic::AtomicUsize};
 
 fn enqueue(queue: &mut Queue<&'static str>, name: &'static str, now: Instant) -> Ticket {
-    queue.enqueue(name, now, now + Duration::from_secs(10)).unwrap()
+    queue
+        .enqueue(name, now, now + Duration::from_secs(10))
+        .unwrap()
 }
 fn run(queue: &mut Queue<&'static str>, now: Instant) -> &'static str {
     let dispatch = queue.take(now);
@@ -25,8 +27,14 @@ fn normal_fifo_and_one_active_plus_five_waiting() {
         enqueue(&mut queue, name, now);
     }
     assert_eq!(queue.waiting(), WAITING);
-    assert!(matches!(queue.enqueue("overflow", now, a.deadline()), Err(EnqueueError::Full("overflow"))));
-    assert!(queue.take(now).started.is_none(), "a second producer must not run");
+    assert!(matches!(
+        queue.enqueue("overflow", now, a.deadline()),
+        Err(EnqueueError::Full("overflow"))
+    ));
+    assert!(
+        queue.take(now).started.is_none(),
+        "a second producer must not run"
+    );
     assert!(queue.finish(&active.ticket));
     let seen: Vec<_> = (0..WAITING).map(|_| run(&mut queue, now)).collect();
     assert_eq!(seen, ["b", "c", "d", "e", "f"]);
@@ -50,7 +58,10 @@ fn one_replay_credit_then_oldest_normal_even_under_replay_flood() {
     let r4 = enqueue(&mut queue, "replay-4", now);
     assert!(queue.mark_ready_replay(&r4, now));
     let order: Vec<_> = (0..5).map(|_| run(&mut queue, now)).collect();
-    assert_eq!(order, ["new-1", "replay-2", "new-2", "replay-3", "replay-4"]);
+    assert_eq!(
+        order,
+        ["new-1", "replay-2", "new-2", "replay-3", "replay-4"]
+    );
 }
 
 #[test]
@@ -106,8 +117,13 @@ fn cancellation_and_expiry_do_not_replenish_spent_credit() {
     assert_eq!(run(&mut queue, now), "spend-credit");
     let cancel = enqueue(&mut queue, "cancelled-normal", now);
     assert_eq!(queue.cancel(&cancel), Some("cancelled-normal"));
-    let expires = queue.enqueue("expired-normal", now, now + Duration::from_secs(1)).unwrap();
-    assert_eq!(queue.expire(now + Duration::from_secs(1)), ["expired-normal"]);
+    let expires = queue
+        .enqueue("expired-normal", now, now + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(
+        queue.expire(now + Duration::from_secs(1)),
+        ["expired-normal"]
+    );
     assert_eq!(expires.phase(), Phase::Expired);
     let later = now + Duration::from_secs(1);
     enqueue(&mut queue, "normal", later);
@@ -122,11 +138,20 @@ fn expiry_uses_original_deadline_and_never_runs_retired_work() {
     let now = Instant::now();
     let mut queue = Queue::new();
     let a = enqueue(&mut queue, "eight-seconds", now);
-    let b = queue.enqueue("short-request", now, now + Duration::from_secs(2)).unwrap();
+    let b = queue
+        .enqueue("short-request", now, now + Duration::from_secs(2))
+        .unwrap();
     assert_eq!(a.deadline(), now + QUEUE_WAIT);
     assert_eq!(b.deadline(), now + Duration::from_secs(2));
-    assert!(queue.expire(now + Duration::from_secs(2) - Duration::from_nanos(1)).is_empty());
-    assert_eq!(queue.expire(now + Duration::from_secs(2)), ["short-request"]);
+    assert!(
+        queue
+            .expire(now + Duration::from_secs(2) - Duration::from_nanos(1))
+            .is_empty()
+    );
+    assert_eq!(
+        queue.expire(now + Duration::from_secs(2)),
+        ["short-request"]
+    );
     assert!(!queue.mark_ready_replay(&b, now));
     assert_eq!(b.phase(), Phase::Expired);
     let dispatch = queue.take(now + QUEUE_WAIT);
@@ -134,7 +159,10 @@ fn expiry_uses_original_deadline_and_never_runs_retired_work() {
     assert!(dispatch.started.is_none());
     assert_eq!(a.phase(), Phase::Expired);
     assert!(queue.take(now + Duration::from_secs(20)).started.is_none());
-    assert!(matches!(queue.enqueue("already-expired", now, now), Err(EnqueueError::Expired("already-expired"))));
+    assert!(matches!(
+        queue.enqueue("already-expired", now, now),
+        Err(EnqueueError::Expired("already-expired"))
+    ));
 }
 
 #[test]
@@ -146,7 +174,9 @@ fn source_space_deferral_requeues_at_tail_without_extending_request_deadline() {
     let active = queue.take(now).started.unwrap();
     enqueue(&mut queue, "other", now);
     assert!(queue.finish(&active.ticket));
-    let again = queue.enqueue("probe-again", now + Duration::from_secs(7), original_until).unwrap();
+    let again = queue
+        .enqueue("probe-again", now + Duration::from_secs(7), original_until)
+        .unwrap();
     assert!(again.sequence() > original.sequence());
     assert_eq!(again.deadline(), original_until);
     assert_eq!(run(&mut queue, now + Duration::from_secs(7)), "other");
@@ -168,7 +198,11 @@ fn cancellation_wins_before_take_but_never_cancels_started_processing() {
     assert!(!queue.mark_ready_replay(&started, now));
     assert_eq!(started.phase(), Phase::Started);
     assert!(queue.expire(now + Duration::from_secs(100)).is_empty());
-    assert_eq!(started.phase(), Phase::Started, "caller timeout must not end active custody");
+    assert_eq!(
+        started.phase(),
+        Phase::Started,
+        "caller timeout must not end active custody"
+    );
     assert!(queue.finish(&work.ticket));
     assert!(!queue.finish(&work.ticket));
 }
@@ -206,7 +240,10 @@ fn stop_drains_unstarted_requests_but_retains_active_slot_until_real_exit() {
     assert_eq!(normal.phase(), Phase::Stopping);
     assert_eq!(replay.phase(), Phase::Stopping);
     assert_eq!(active.phase(), Phase::Started);
-    assert!(matches!(queue.enqueue("after-stop", now, active.deadline()), Err(EnqueueError::Stopping("after-stop"))));
+    assert!(matches!(
+        queue.enqueue("after-stop", now, active.deadline()),
+        Err(EnqueueError::Stopping("after-stop"))
+    ));
     assert!(queue.take(now).started.is_none());
     assert!(queue.finish(&work.ticket));
     assert!(queue.stop().is_empty());
@@ -233,7 +270,10 @@ fn ticket_sequence_exhaustion_never_reuses_an_identity() {
     queue.next = Some(u64::MAX);
     let last = enqueue(&mut queue, "last", now);
     assert_eq!(last.sequence(), u64::MAX);
-    assert!(matches!(queue.enqueue("overflow", now, last.deadline()), Err(EnqueueError::Exhausted("overflow"))));
+    assert!(matches!(
+        queue.enqueue("overflow", now, last.deadline()),
+        Err(EnqueueError::Exhausted("overflow"))
+    ));
     assert_eq!(run(&mut queue, now), "last");
 }
 
@@ -281,7 +321,8 @@ fn cancelling_payload_returns_ownership_instead_of_dropping_under_queue_lock() {
     let drops = Arc::new(AtomicUsize::new(0));
     let now = Instant::now();
     let mut queue = Queue::new();
-    let ticket = queue.enqueue(Payload(drops.clone()), now, now + QUEUE_WAIT)
+    let ticket = queue
+        .enqueue(Payload(drops.clone()), now, now + QUEUE_WAIT)
         .unwrap_or_else(|_| panic!("first payload must enqueue"));
     let retired = queue.cancel(&ticket).unwrap();
     assert_eq!(drops.load(Ordering::SeqCst), 0);
