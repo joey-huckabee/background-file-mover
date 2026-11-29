@@ -5149,7 +5149,11 @@ fn ready_replay_hints_are_bounded_writer_reads_not_acceptance_or_receipts() {
     let mut accepted = store.accept(&request, &context()).unwrap();
     assert!(!hint(request.clone()));
     for index in 0..2 {
-        let intent = intent_for(&accepted, index, 7);
+        // Legacy claims must match any declared size (telemetry is u64::MAX).
+        let size = accepted.recording.submission().files()[index]
+            .expected_size()
+            .unwrap_or(3);
+        let intent = intent_for(&accepted, index, size);
         store.begin_claim(&intent).unwrap();
         accepted = store.finish_claim(&intent).unwrap();
     }

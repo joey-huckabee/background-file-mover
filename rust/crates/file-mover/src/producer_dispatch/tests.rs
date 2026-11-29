@@ -223,7 +223,12 @@ fn writer_ready_hint_applies_one_replay_credit_without_authorizing_a_reply() {
         job_id: accepted.job_id,
         file_index: 0,
         root_path: context.source_root_path.clone(),
-        source_name: "/source/current/data".into(),
+        // Claim names are relative to root_path, not absolute source paths.
+        source_name: format!(
+            "{}/{}",
+            context.source_relative_directory,
+            submission.files()[0].relative_path()
+        ),
         private_name: format!("{}-0", accepted.job_id),
         root: identity.clone(),
         parent: identity.clone(),
