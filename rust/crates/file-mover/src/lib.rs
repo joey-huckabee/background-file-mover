@@ -19,6 +19,7 @@ mod missing_retry;
 pub mod native;
 pub mod password;
 pub mod payload;
+pub mod producer_admission;
 mod progress;
 pub mod read_store;
 mod reload;
