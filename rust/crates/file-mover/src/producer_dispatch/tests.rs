@@ -81,14 +81,14 @@ fn expiry_wakes_without_idle_claim_thread_and_never_accepts_a_job() {
     let f = Fixture::new();
     let handle = f.handle();
     let _first = enqueue(&handle, "active");
-    let active = handle.next(Duration::ZERO).unwrap();
+    let active = handle.poll().unwrap();
     let (s, c) = input("expired");
     let response =
         runtime().block_on(handle.submit(s, c, None, Instant::now() + Duration::from_millis(30)));
     assert_eq!(response.error, Some("service_busy"));
     assert!(crate::producer_retry_after(&response));
     assert_eq!(handle.0.queue.lock().unwrap().waiting(), 0);
-    assert!(handle.next(Duration::ZERO).is_none());
+    assert!(handle.poll().is_none());
     assert_eq!(handle.1.job_count().unwrap(), 0);
     handle.finish(&active.ticket);
 }
@@ -100,15 +100,15 @@ fn disconnected_waiter_is_retired_but_disconnected_started_work_retains_slot() {
     let ticket = waiting.ticket.clone();
     drop(waiting);
     assert_eq!(ticket.phase(), Phase::Cancelled);
-    assert!(handle.next(Duration::ZERO).is_none());
+    assert!(handle.poll().is_none());
     let caller = enqueue(&handle, "lost-reply");
-    let active = handle.next(Duration::ZERO).unwrap();
+    let active = handle.poll().unwrap();
     drop(caller);
     assert_eq!(active.ticket.phase(), Phase::Started);
     let _next = enqueue(&handle, "next");
-    assert!(handle.next(Duration::ZERO).is_none());
+    assert!(handle.poll().is_none());
     handle.finish(&active.ticket);
-    assert!(handle.next(Duration::ZERO).is_some());
+    assert!(handle.poll().is_some());
 }
 #[test]
 fn stop_barrier_drains_waiters_and_prevents_dequeue() {
@@ -116,7 +116,7 @@ fn stop_barrier_drains_waiters_and_prevents_dequeue() {
     let handle = f.handle();
     let mut waiting = enqueue(&handle, "stopped");
     handle.0.lifecycle.request_stop();
-    assert!(handle.next(Duration::ZERO).is_none());
+    assert!(handle.poll().is_none());
     assert_eq!(waiting.ticket.phase(), Phase::Stopping);
     assert_eq!(
         runtime().block_on(&mut waiting.reply).unwrap().error,
@@ -193,11 +193,11 @@ fn started_timeout_reports_pending_and_keeps_slot_until_worker_exit() {
     let caller = enqueue(&handle, "slow-started");
     // Establish Started before arming a short caller deadline. No scheduler-speed
     // assumption or race against an auxiliary thread is needed for this test.
-    let active = handle.next(Duration::ZERO).unwrap();
+    let active = handle.poll().unwrap();
     let response = runtime().block_on(caller.wait(Instant::now() + Duration::from_millis(20)));
     assert_eq!(active.ticket.phase(), Phase::Started);
     assert_eq!(response.error, Some("handoff_pending"));
-    assert!(handle.next(Duration::ZERO).is_none());
+    assert!(handle.poll().is_none());
     handle.finish(&active.ticket);
     assert_eq!(handle.1.job_count().unwrap(), 0);
 }
@@ -238,12 +238,12 @@ fn writer_ready_hint_applies_one_replay_credit_without_authorizing_a_reply() {
     handle.1.begin_claim(&intent).unwrap();
     handle.1.finish_claim(&intent).unwrap();
     let _active = enqueue(&handle, "active");
-    let active = handle.next(Duration::ZERO).unwrap();
+    let active = handle.poll().unwrap();
     let _normal = enqueue(&handle, "normal");
     let mut replay_caller = enqueue(&handle, "ready");
     handle.1.job_count().unwrap(); // Writer barrier after classification callback.
     handle.finish(&active.ticket);
-    let replay = handle.next(Duration::ZERO).unwrap();
+    let replay = handle.poll().unwrap();
     assert_eq!(replay.payload.0.submission_id(), "ready");
     assert!(
         matches!(
@@ -255,8 +255,36 @@ fn writer_ready_hint_applies_one_replay_credit_without_authorizing_a_reply() {
     handle.finish(&replay.ticket);
     let _later_replay = enqueue(&handle, "ready");
     handle.1.job_count().unwrap();
-    let normal = handle.next(Duration::ZERO).unwrap();
+    let normal = handle.poll().unwrap();
     assert_eq!(normal.payload.0.submission_id(), "normal");
     handle.finish(&normal.ticket);
     assert_eq!(handle.1.job_count().unwrap(), 1);
+}
+
+#[test]
+fn elapsed_timer_wait_returns_to_retry_loop_even_with_a_full_producer_queue() {
+    let f = Fixture::new();
+    let handle = f.handle();
+    let waiters: Vec<_> = (0..5).map(|n| enqueue(&handle, &format!("waiting-{n}"))).collect();
+    // Deterministic timer deadline already reached: the old next() dequeues a
+    // producer first, so this assertion fails without the deadline-before-poll fix.
+    assert!(handle.next(Duration::ZERO).is_none());
+    assert_eq!(handle.0.queue.lock().unwrap().waiting(), 5);
+    assert!(waiters.iter().all(|w| w.ticket.phase() == Phase::Queued));
+    // After the caller services its due pass, a producer must still get a turn.
+    let active = handle.poll().unwrap();
+    assert_eq!(active.payload.0.submission_id(), "waiting-0");
+    handle.finish(&active.ticket);
+}
+
+#[test]
+fn timer_deadline_is_rechecked_inside_queue_lock_before_selection() {
+    let f = Fixture::new();
+    let handle = f.handle();
+    let waiting = enqueue(&handle, "ready-at-deadline");
+    // Also exercise the check inside selection, not just next()'s outer check.
+    assert!(handle.poll_before(Some(Instant::now())).is_none());
+    assert_eq!(waiting.ticket.phase(), Phase::Queued);
+    let active = handle.poll().unwrap();
+    handle.finish(&active.ticket);
 }

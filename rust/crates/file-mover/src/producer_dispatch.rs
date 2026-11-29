@@ -124,32 +124,48 @@ impl Handle {
         };
         request.wait(until).await
     }
-    /// Called only by the claim thread. A wake never extends the timer deadline.
+    /// One non-waiting dispatch, used after the caller has serviced due timers.
+    /// Selection and lifecycle admission remain serialized under the queue lock.
+    #[cfg(test)]
+    fn poll(&self) -> Option<Started<Work>> {
+        self.poll_before(None)
+    }
+    fn poll_before(&self, until: Option<Instant>) -> Option<Started<Work>> {
+        let (dispatch, stopped) = {
+            let mut queue = self.0.queue.lock().expect("producer queue");
+            // Lock contention must not turn an on-time poll into a dequeue
+            // after the timer deadline either.
+            if until.is_some_and(|until| Instant::now() >= until) {
+                return None;
+            }
+            let dispatch = self.0.lifecycle.while_running(|| queue.take(Instant::now()));
+            (dispatch, self.0.lifecycle.stop.load(std::sync::atomic::Ordering::Acquire))
+        };
+        if let Some(dispatch) = dispatch {
+            expire_replies(dispatch.expired);
+            if dispatch.started.is_some() {
+                return dispatch.started;
+            }
+        }
+        if stopped {
+            self.stop();
+        }
+        None
+    }
+    /// Wait only until the next timer opportunity, never dequeue after that
+    /// deadline. A ready request or classification wake must not extend it.
     pub(crate) fn next(&self, wait: Duration) -> Option<Started<Work>> {
         let until = Instant::now() + wait.min(Duration::from_millis(100));
         loop {
-            let (dispatch, stopped) = {
-                let mut queue = self.0.queue.lock().expect("producer queue");
-                let dispatch = self
-                    .0
-                    .lifecycle
-                    .while_running(|| queue.take(Instant::now()));
-                (
-                    dispatch,
-                    self.0
-                        .lifecycle
-                        .stop
-                        .load(std::sync::atomic::Ordering::Acquire),
-                )
-            };
-            if let Some(dispatch) = dispatch {
-                expire_replies(dispatch.expired);
-                if dispatch.started.is_some() {
-                    return dispatch.started;
-                }
+            // Check BEFORE polling, including after every wake. Checking only
+            // below poll lets ready producers bypass an elapsed timer deadline.
+            if Instant::now() >= until {
+                return None;
             }
-            if stopped {
-                self.stop();
+            if let Some(work) = self.poll_before(Some(until)) {
+                return Some(work);
+            }
+            if self.0.lifecycle.stop.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
             let queue = self.0.queue.lock().expect("producer queue");
@@ -159,12 +175,8 @@ impl Handle {
             if queue.waiting() != 0 {
                 continue;
             }
-            drop(
-                self.0
-                    .wake
-                    .wait_timeout(queue, until.saturating_duration_since(Instant::now()))
-                    .expect("producer queue wake"),
-            );
+            drop(self.0.wake.wait_timeout(queue, until.saturating_duration_since(Instant::now()))
+                .expect("producer queue wake"));
         }
     }
     pub(crate) fn finish(&self, ticket: &Ticket) {

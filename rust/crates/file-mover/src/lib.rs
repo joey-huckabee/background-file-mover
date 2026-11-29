@@ -928,6 +928,14 @@ impl Worker {
                         receiver.stop();
                         break;
                     }
+                    // A due retry pass gets the turn BEFORE another dequeue.
+                    // If a pass exhausts its budget and remains due, still allow
+                    // one producer below, preserving alternation in both directions.
+                    if !claim_stop.load(Ordering::Relaxed) && retry.due(std::time::Instant::now()) {
+                        claim_active.store(true, Ordering::SeqCst);
+                        retry.pass(&store, &guard, &claim_stop, check_expected_sizes);
+                        claim_active.store(false, Ordering::SeqCst);
+                    }
                     if let Some(work) = receiver.next(retry.wait(std::time::Instant::now())) {
                         handle_submission(
                             &store,
@@ -941,11 +949,6 @@ impl Worker {
                             work.payload,
                         );
                         receiver.finish(&work.ticket);
-                    }
-                    if !claim_stop.load(Ordering::Relaxed) && retry.due(std::time::Instant::now()) {
-                        claim_active.store(true, Ordering::SeqCst);
-                        retry.pass(&store, &guard, &claim_stop, check_expected_sizes);
-                        claim_active.store(false, Ordering::SeqCst);
                     }
                 }
             }) {
