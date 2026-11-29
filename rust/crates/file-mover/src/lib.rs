@@ -21,12 +21,12 @@ pub mod password;
 pub mod payload;
 pub mod producer_admission;
 mod producer_dispatch;
-mod source_removal;
 mod progress;
 pub mod read_store;
 mod reload;
 mod retry_context;
 pub mod session;
+mod source_removal;
 pub mod source_space;
 pub mod tls;
 mod tls_executor;
@@ -930,8 +930,15 @@ impl Worker {
                     }
                     if let Some(work) = receiver.next(retry.wait(std::time::Instant::now())) {
                         handle_submission(
-                            &store, &guard, &claim_stop, &claim_active, &admission,
-                            check_expected_sizes, &mut retry, &source_removal, work.payload,
+                            &store,
+                            &guard,
+                            &claim_stop,
+                            &claim_active,
+                            &admission,
+                            check_expected_sizes,
+                            &mut retry,
+                            &source_removal,
+                            work.payload,
                         );
                         receiver.finish(&work.ticket);
                     }
@@ -973,7 +980,9 @@ impl Drop for Worker {
         let _ = mover_fs::qualification_pause("shutdown_drain");
         self.stop.store(true, Ordering::Relaxed);
         self.readers.take(); // Join/close readers while writer and instance remain owned.
-        if let Some(sender) = self.sender.take() { sender.stop(); }
+        if let Some(sender) = self.sender.take() {
+            sender.stop();
+        }
         self.observer.take();
         if let Some(t) = self.observation.take() {
             let _ = t.join();
@@ -1964,13 +1973,23 @@ async fn submission_reply(
     lease: Option<reload::Lease>,
 ) -> Response {
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    let first = sender.submit(submission.clone(), context.clone(), lease.clone(), until).await;
-    if first.error != Some("source_space_unavailable") { return first; }
+    let first = sender
+        .submit(submission.clone(), context.clone(), lease.clone(), until)
+        .await;
+    if first.error != Some("source_space_unavailable") {
+        return first;
+    }
     let ready = timeout(
         until.saturating_duration_since(std::time::Instant::now()),
         admission.wait_for_probe(),
-    ).await.unwrap_or(false);
-    if ready { sender.submit(submission, context, lease, until).await } else { first }
+    )
+    .await
+    .unwrap_or(false);
+    if ready {
+        sender.submit(submission, context, lease, until).await
+    } else {
+        first
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2579,7 +2598,9 @@ async fn serve_inner(
                 let (Some(bound), Some(pool)) = (admin_ingress.as_ref(), tls_pool.as_ref()) else {
                     continue;
                 };
-                let Some(tls_role) = pool.reserve(tls_executor::Class::Admin) else { continue; };
+                let Some(tls_role) = pool.reserve(tls_executor::Class::Admin) else {
+                    continue;
+                };
                 let switch = tls_role.stream_switch();
                 // Permits precede TLS work; saturation refuses without plaintext.
                 let Ok(admin_permit) = admin_permits.clone().try_acquire_owned() else {
@@ -2609,7 +2630,9 @@ async fn serve_inner(
                 let release = {
                     let budget = budget.clone();
                     move || {
-                        if !switch.activate() { return false; }
+                        if !switch.activate() {
+                            return false;
+                        }
                         budget.release_request();
                         true
                     }
@@ -2646,10 +2669,13 @@ async fn serve_inner(
                     let _ = handshake_done.send(());
                     admin::connection(stream, admin, observer, display, Box::new(release)).await;
                 });
-                let _ = pool.try_spawn_reserved(tls_role, Box::pin(TlsJob {
-                    future,
-                    _budget: budget,
-                }));
+                let _ = pool.try_spawn_reserved(
+                    tls_role,
+                    Box::pin(TlsJob {
+                        future,
+                        _budget: budget,
+                    }),
+                );
                 continue;
             }
             let tls_manager = if matches!(audience, ingress::Audience::Native(_)) {
@@ -2782,11 +2808,16 @@ async fn serve_inner(
                 });
                 // Nonblocking dispatch. Failure drops the transport and all permits.
                 let pool = tls_pool.as_ref().expect("HTTPS executor");
-                let Some(tls_role) = pool.reserve(tls_executor::Class::Producer) else { continue; };
-                let _ = pool.try_spawn_reserved(tls_role, Box::pin(TlsJob {
+                let Some(tls_role) = pool.reserve(tls_executor::Class::Producer) else {
+                    continue;
+                };
+                let _ = pool.try_spawn_reserved(
+                    tls_role,
+                    Box::pin(TlsJob {
                         future,
                         _budget: budget,
-                    }));
+                    }),
+                );
             } else {
                 tasks.spawn(async move {
                     let _permit = permit;

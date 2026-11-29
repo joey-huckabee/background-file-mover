@@ -2213,7 +2213,11 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         return;
     }
     struct Resume(PathBuf);
-    impl Drop for Resume { fn drop(&mut self) { let _ = fs::write(self.0.join("go"), b""); } }
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let _ = fs::write(self.0.join("go"), b"");
+        }
+    }
     let (mut f, a) = admin_fixture();
     f.stop();
     let rendezvous = f.root.join("producer-fifo");
@@ -2224,20 +2228,44 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
     let mut body = f.input();
     body["files"] = json!(["a"]);
     body["expected_sizes_bytes"] = json!({"a":"5"});
-    let bytes = request("POST", "/api/v2/jobs", &format!("localhost:{}", f.address.port()), "", &serde_json::to_vec(&body).unwrap());
+    let bytes = request(
+        "POST",
+        "/api/v2/jobs",
+        &format!("localhost:{}", f.address.port()),
+        "",
+        &serde_json::to_vec(&body).unwrap(),
+    );
     let mut config = ClientConfig::builder_with_provider(tls::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13]).unwrap()
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
         .with_root_certificates(roots("ca.der"))
-        .with_client_auth_cert(vec![certificate("client.der")], key("client.key.der")).unwrap();
+        .with_client_auth_cert(vec![certificate("client.der")], key("client.key.der"))
+        .unwrap();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config.resumption = Resumption::disabled();
     let config = Arc::new(config);
     let mut clients = Vec::new();
     for n in 0..6 {
-        let socket = std::net::TcpStream::connect_timeout(&f.address, crate::test_support::client_timeout(Duration::from_secs(5))).unwrap();
-        socket.set_read_timeout(Some(crate::test_support::client_timeout(Duration::from_secs(20)))).unwrap();
-        socket.set_write_timeout(Some(crate::test_support::client_timeout(Duration::from_secs(5)))).unwrap();
-        let connection = rustls::ClientConnection::new(config.clone(), ServerName::try_from("localhost").unwrap()).unwrap();
+        let socket = std::net::TcpStream::connect_timeout(
+            &f.address,
+            crate::test_support::client_timeout(Duration::from_secs(5)),
+        )
+        .unwrap();
+        socket
+            .set_read_timeout(Some(crate::test_support::client_timeout(
+                Duration::from_secs(20),
+            )))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(crate::test_support::client_timeout(
+                Duration::from_secs(5),
+            )))
+            .unwrap();
+        let connection = rustls::ClientConnection::new(
+            config.clone(),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap();
         let mut stream = rustls::StreamOwned::new(connection, socket);
         stream.write_all(&bytes).unwrap();
         stream.flush().unwrap();
@@ -2245,7 +2273,10 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         if n == 0 {
             let until = Instant::now() + Duration::from_secs(10);
             while !rendezvous.join("ready").exists() {
-                assert!(Instant::now() < until, "first producer did not enter claim allocation");
+                assert!(
+                    Instant::now() < until,
+                    "first producer did not enter claim allocation"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -2263,7 +2294,15 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
         let mut out = Vec::new();
         stream.read_to_end(&mut out).unwrap(); // Timeout is always failure evidence.
         let (code, reply) = response(&out);
-        assert!(code == 202 || (code == 503 && matches!(reply["error"].as_str(), Some("service_busy" | "handoff_pending"))), "{code}: {reply}");
+        assert!(
+            code == 202
+                || (code == 503
+                    && matches!(
+                        reply["error"].as_str(),
+                        Some("service_busy" | "handoff_pending")
+                    )),
+            "{code}: {reply}"
+        );
     }
     assert_eq!(f.https("POST", "/api/v2/jobs", "", &body).0, 202);
     wait_commit(&f);

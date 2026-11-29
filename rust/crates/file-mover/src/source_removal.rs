@@ -1,21 +1,46 @@
 //! Nonblocking per-job replay/removal exclusion, independent of delivery reads.
-use std::{collections::BTreeMap, sync::{Arc, Mutex}};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 #[derive(Clone, Default)]
 pub(crate) struct Gate(Arc<Mutex<BTreeMap<i64, State>>>);
-enum State { Readers(usize), Removing }
-pub(crate) struct Lease { gate: Gate, job: i64 }
+enum State {
+    Readers(usize),
+    Removing,
+}
+pub(crate) struct Lease {
+    gate: Gate,
+    job: i64,
+}
 impl Gate {
-    pub(crate) fn validate(&self, job: i64) -> Option<Lease> { self.acquire(job, false) }
-    pub(crate) fn remove(&self, job: i64) -> Option<Lease> { self.acquire(job, true) }
+    pub(crate) fn validate(&self, job: i64) -> Option<Lease> {
+        self.acquire(job, false)
+    }
+    pub(crate) fn remove(&self, job: i64) -> Option<Lease> {
+        self.acquire(job, true)
+    }
     fn acquire(&self, job: i64, remove: bool) -> Option<Lease> {
         let mut jobs = self.0.lock().expect("source removal gate");
         match jobs.get_mut(&job) {
             Some(State::Removing) => return None,
             Some(State::Readers(_)) if remove => return None,
             Some(State::Readers(count)) => *count += 1,
-            None => { jobs.insert(job, if remove { State::Removing } else { State::Readers(1) }); }
+            None => {
+                jobs.insert(
+                    job,
+                    if remove {
+                        State::Removing
+                    } else {
+                        State::Readers(1)
+                    },
+                );
+            }
         }
-        Some(Lease { gate: self.clone(), job })
+        Some(Lease {
+            gate: self.clone(),
+            job,
+        })
     }
 }
 impl Drop for Lease {
@@ -23,7 +48,9 @@ impl Drop for Lease {
         let mut jobs = self.gate.0.lock().expect("source removal gate");
         match jobs.get_mut(&self.job).expect("owned removal lease") {
             State::Readers(count) if *count > 1 => *count -= 1,
-            _ => { jobs.remove(&self.job); }
+            _ => {
+                jobs.remove(&self.job);
+            }
         }
     }
 }

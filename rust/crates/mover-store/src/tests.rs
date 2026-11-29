@@ -5139,7 +5139,9 @@ fn ready_replay_hints_are_bounded_writer_reads_not_acceptance_or_receipts() {
     let request = input("hint", "one", "data");
     let hint = |submission: Submission| {
         let (send, recv) = mpsc::sync_channel(1);
-        assert!(store.try_ready_replay_hint(submission, move |ready| { let _ = send.try_send(ready); }));
+        assert!(store.try_ready_replay_hint(submission, move |ready| {
+            let _ = send.try_send(ready);
+        }));
         recv.recv_timeout(Duration::from_secs(5)).unwrap()
     };
     assert!(!hint(request.clone()));
@@ -5163,12 +5165,21 @@ fn queued_hint_permits_survive_caller_abandonment_until_writer_completion() {
     let store = Store::open(f.db()).unwrap();
     let (reached, entered) = mpsc::sync_channel(1);
     let (release, wait) = mpsc::sync_channel(1);
-    store.commands.send(Command::Run(Box::new(move |_| {
-        let _ = reached.send(());
-        let _ = wait.recv();
-    }))).unwrap();
+    store
+        .commands
+        .send(Command::Run(Box::new(move |_| {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        })))
+        .unwrap();
     struct Release(Option<mpsc::SyncSender<()>>);
-    impl Drop for Release { fn drop(&mut self) { if let Some(s) = self.0.take() { let _ = s.send(()); } } }
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Some(s) = self.0.take() {
+                let _ = s.send(());
+            }
+        }
+    }
     let release = Release(Some(release));
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     for _ in 0..replay_hint::LIMIT {
@@ -5178,6 +5189,10 @@ fn queued_hint_permits_survive_caller_abandonment_until_writer_completion() {
     drop(release);
     store.job_count().unwrap(); // FIFO barrier after all hint callbacks complete.
     let (send, recv) = mpsc::sync_channel(1);
-    assert!(store.try_ready_replay_hint(input("hint", "missing", "data"), move |r| { let _ = send.try_send(r); }));
+    assert!(
+        store.try_ready_replay_hint(input("hint", "missing", "data"), move |r| {
+            let _ = send.try_send(r);
+        })
+    );
     assert!(!recv.recv_timeout(Duration::from_secs(5)).unwrap());
 }

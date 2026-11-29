@@ -19,28 +19,35 @@ impl Store {
         submission: Submission,
         reply: impl FnOnce(bool) + Send + 'static,
     ) -> bool {
-        if self.hints.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-            (used < LIMIT).then_some(used + 1)
-        }).is_err() {
+        if self
+            .hints
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                (used < LIMIT).then_some(used + 1)
+            })
+            .is_err()
+        {
             return false;
         }
         let permit = Permit(self.hints.clone());
-        self.commands.try_send(Command::Run(Box::new(move |db| {
-            let _permit = permit;
-            let ready = (|| -> Result<bool> {
-                let tx = db.connection.transaction()?;
-                let ready = match identity_lookup(&tx, &submission)? {
-                    Some(id) => {
-                        let job = load(&tx, id)?.ok_or(StoreError::CorruptState)?;
-                        job.recording.replay(&submission)?;
-                        job.recording.handoff() == mover_core::Handoff::Ready202
-                    }
-                    None => false,
-                };
-                tx.commit()?;
-                Ok(ready)
-            })().unwrap_or(false);
-            reply(ready);
-        }))).is_ok()
+        self.commands
+            .try_send(Command::Run(Box::new(move |db| {
+                let _permit = permit;
+                let ready = (|| -> Result<bool> {
+                    let tx = db.connection.transaction()?;
+                    let ready = match identity_lookup(&tx, &submission)? {
+                        Some(id) => {
+                            let job = load(&tx, id)?.ok_or(StoreError::CorruptState)?;
+                            job.recording.replay(&submission)?;
+                            job.recording.handoff() == mover_core::Handoff::Ready202
+                        }
+                        None => false,
+                    };
+                    tx.commit()?;
+                    Ok(ready)
+                })()
+                .unwrap_or(false);
+                reply(ready);
+            })))
+            .is_ok()
     }
 }

@@ -35,8 +35,14 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 const START_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
-pub(crate) enum Class { Producer, Admin }
-struct RoleState { _permit: OwnedSemaphorePermit, stream: bool }
+pub(crate) enum Class {
+    Producer,
+    Admin,
+}
+struct RoleState {
+    _permit: OwnedSemaphorePermit,
+    stream: bool,
+}
 struct Role {
     state: std::sync::Mutex<RoleState>,
     streams: Arc<Semaphore>,
@@ -48,14 +54,22 @@ pub(crate) struct Reservation(Arc<Role>);
 #[derive(Clone)]
 pub(crate) struct StreamSwitch(Arc<Role>);
 impl Reservation {
-    pub(crate) fn stream_switch(&self) -> StreamSwitch { StreamSwitch(self.0.clone()) }
+    pub(crate) fn stream_switch(&self) -> StreamSwitch {
+        StreamSwitch(self.0.clone())
+    }
 }
 impl StreamSwitch {
     pub(crate) fn activate(&self) -> bool {
-        if !self.0.admin { return false; }
+        if !self.0.admin {
+            return false;
+        }
         let mut state = self.0.state.lock().expect("TLS role");
-        if state.stream { return false; }
-        let Ok(permit) = self.0.streams.clone().try_acquire_owned() else { return false; };
+        if state.stream {
+            return false;
+        }
+        let Ok(permit) = self.0.streams.clone().try_acquire_owned() else {
+            return false;
+        };
         state._permit = permit; // Obtain SSE capacity before returning admin capacity.
         state.stream = true;
         true
@@ -186,12 +200,21 @@ impl Pool {
     }
 
     pub(crate) fn reserve(&self, class: Class) -> Option<Reservation> {
-        if stopping(&self.quit, &self.lifecycle) { return None; }
-        let semaphore = match class { Class::Producer => &self.producer, Class::Admin => &self.admin };
+        if stopping(&self.quit, &self.lifecycle) {
+            return None;
+        }
+        let semaphore = match class {
+            Class::Producer => &self.producer,
+            Class::Admin => &self.admin,
+        };
         let permit = semaphore.clone().try_acquire_owned().ok()?;
         Some(Reservation(Arc::new(Role {
-            state: std::sync::Mutex::new(RoleState { _permit: permit, stream: false }),
-            streams: self.streams.clone(), admin: matches!(class, Class::Admin),
+            state: std::sync::Mutex::new(RoleState {
+                _permit: permit,
+                stream: false,
+            }),
+            streams: self.streams.clone(),
+            admin: matches!(class, Class::Admin),
         })))
     }
     /// True means queued, never authenticated/admitted by the transfer worker.
@@ -235,9 +258,11 @@ impl Pool {
             let _ = role.stream_switch().activate();
             Some(role)
         });
-        match role { Some(role) => self.try_spawn_reserved(role, job), None => false }
+        match role {
+            Some(role) => self.try_spawn_reserved(role, job),
+            None => false,
+        }
     }
-
 }
 impl Drop for Pool {
     fn drop(&mut self) {
@@ -391,15 +416,21 @@ mod tests {
     fn producer_jobs_cannot_consume_four_admin_or_two_stream_reservations() {
         let fixture = Fixture::new();
         let (pool, _) = fixture.pool();
-        let mut roles: Vec<_> = (0..PRODUCER_JOBS).map(|_| pool.reserve(Class::Producer).unwrap()).collect();
+        let mut roles: Vec<_> = (0..PRODUCER_JOBS)
+            .map(|_| pool.reserve(Class::Producer).unwrap())
+            .collect();
         assert!(pool.reserve(Class::Producer).is_none());
-        let streams: Vec<_> = (0..STREAM_JOBS).map(|_| {
-            let admin = pool.reserve(Class::Admin).unwrap();
-            assert!(admin.stream_switch().activate());
-            admin
-        }).collect();
+        let streams: Vec<_> = (0..STREAM_JOBS)
+            .map(|_| {
+                let admin = pool.reserve(Class::Admin).unwrap();
+                assert!(admin.stream_switch().activate());
+                admin
+            })
+            .collect();
         roles.extend(streams);
-        for _ in 0..ADMIN_JOBS { roles.push(pool.reserve(Class::Admin).unwrap()); }
+        for _ in 0..ADMIN_JOBS {
+            roles.push(pool.reserve(Class::Admin).unwrap());
+        }
         assert!(pool.reserve(Class::Admin).is_none());
         assert!(!roles.last().unwrap().stream_switch().activate());
         assert!(!roles[0].stream_switch().activate());
@@ -407,10 +438,13 @@ mod tests {
         let started = Arc::new(AtomicUsize::new(0));
         for role in roles {
             let started = started.clone();
-            assert!(pool.try_spawn_reserved(role, Box::pin(async move {
-                started.fetch_add(1, Ordering::SeqCst);
-                std::future::pending::<()>().await;
-            })));
+            assert!(pool.try_spawn_reserved(
+                role,
+                Box::pin(async move {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                })
+            ));
         }
         until(|| started.load(Ordering::SeqCst) == JOBS);
         assert_eq!(pool.slots.available_permits(), 0);

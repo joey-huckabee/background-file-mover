@@ -8098,7 +8098,11 @@ fn replay_validation_tolerates_a_deletion_that_starts_mid_check() {
     std::fs::create_dir(&rendezvous).unwrap();
     std::fs::set_permissions(&rendezvous, std::fs::Permissions::from_mode(0o700)).unwrap();
     struct Resume(PathBuf);
-    impl Drop for Resume { fn drop(&mut self) { let _ = std::fs::write(self.0.join("go"), b""); } }
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("go"), b"");
+        }
+    }
     let _resume = Resume(rendezvous.clone());
     let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
     command
@@ -8132,13 +8136,19 @@ fn replay_validation_tolerates_a_deletion_that_starts_mid_check() {
         )
         .unwrap();
     }
-    assert!(f.root.join("source/.file-mover/1-0/data").exists(), "removal overlapped replay");
+    assert!(
+        f.root.join("source/.file-mover/1-0/data").exists(),
+        "removal overlapped replay"
+    );
     std::fs::write(rendezvous.join("go"), b"").unwrap();
     let (code, _) = replay.join().unwrap();
     assert_eq!(code, 202, "replay keeps its original meaning");
     let until = Instant::now() + Duration::from_secs(10);
     while f.root.join("source/.file-mover/1-0").exists() {
-        assert!(Instant::now() < until, "deletion did not run after replay exit");
+        assert!(
+            Instant::now() < until,
+            "deletion did not run after replay exit"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     f.stop();

@@ -654,7 +654,9 @@ async fn events(
     }
     // From here on this connection no longer counts against request budgets.
     if !release_request_permits() {
-        Reply::error(503, "service_busy").write(&mut stream, &admin.csp).await;
+        Reply::error(503, "service_busy")
+            .write(&mut stream, &admin.csp)
+            .await;
         return;
     }
     let version = *changes.borrow_and_update();
