@@ -68,7 +68,11 @@ impl Lifecycle {
         state.phase = "Draining";
         self.stop.store(true, Ordering::Relaxed);
         if let Some(notify) = &state.notify {
-            notify.stopping(state.failure.is_some(), state.first_stop.unwrap(), self.wait);
+            notify.stopping(
+                state.failure.is_some(),
+                state.first_stop.unwrap(),
+                self.wait,
+            );
         }
     }
     /// First failure and first shutdown deadline survive subsequent stop/drop.
@@ -93,7 +97,9 @@ impl Lifecycle {
         assert!(state.notify.is_none(), "one daemon notifier");
         if let Some(guard) = &guard {
             if let Some(start) = state.first_stop {
-                guard.publisher.stopping(state.failure.is_some(), start, self.wait);
+                guard
+                    .publisher
+                    .stopping(state.failure.is_some(), start, self.wait);
             }
             state.notify = Some(guard.publisher.clone());
         }
@@ -101,14 +107,22 @@ impl Lifecycle {
     }
     /// Preserve errors that occur before Worker exists as well as later failures.
     pub fn service_finished(&self, failed: bool) {
-        if failed { self.request_failure("service_failed"); } else { self.request_stop(); }
+        if failed {
+            self.request_failure("service_failed");
+        } else {
+            self.request_stop();
+        }
     }
     /// Caller has activated listeners and received all worker-ready acknowledgements.
     pub(crate) fn ready(&self) -> bool {
         let mut state = self.state.lock().expect("lifecycle state");
-        if state.first_stop.is_some() || self.stop.load(Ordering::Relaxed) { return false; }
+        if state.first_stop.is_some() || self.stop.load(Ordering::Relaxed) {
+            return false;
+        }
         state.phase = "Running";
-        if let Some(notify) = &state.notify { notify.ready(); }
+        if let Some(notify) = &state.notify {
+            notify.ready();
+        }
         true
     }
     pub(crate) fn result(&self) -> Result<()> {
@@ -609,7 +623,11 @@ mod tests {
     fn cleanup_stop_cannot_hide_a_startup_error_but_requested_cancel_can_be_clean() {
         let failed = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
         failed.request_stop(); // Constructor cleanup, not operator intent.
-        assert!(failed.startup_error("reader startup failed".into()).is_err());
+        assert!(
+            failed
+                .startup_error("reader startup failed".into())
+                .is_err()
+        );
         assert!(failed.result().is_err());
         let cancelled = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
         cancelled.request_shutdown();
@@ -618,5 +636,4 @@ mod tests {
         cancelled.request_failure("real_failure");
         assert!(cancelled.startup_error("startup cancelled".into()).is_err());
     }
-
 }

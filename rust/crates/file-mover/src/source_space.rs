@@ -271,7 +271,11 @@ impl Monitor {
                 serde_json::to_string(&handle.policy).expect("policy serialization")
             )
         );
-        let monitor = Self { handle, thread, lifecycle };
+        let monitor = Self {
+            handle,
+            thread,
+            lifecycle,
+        };
         if monitor.thread.is_some() {
             loop {
                 if monitor.lifecycle.stop.load(Ordering::Acquire) {
@@ -281,8 +285,12 @@ impl Monitor {
                     Ok(()) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(_) => {
-                        monitor.lifecycle.request_failure("source_space_exited_before_readiness");
-                        return Err(std::io::Error::other("source-space worker exited before readiness"));
+                        monitor
+                            .lifecycle
+                            .request_failure("source_space_exited_before_readiness");
+                        return Err(std::io::Error::other(
+                            "source-space worker exited before readiness",
+                        ));
                     }
                 }
             }

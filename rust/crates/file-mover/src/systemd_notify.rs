@@ -2,9 +2,18 @@
 use std::{
     ffi::OsString,
     io,
-    os::{linux::net::SocketAddrExt, unix::{ffi::OsStrExt, net::{SocketAddr, UnixDatagram}}},
+    os::{
+        linux::net::SocketAddrExt,
+        unix::{
+            ffi::OsStrExt,
+            net::{SocketAddr, UnixDatagram},
+        },
+    },
     process::Command,
-    sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8, Ordering}},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -27,11 +36,19 @@ struct Shared {
 pub(crate) struct Publisher(Arc<Shared>);
 impl Publisher {
     pub(crate) fn ready(&self) {
-        let _ = self.0.phase.compare_exchange(STARTING, READY, Ordering::AcqRel, Ordering::Acquire);
+        let _ = self
+            .0
+            .phase
+            .compare_exchange(STARTING, READY, Ordering::AcqRel, Ordering::Acquire);
     }
     pub(crate) fn stopping(&self, failed: bool, first_stop: Instant, budget: u32) {
-        let _ = self.0.deadline.set(first_stop + Duration::from_secs(budget.into()));
-        self.0.phase.fetch_max(if failed { FAILED } else { STOPPING }, Ordering::AcqRel);
+        let _ = self
+            .0
+            .deadline
+            .set(first_stop + Duration::from_secs(budget.into()));
+        self.0
+            .phase
+            .fetch_max(if failed { FAILED } else { STOPPING }, Ordering::AcqRel);
     }
 }
 pub(crate) struct Guard {
@@ -51,14 +68,24 @@ fn address(value: &std::ffi::OsStr) -> io::Result<SocketAddr> {
 }
 fn warning() {
     // Never echo the environment, endpoint, OS error or arbitrary status text.
-    crate::logging::diagnostic_line!(Warn, "systemd_notify_unavailable", None, None,
-        eprintln!("file-mover: systemd notification unavailable; lifecycle delivery is best effort"));
+    crate::logging::diagnostic_line!(
+        Warn,
+        "systemd_notify_unavailable",
+        None,
+        None,
+        eprintln!(
+            "file-mover: systemd notification unavailable; lifecycle delivery is best effort"
+        )
+    );
 }
 pub(crate) fn start(value: Option<OsString>) -> Option<Guard> {
     let value = value?; // Unset creates no socket, thread, warning or registry.
     let endpoint = match address(&value) {
         Ok(endpoint) => endpoint,
-        Err(_) => { warning(); return None; }
+        Err(_) => {
+            warning();
+            return None;
+        }
     };
     match Guard::spawn(move || {
         let socket = UnixDatagram::unbound()?;
@@ -67,19 +94,29 @@ pub(crate) fn start(value: Option<OsString>) -> Option<Guard> {
         Ok(socket)
     }) {
         Ok(guard) => Some(guard),
-        Err(_) => { warning(); None }
+        Err(_) => {
+            warning();
+            None
+        }
     }
 }
 impl Guard {
-    fn spawn(connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static) -> io::Result<Self> {
+    fn spawn(
+        connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static,
+    ) -> io::Result<Self> {
         let publisher = Publisher(Arc::new(Shared {
             phase: AtomicU8::new(STARTING),
             quit: AtomicBool::new(false),
             deadline: OnceLock::new(),
         }));
         let shared = publisher.0.clone();
-        let thread = thread::Builder::new().name("mover-notify".into()).spawn(move || run(shared, connect))?;
-        Ok(Self { publisher, thread: Some(thread) })
+        let thread = thread::Builder::new()
+            .name("mover-notify".into())
+            .spawn(move || run(shared, connect))?;
+        Ok(Self {
+            publisher,
+            thread: Some(thread),
+        })
     }
 }
 fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram>) {
@@ -107,24 +144,36 @@ fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram
                         continue;
                     }
                     Err(_) => {
-                        if !warned { warning(); warned = true; }
+                        if !warned {
+                            warning();
+                            warned = true;
+                        }
                         retry_at = Instant::now() + RETRY;
                     }
                 },
                 Some(_) if shared.phase.load(Ordering::Acquire) != phase => continue,
                 Some(connected) => match connected.send(bytes) {
                     Ok(n) if n == bytes.len() => {
-                        if phase == READY { ready_sent = true; } else { stop_sent = true; }
+                        if phase == READY {
+                            ready_sent = true;
+                        } else {
+                            stop_sent = true;
+                        }
                     }
                     _ => {
-                        if !warned { warning(); warned = true; }
+                        if !warned {
+                            warning();
+                            warned = true;
+                        }
                         socket = None;
                         retry_at = Instant::now() + RETRY;
                     }
                 },
             }
         }
-        if quit { break; } // One best-effort final stop attempt, never an unbounded flush.
+        if quit {
+            break;
+        } // One best-effort final stop attempt, never an unbounded flush.
         thread::sleep(POLL);
     }
 }
@@ -133,7 +182,12 @@ impl Drop for Guard {
         self.publisher.0.phase.fetch_max(STOPPING, Ordering::AcqRel);
         self.publisher.0.quit.store(true, Ordering::Release);
         let until = (Instant::now() + DRAIN).min(
-            self.publisher.0.deadline.get().copied().unwrap_or_else(|| Instant::now() + DRAIN)
+            self.publisher
+                .0
+                .deadline
+                .get()
+                .copied()
+                .unwrap_or_else(|| Instant::now() + DRAIN),
         );
         if let Some(handle) = self.thread.take() {
             while !handle.is_finished() && Instant::now() < until {

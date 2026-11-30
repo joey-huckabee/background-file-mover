@@ -1007,12 +1007,17 @@ impl Worker {
         // Construct Worker first so every failed/cancelled wait joins its threads.
         for _ in 0..worker_count {
             loop {
-                if worker.stop.load(Ordering::Acquire) { return Err("worker startup stopped".into()); }
+                if worker.stop.load(Ordering::Acquire) {
+                    return Err("worker startup stopped".into());
+                }
                 match workers_ready.recv_timeout(Duration::from_millis(100)) {
                     Ok(()) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(_) => {
-                        worker.control.lifecycle.request_failure("worker_exited_before_readiness");
+                        worker
+                            .control
+                            .lifecycle
+                            .request_failure("worker_exited_before_readiness");
                         return Err("worker exited before readiness".into());
                     }
                 }
