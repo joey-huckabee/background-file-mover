@@ -142,7 +142,10 @@ The daemon captures notification environment only for a normal service run,
 before creating its threads. Account/status/stop/inspection/transfer/internal
 worker commands never start a notifier. `NOTIFY_SOCKET` unset means a no-op:
 no notifier thread/socket, no progress registry work, and today's exact console
-stdout readiness and stderr bytes remain unchanged. Enabling integration is
+stdout readiness and stderr bytes remain unchanged on the normal readiness path.
+Exception, including without a manager: a stop ordered before readiness skips
+the `Ready on …` line and the `service_ready` event; a stopping service must not
+announce readiness. Enabling integration is
 through the manager environment/unit, not a new JSON config block or protocol.
 
 Commit the Ready transition only after all of the following have succeeded:
@@ -484,7 +487,7 @@ No real host changes or new cgroup boundary are authorized here.
 
 | Test | Required assertion |
 |---|---|
-| No manager environment | No notifier resources; exact current stdout/stderr bytes, including readiness, in logging-OFF mode. Internal/CLI helpers do not notify even if launched with inherited-looking environment. |
+| No manager environment | No notifier resources; exact current stdout/stderr bytes on normal readiness in logging-OFF mode; a stop before readiness skips Ready/service_ready. Internal/CLI helpers do not notify even if launched with inherited-looking environment. |
 | Parser/compatibility | Render the identical common unit for both managers. Prove the legacy [Service] rate-limit entries set interval=300/burst=3/action=none on modern as well as 228; capture alias/deprecation/unknown-key warnings. A separate modern-only canonical [Unit] fixture must produce the same effective limits. Do not deploy the intentionally incompatible hybrid [Service] StartLimitIntervalSec. |
 | Fake pathname and abstract sockets | Exact datagrams `READY=1\nSTATUS=Ready`, `WATCHDOG=1`, and the appropriate STOPPING bytes; no NUL/trailing newline, no secrets; bounded address/interval parsing and PID mismatch. |
 | Wire subset / newer features | Capture every emitted datagram on both profiles: only approved READY/STATUS/STOPPING/WATCHDOG=1 fields. No MAINPID, RELOADING, MONOTONIC_USEC, WATCHDOG=trigger, runtime WATCHDOG_USEC, EXTEND_TIMEOUT_USEC, access override or barrier. Private TLS reload changes no systemd reload protocol or application shutdown deadline. |
@@ -612,6 +615,103 @@ Keep CTL-011 and CTL-012 Open until implementation and appropriately scoped
 execution evidence are reviewed. D12 remains approved backlog; this design is
 not requirement closure. Production NFS, full hardening, shipping and all FR
 gate decisions remain separate.
+
+## PR 2 implementation notes (2026-11-30; execution pending)
+
+The progress watchdog is implemented in the executable, with **no unit change**
+and no candidate watchdog enablement. It is active only when the daemon captured
+a valid NOTIFY_SOCKET plus a matching WATCHDOG_USEC/WATCHDOG_PID profile. The
+120-second manager interval derives 30-second heartbeats and 60-second freshness;
+other positive negotiated intervals derive the same quarter/half ratios. Timed
+notifier parks have a one-millisecond scheduling floor to bound auxiliary wake
+frequency; this is not a promise that arbitrarily short manager intervals are
+supportable. Invalid values receive the generic diagnostic and no invented
+heartbeat policy. No runtime interval update is sent or accepted.
+
+`mover-store::liveness` separates non-cloneable owner capabilities from read-only
+probes. Required keys are fixed from the validated configuration, sealed before
+READY and never retired to conceal a missing thread. Claim, delivery, writer,
+observation, each reader, control, enabled source-space, reactor and both enabled
+TLS executor loops advance only their own capabilities. The claim thread also
+has a separately gated timer-scheduling witness: progress of one active producer
+may refresh it only after the real due-pass boundary was checked/executed.
+Missing, stale or exited components withhold feeding; the evaluator never sends
+STOPPING simply because a probe is stale (that would disarm the manager before
+watchdog expiry).
+
+The actual payload exchange/reap, bootstrap supervision and delivery receipt
+polls publish supervisor progress, including while child completion is absent.
+A supervisor still polling a child after the freshness interval produces fixed
+STATUS text `Supervised operation pending; supervisor live` and remains eligible
+to feed. This intentionally does not distinguish an internal child hang from
+arbitrarily slow storage. A blocked Store command receives no such exemption.
+Writer and observation idle receivers use timed waits only when tracked; the
+writer's SQL, actions, callbacks, retry semantics and serialization do not move.
+
+The auxiliary notifier now parks, awakened by lifecycle publishers and its
+heartbeat/evaluation or failed-send retry deadlines. It performs no lifetime
+10-ms polling. STOPPING has priority over pending status/heartbeat messages;
+health and phase are checked again before sending a ping. The original 250-ms
+total drain and original shutdown deadline remain. Intermediate startup cleanup
+can set stop without publishing a clean STOPPING: the startup error is recorded
+before the first failure notification. The failed-startup regression now requires
+exactly one `STOPPING=1\nSTATUS=Stopping after service failure` datagram and no READY.
+
+New unit tests cover environment parsing, independent required probes, missing
+registration, owner exit, timer-witness gating, clock expiry and real fake-socket
+heartbeat suppression/recovery/order. Qualification-only API regressions drive
+the real service with an 8-second fake-manager profile (2-second heartbeat,
+4-second freshness), arm claim/writer pauses only after a positive heartbeat,
+require silence after stale STATUS, then release and require recovery. A copy
+child paused for ten seconds must keep feeding and report degraded supervision,
+then finish and commit after release. Cleanup releases owned rendezvous faults
+and joins the request before stopping the owned fixture. Production builds skip
+these fault cases explicitly; they contain no injected-hang path.
+
+**Execution reported by the coordinator/reviewer at `3e21a6b`:** CI was fully
+green; all three original `systemd_watchdog` API tests actually ran and passed
+in debug and release nfs-qualification artifacts (not skipped). These cover the
+claim/writer faults and single-file supervised copy, not parallel-file waiting.
+The reviewer found the parallel supervisor gap and untracked reap overhead below;
+new follow-up regressions still await coordinator execution. The cloud worker has
+not run Cargo/fmt/Clippy, Rust/API/TLS suites or the load comparison. Shortened fake-manager tests are development evidence only,
+not systemd qualification or a real NFS-stall experiment. PR 3 still requires both
+real systemd 228 and modern-manager profiles, long-history validation/online clear
+on 10,000 jobs × 256 files (2,560,000 file/claim rows), original-state watchdog
+abort/restart reconciliation, rate limits, core-privacy approval and all other
+acceptance cases before any candidate enablement.
+
+### PR 2 review follow-up: parallel supervision and fast untracked reaping
+
+When `delivery_file_concurrency > 1`, the delivery coordinator owns the progress
+capability; scoped file threads own their individual sessions. The parent now
+polls actual scoped-thread completion under a supervision scope, refreshing its
+own witness, instead of blocking silently in the all-files join. No capability
+is copied to file threads. The original scope still joins every file thread and
+its child before the manifest barrier, propagates panics and retains custody.
+Untracked parents keep their original blocking scope join. Tracked completion
+polls start at 1/2/5/10 ms and back off to at most 100 ms.
+
+The added parallel-copy regression sets file concurrency to two and submits two
+files: one nonempty file paused at copy_chunk and one empty sibling, which cannot
+hit that pause. It requires the sibling to publish while the first stays paused,
+then ten seconds of healthy/degraded watchdog feeding, release and final commit.
+This exercises the actual scoped-thread join and fails with the original silent
+parent wait; it does not rely on two children racing for one exclusive marker.
+
+Child reaping likewise preserves the original blocking kill/wait on an untracked
+thread, even if another thread has a progress registry. Tracked reaping uses the
+short backoff above while retaining the assignment through actual exit. A new
+unit regression handshakes with nine owned `/bin/cat` children before measuring
+kill/reap latency, reports the median and samples (expected about 1 ms when idle)
+and rejects a median of 50 ms or more, allowing scheduling slack while catching
+the old fixed 100-ms sleep. This measurement has not run in the cloud; no measured
+latency is claimed. Reaping errors still never authorize custody release.
+
+Unused `watchdog_reactor` and `watchdog_delivery_loop` qualification pause points
+are removed. Their owner progress probes remain; the tested claim/writer faults
+and existing child copy pause remain. No candidate unit, API deadline, action
+serialization or shutdown-exclusion policy changes in this follow-up.
 
 ## Decisions (assumed 2026-11-30; user may revise)
 

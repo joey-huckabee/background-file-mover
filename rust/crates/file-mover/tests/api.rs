@@ -8772,23 +8772,20 @@ fn systemd_failed_startup_never_emits_ready() {
     assert!(!output.status.success());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Ready on"));
     let mut bytes = [0; 256];
-    loop {
-        match socket.recv(&mut bytes) {
-            Ok(n) => assert!(
-                &bytes[..n] == b"STOPPING=1\nSTATUS=Stopping"
-                    || &bytes[..n] == b"STOPPING=1\nSTATUS=Stopping after service failure",
-                "unexpected startup-failure datagram: {:?}",
-                &bytes[..n]
-            ),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                break;
-            }
-            Err(e) => panic!("notify fixture receive failed: {e}"),
-        }
-    }
+    let n = socket
+        .recv(&mut bytes)
+        .expect("failed startup omitted STOPPING");
+    assert_eq!(
+        &bytes[..n],
+        b"STOPPING=1\nSTATUS=Stopping after service failure"
+    );
+    let error = socket
+        .recv(&mut bytes)
+        .expect_err("failed startup sent duplicate notifications");
+    assert!(matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
 }
+
+mod systemd_watchdog;

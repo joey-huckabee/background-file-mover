@@ -160,7 +160,9 @@ fn supervise(
         let mut receiver = BootstrapReceiver::default();
         let mut lock = None;
         let deadline = Instant::now() + Duration::from_secs(30);
+        let _waiting = mover_store::liveness::supervising();
         loop {
+            mover_store::liveness::pulse();
             if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
                 crate::logging::diagnostic_line!(
                     Warn,

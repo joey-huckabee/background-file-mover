@@ -144,9 +144,11 @@ impl Pool {
             let quit = pool.quit.clone();
             let lifecycle = pool.lifecycle.clone();
             let ready_sender = ready_sender.clone();
+            let progress = lifecycle.progress(crate::watchdog::Key::Tls(index as u8));
             let thread = std::thread::Builder::new()
                 .name(format!("mover-tls-executor-{index}"))
                 .spawn(move || {
+                    mover_store::liveness::install(progress);
                     // This guard outlives runtime shutdown and all job drops.
                     let _guard = guard;
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -311,6 +313,7 @@ async fn drive(mut receiver: queue::Receiver<Admitted>, quit: &AtomicBool, lifec
     let mut tick = tokio::time::interval(STOP_POLL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        mover_store::liveness::pulse();
         // Harvest before every dispatch, including immediately completed jobs.
         while let Some(result) = tasks.try_join_next() {
             completion(result, quit, lifecycle);

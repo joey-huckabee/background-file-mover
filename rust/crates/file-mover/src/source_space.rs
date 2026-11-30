@@ -205,13 +205,16 @@ impl Monitor {
             let h = handle.clone();
             let stop = stop.clone();
             let lifecycle = lifecycle.clone();
+            let progress = lifecycle.progress(crate::watchdog::Key::SourceSpace);
             Some(
                 std::thread::Builder::new()
                     .name("mover-source-space".into())
                     .spawn(move || {
+                        mover_store::liveness::install(progress);
                         let _ = started.send(());
                         drop(started);
                         while !stop.load(Ordering::Relaxed) {
+                            mover_store::liveness::pulse();
                             match receiver.recv_timeout(Duration::from_millis(100)) {
                                 Ok(()) => (),
                                 Err(mpsc::RecvTimeoutError::Timeout) => continue,

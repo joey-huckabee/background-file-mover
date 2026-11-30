@@ -171,8 +171,27 @@ impl Drop for Supervised {
         let _ = self.0.kill();
         // If reaping fails, preserve this assignment rather than treating an
         // error as proof of worker exit and dispatching another writer.
-        while self.0.wait().is_err() {
-            std::thread::sleep(Duration::from_millis(100));
+        if !mover_store::liveness::tracked() {
+            // Preserve the original fast blocking reap when no probe needs
+            // supervisor checkpoints. Never release custody on a wait error.
+            while self.0.wait().is_err() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            return;
+        }
+        let _waiting = mover_store::liveness::supervising();
+        let mut pause_ms = 1;
+        loop {
+            mover_store::liveness::pulse();
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(pause_ms));
+            pause_ms = match pause_ms {
+                1 => 2,
+                2 => 5,
+                value => (value * 2).min(100),
+            };
         }
     }
 }
@@ -216,7 +235,9 @@ pub(crate) fn exchange_deadline(
     channel.write_all(bytes)?;
     channel.shutdown(std::net::Shutdown::Write)?;
     let mut terminating = false;
+    let _waiting = mover_store::liveness::supervising();
     let status = loop {
+        mover_store::liveness::pulse();
         if let Some(status) = child.0.try_wait()? {
             break status;
         }
@@ -295,4 +316,57 @@ pub fn worker() -> Result<()> {
     }
     channel.write_all(&reply)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn untracked_live_child_drop_has_no_fixed_polling_delay() {
+        // Even with a registry elsewhere, this new thread is not tracked.
+        let (_other_owner, _other_probe) = mover_store::liveness::pair();
+        std::thread::spawn(|| {
+            assert!(!mover_store::liveness::tracked());
+            let mut elapsed = [Duration::ZERO; 9];
+            for sample in &mut elapsed {
+                let mut owned = Supervised(
+                    Command::new("/bin/cat")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .expect("local cat fixture required"),
+                );
+                // Prove it has started and is blocked on another input read;
+                // no exec/startup latency belongs in the reap measurement.
+                owned.0.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+                let mut echoed = [0; 1];
+                owned
+                    .0
+                    .stdout
+                    .as_mut()
+                    .unwrap()
+                    .read_exact(&mut echoed)
+                    .unwrap();
+                assert_eq!(echoed, *b"x");
+                assert!(owned.0.try_wait().unwrap().is_none());
+                let start = Instant::now();
+                drop(owned); // Must kill and reap this exact child, never detach.
+                *sample = start.elapsed();
+            }
+            elapsed.sort();
+            let median = elapsed[elapsed.len() / 2];
+            eprintln!("untracked live-child drop median={median:?}, samples={elapsed:?}; expected about 1 ms on an idle host");
+            // Scheduling slack, not a 1-ms realtime promise. A fixed 100-ms
+            // poll sleep per session must fail this small-job regression.
+            assert!(
+                median < Duration::from_millis(50),
+                "reap polling delay: {elapsed:?}"
+            );
+        })
+        .join()
+        .unwrap();
+    }
 }

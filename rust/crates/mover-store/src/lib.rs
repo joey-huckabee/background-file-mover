@@ -19,6 +19,7 @@ use std::{
 mod admin_retry;
 mod cancellations;
 mod deletions;
+pub mod liveness;
 mod private_leftovers;
 mod source_cleanups;
 pub use deletions::{
@@ -462,6 +463,13 @@ impl Store {
     pub fn open_for_history_clear(path: impl AsRef<Path>) -> Result<Self> {
         Self::start(path.as_ref().to_owned(), false, true)
     }
+    /// Install the runtime owner capability on the actual SQLite owner thread.
+    pub fn track_progress(&self, progress: liveness::Progress) -> Result<()> {
+        self.call(move |_| {
+            liveness::install(Some(progress));
+            Ok(())
+        })
+    }
     /// Register the change listener (replaces any previous one). A change means
     /// "state may have changed": a rolled-back write can also trigger it.
     pub fn set_change_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
@@ -492,7 +500,8 @@ impl Store {
                         return;
                     }
                 };
-                while let Ok(command) = receiver.recv() {
+                while let Ok(command) = liveness::receive(&receiver) {
+                    liveness::pulse();
                     match command {
                         Command::Run(operation) => {
                             let before = database.connection.total_changes();
@@ -508,6 +517,7 @@ impl Store {
                         }
                         Command::Stop => break,
                     }
+                    liveness::pulse();
                 }
             })?;
         match ready.recv().map_err(|_| StoreError::WorkerStopped)? {
