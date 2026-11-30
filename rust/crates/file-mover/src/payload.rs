@@ -171,7 +171,10 @@ impl Drop for Supervised {
         let _ = self.0.kill();
         // If reaping fails, preserve this assignment rather than treating an
         // error as proof of worker exit and dispatching another writer.
-        while self.0.wait().is_err() {
+        let _waiting = mover_store::liveness::supervising();
+        loop {
+            mover_store::liveness::pulse();
+            if matches!(self.0.try_wait(), Ok(Some(_))) { break; }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -216,7 +219,9 @@ pub(crate) fn exchange_deadline(
     channel.write_all(bytes)?;
     channel.shutdown(std::net::Shutdown::Write)?;
     let mut terminating = false;
+    let _waiting = mover_store::liveness::supervising();
     let status = loop {
+        mover_store::liveness::pulse();
         if let Some(status) = child.0.try_wait()? {
             break status;
         }

@@ -29,6 +29,7 @@ pub mod session;
 mod source_removal;
 pub mod source_space;
 mod systemd_notify;
+mod watchdog;
 pub mod tls;
 mod tls_executor;
 pub mod tls_reload_ipc;
@@ -373,9 +374,15 @@ impl Worker {
         instance.validate()?;
         instance.prepare_database(&c.state_database)?;
         let store = Arc::new(Store::open(&c.state_database)?);
-        if let Some(changes) = changes {
+        if let Some(progress) = control.lifecycle.progress(watchdog::Key::Writer) {
+            store.track_progress(progress)?;
+        }
+        if changes.is_some() || writer_fault_selected() {
             // Live dashboard signal: "state may have changed", never data.
-            store.set_change_listener(move || changes.send_modify(|v| *v = v.wrapping_add(1)));
+            store.set_change_listener(move || {
+                watchdog::fault("watchdog_writer");
+                if let Some(changes) = &changes { changes.send_modify(|v| *v = v.wrapping_add(1)); }
+            });
         }
         enrollment::authorize(c, &store, &mut guard, false, &stop)?;
         let guard = Arc::new(guard);
@@ -411,12 +418,15 @@ impl Worker {
         let worker_count = c.delivery_concurrency as usize + 2; // observation + claim
         let (worker_started, workers_ready) = mpsc::sync_channel(worker_count);
         let observation_started = worker_started.clone();
+        let observation_progress = control.lifecycle.progress(watchdog::Key::Observer);
         let observation = std::thread::Builder::new()
             .name("mover-status".into())
             .spawn(move || {
+                mover_store::liveness::install(observation_progress);
                 let _ = observation_started.send(());
                 drop(observation_started);
-                while let Ok((work, reply)) = observations.recv() {
+                while let Ok((work, reply)) = mover_store::liveness::receive(&observations) {
+                    mover_store::liveness::pulse();
                     if observation_stop.load(Ordering::Relaxed) {
                         let _ = reply.send(error(503, "service_stopping", true, None));
                         continue;
@@ -527,6 +537,7 @@ impl Worker {
             let delivery_stop = stop.clone();
             let delivery_lifecycle = control.lifecycle.clone();
             let delivery_started = worker_started.clone();
+            let delivery_progress = control.lifecycle.progress(watchdog::Key::Delivery(worker as u8));
             let delivery_store = store.clone();
             let delivery_guard = guard.clone();
             let delivering = delivering.clone();
@@ -536,9 +547,12 @@ impl Worker {
             let spawned = std::thread::Builder::new()
             .name(if worker == 0 { "mover-local-delivery".into() } else { format!("mover-local-delivery-{worker}") })
             .spawn(move || {
+                mover_store::liveness::install(delivery_progress);
                 let _ = delivery_started.send(());
                 drop(delivery_started);
                 while !delivery_stop.load(Ordering::Relaxed) {
+                    mover_store::liveness::pulse();
+                    watchdog::fault("watchdog_delivery_loop");
                     if delivery_guard.instance().and_then(|g| g.validate()).is_err() {
                         delivery_lifecycle.request_failure("instance_guard_invalid");
                         break;
@@ -933,6 +947,8 @@ impl Worker {
         let check_expected_sizes = c.check_expected_sizes;
         let settle = Duration::from_secs(u64::from(c.missing_file_settle_seconds));
         let claim_started = worker_started.clone();
+        let claim_progress = control.lifecycle.progress(watchdog::Key::Claim);
+        let timer_progress = control.lifecycle.progress(watchdog::Key::Timer);
         let thread = match std::thread::Builder::new()
             .name("mover-local-claim".into())
             .spawn(move || {
@@ -940,10 +956,15 @@ impl Worker {
                 // producer claims (serialized); a due pass also runs after every
                 // request, so steady traffic cannot starve it.
                 let _exit = receiver.exit_guard();
+                mover_store::liveness::install(claim_progress);
+                mover_store::liveness::install_secondary(timer_progress);
                 let mut retry = missing_retry::Retry::new(settle);
                 let _ = claim_started.send(());
                 drop(claim_started);
                 loop {
+                    mover_store::liveness::pulse();
+                    watchdog::fault("watchdog_claim_loop");
+                    mover_store::liveness::secondary_active(false);
                     if claim_stop.load(Ordering::Acquire) {
                         receiver.stop();
                         break;
@@ -951,16 +972,23 @@ impl Worker {
                     // A due retry pass gets the turn BEFORE another dequeue.
                     // If a pass exhausts its budget and remains due, still allow
                     // one producer below, preserving alternation in both directions.
-                    if !claim_stop.load(Ordering::Relaxed) && retry.due(std::time::Instant::now()) {
+                    let timer_due = retry.due(std::time::Instant::now());
+                    let mut timer_checked = !timer_due;
+                    if !timer_due { mover_store::liveness::secondary_checkpoint(); }
+                    if !claim_stop.load(Ordering::Relaxed) && timer_due {
+                        mover_store::liveness::secondary_active(true);
                         logging::emit(logging::Level::Debug, "claim_timer_pass_started");
                         claim_active.store(true, Ordering::SeqCst);
                         retry.pass(&store, &guard, &claim_stop, check_expected_sizes);
+                        timer_checked = true;
+                        mover_store::liveness::secondary_active(false);
                         claim_active.store(false, Ordering::SeqCst);
                         logging::emit(logging::Level::Debug, "claim_timer_pass_finished");
                     }
                     logging::emit(logging::Level::Debug, "claim_queue_wait_started");
                     if let Some(work) = receiver.next(retry.wait(std::time::Instant::now())) {
                         logging::emit(logging::Level::Debug, "claim_producer_started");
+                        mover_store::liveness::secondary_active(timer_checked);
                         handle_submission(
                             &store,
                             &guard,
@@ -972,6 +1000,7 @@ impl Worker {
                             &source_removal,
                             work.payload,
                         );
+                        mover_store::liveness::secondary_active(false);
                         receiver.finish(&work.ticket);
                         logging::emit(logging::Level::Debug, "claim_producer_finished");
                     }
@@ -1059,6 +1088,12 @@ impl Drop for Worker {
             }
         }
     }
+}
+fn writer_fault_selected() -> bool {
+    #[cfg(feature = "nfs-qualification")]
+    { std::env::var("FILE_MOVER_QUALIFICATION_PAUSE").ok().as_deref() == Some("watchdog_writer") }
+    #[cfg(not(feature = "nfs-qualification"))]
+    { false }
 }
 fn pre_effect<T>(
     stop: &AtomicBool,
@@ -2466,6 +2501,7 @@ async fn serve_inner(
         return Err("loopback listener required".into());
     }
     c.validate()?;
+    lifecycle.configure_progress(&c)?;
     if stop.load(Ordering::Relaxed) {
         return lifecycle.result();
     }
@@ -2644,6 +2680,8 @@ async fn serve_inner(
     if let Some(manager) = native.as_ref().and_then(|n| n.manager.as_ref()) {
         manager.set_budget(producer_permits.clone());
     }
+    let reactor_progress = lifecycle.progress(watchdog::Key::Reactor);
+    if let Some(progress) = &reactor_progress { progress.tick(); }
     let ready_line = if let Some(native) = &native {
         let admin_note = match &admin_ingress {
             Some(a) => format!(" and admin HTTPS {}", a.address()?),
@@ -2667,6 +2705,8 @@ async fn serve_inner(
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     while !stop.load(Ordering::Relaxed) {
+        if let Some(progress) = &reactor_progress { progress.tick(); }
+        watchdog::fault("watchdog_reactor");
         while tasks.try_join_next().is_some() {}
         if let Some(endpoints) = &endpoints {
             endpoints.validate()?;

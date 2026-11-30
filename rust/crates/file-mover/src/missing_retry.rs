@@ -244,6 +244,7 @@ impl Retry {
         let mut budget = BUDGET;
         let before = claim_worker::CHILD_OPS.with(std::cell::Cell::get);
         for id in order {
+            mover_store::liveness::pulse();
             if budget == 0 || stop.load(Ordering::Relaxed) {
                 break;
             }

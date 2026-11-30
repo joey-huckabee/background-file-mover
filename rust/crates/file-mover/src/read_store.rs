@@ -275,10 +275,12 @@ impl ReadStore {
             let quit = pool.quit.clone();
             let slots = slots.clone();
             let path = c.state_database.clone();
+            let progress = pool.lifecycle.progress(crate::watchdog::Key::Reader(index as u8));
             pool.threads.push(
                 std::thread::Builder::new()
                     .name(format!("mover-read-{index}"))
                     .spawn(move || {
+                        mover_store::liveness::install(progress);
                         let _guard = guard;
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -366,6 +368,7 @@ fn drive(
     let interrupt = Arc::new(reader.interrupt_handle());
     let mut generation = 0_u64;
     while !quit.load(Ordering::Acquire) && !lifecycle.stop.load(Ordering::Acquire) {
+        mover_store::liveness::pulse();
         let work = match receiver.recv_timeout(POLL) {
             Ok(work) => work,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

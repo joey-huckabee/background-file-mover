@@ -319,7 +319,9 @@ impl Session {
         }
     }
     fn read(&mut self, mut output: &mut [u8], stop: &AtomicBool) -> Result<()> {
+        let _waiting = mover_store::liveness::supervising();
         while !output.is_empty() {
+            mover_store::liveness::pulse();
             if stop.load(Ordering::Relaxed) {
                 return Err("delivery dispatch stopped".into());
             }
