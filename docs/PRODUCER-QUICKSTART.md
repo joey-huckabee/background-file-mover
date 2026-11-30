@@ -6,7 +6,8 @@ what to do with each outcome. The exact rules are in the
 [producer contract](api/PRODUCER-MANIFEST-CONTRACT.md); the
 [OpenAPI candidate](api/openapi.candidate.json) lists every code per status.
 
-Status: describes the current `main` implementation (increment 166). It is
+Status: describes the current `main` implementation, including shipped producer
+admission (#132). It is
 user documentation, not release qualification; all eight release gates remain
 open.
 
@@ -118,7 +119,9 @@ request.
 
 For a retryable outcome, wait:
 1. `retry_after_seconds` from the JSON, if it is a number.
-   `429 rate_limited` and producer-admission `503 service_busy` set it to 1;
+   `429 rate_limited` and producer-admission `503 service_busy` set it to 1.
+   Shipped queue-full and queue-expired responses use the same value in JSON
+   and `Retry-After`; expiry retires unstarted work without claiming a file;
 2. otherwise a valid `Retry-After` header;
 3. otherwise 5, 10, 20, then 30 seconds, staying at 30.
 
@@ -140,7 +143,7 @@ leave the files in place.
 |---|---|---|---|
 | 409 | `source_file_missing` | A listed file is not there yet. The job is recorded and waits for it during the server's missing-file window (`missing_file_retry_window_seconds`, default 300 s). | Write the missing file completely. The mover claims it on its own once it is stable, so a resend is not required. A resend claims files immediately (no stability wait), so send it only after the file is complete; it returns 202 once all files are in custody. After the window it becomes `recording_blocked`. |
 | 503 | `handoff_pending` | A claim is in progress, its outcome is unknown, or the payload changed before allocation and was not claimed from that observation. | Let writes finish, then retry the identical UUID/body. This is not 202 and does not release any still-unclaimed source path. |
-| 503 | `service_busy` | The admission queue is full, or this request expired there before processing started. | Wait the supplied 1 second (`retry_after_seconds` and matching `Retry-After`), then retry the identical UUID/body. |
+| 503 | `service_busy` | The bounded admission queue is full (five waiting plus one active), or this request expired after at most 8 s waiting, before processing started. Unstarted work is retired; no queue place survives the reply. | Wait the supplied 1 second (`retry_after_seconds` and matching `Retry-After`), then retry the identical UUID/body. |
 | 503 | `service_stopping` | The service is shutting down. | Retry; it continues after restart. |
 | 503 | `storage_unavailable` | The mover's state store is temporarily unavailable. | Retry; alert if it persists. |
 | 503 | `source_space_low`, `source_space_unavailable` | The source filesystem is too full, or its free space could not be checked. New recordings are held back. | Retry; tell the operator if it persists. |
