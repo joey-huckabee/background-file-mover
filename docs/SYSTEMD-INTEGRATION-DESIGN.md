@@ -1,7 +1,8 @@
-# Systemd 228 integration: readiness, stopping, liveness and restart
+# Systemd integration: readiness, stopping, liveness and restart
 
 Design only, requested by the user 2026-11-30. **Review and user approval are
-required before implementation.** This addresses approved backlog D12,
+required before implementation.** The user additionally requires checking both
+228 and modern systemd (2026-11-30). This addresses approved backlog D12,
 [L2-CTL-011/012](TRACE-L2.md), not deployment authorization. No runtime, unit,
 manager, host, credentials or operational state changes in this PR. All release
 gates stay open; production NFS is disabled.
@@ -39,26 +40,98 @@ clean requested exit is 0, and an observed unsuccessful lifecycle command exits
 [service shutdown](../rust/crates/file-mover/src/lib.rs). A retry budget cannot
 interrupt a Store call already blocked on its owner or kernel.
 
-## Compatibility checked against v228
+## Compatibility checked against both manager generations
 
-Use upstream **v228** sources, plus actual target-manager tests; modern manual
-pages are not the authority for this design. Vendor backports must be tested.
+The old-manager baseline is upstream **v228** plus the retained SLES-equivalent
+lab. The modern source baseline is **v262**, matching the current published
+manual version inspected 2026-11-30. Pin those tags for source review; a moving
+`latest` manual is not a substitute for 228 documentation. Actual manager/RPM
+versions and vendor backports must be recorded in both execution profiles.
+This is not a claim that every intermediate or future version has been tested.
 
-| Feature | v228 boundary |
-|---|---|
-| `Type=notify`, `NotifyAccess=main`, `READY=1`, `STATUS=`, `STOPPING=1`, `WATCHDOG=1` | Supported. The sender is the daemon process, not a spawned notification helper. |
-| `WatchdogSec`, `Restart=on-failure`, `RestartSec` | Supported service settings. |
-| `StartLimitInterval`, `StartLimitBurst`, `StartLimitAction` | Use these spellings in **[Service]**. Do not use modern `StartLimitIntervalSec` or move them to [Unit]. |
-| `WatchdogSignal` | **Absent** in v228. The watchdog uses SIGABRT; changing `KillSignal` does not select its abort signal. |
-| `TimeoutStartSec=0` | Disables the manager's startup timeout; proposed below to avoid imposing a new limit on healthy full-state validation. |
+### Directives: all proposed and retained candidate settings
 
-Versioned references: [service manual](https://github.com/systemd/systemd/blob/v228/man/systemd.service.xml),
-[notification manual](https://github.com/systemd/systemd/blob/v228/man/sd_notify.xml),
-[actual directive parser](https://github.com/systemd/systemd/blob/v228/src/core/load-fragment-gperf.gperf.m4),
-[service state machine](https://github.com/systemd/systemd/blob/v228/src/core/service.c),
-and [kill implementation](https://github.com/systemd/systemd/blob/v228/src/core/unit.c).
-Do not add notification barriers, runtime watchdog extension, timeout-extension
-messages or newer kill/restart directives to a 228 implementation.
+| Setting / placement | systemd 228 | Modern reference (v262) | Common candidate choice |
+|---|---|---|---|
+| [Unit] `Description` | Unit description. | Same role. | Retain. |
+| [Service] `Type=notify` | READY completes notify startup. | Same; `notify-reload` is also available but not selected. | `notify`, with explicit final readiness barrier. |
+| `NotifyAccess=main` | Accept the main process; alternatives include none/all. | Same main-process restriction; modern also supports exec and a runtime NOTIFYACCESS field. | Explicit main; no widening/override. |
+| `WatchdogSec=120` | Enables manager watchdog after startup. | Same role; additional modern timeout/failure controls exist. | 120-second proposed profile, not a byte-throughput deadline. |
+| `WatchdogSignal` | Unknown directive; abort signal is fixed SIGABRT. | Supported since 240; default SIGABRT, configurable. | Omit; require effective SIGABRT on both. |
+| `Restart=on-failure` | Failure-based restart, not prompt clean exit. | Same selected policy. | on-failure; keep #134 exit accounting. |
+| `RestartSec=5` | Fixed restart delay. | Same base delay; modern RestartSteps/RestartMaxDelaySec can add backoff if separately enabled. | 5 seconds; no modern restart/backoff overrides. |
+| `StartLimitInterval=300`, `StartLimitBurst=3` in **[Service]** | Correct section and names. | Accepted compatibility entries mapped to unit rate limits in v262. | Keep this single common spelling/placement. |
+| `StartLimitIntervalSec=300`, `StartLimitBurst=3` in **[Unit]** | Not the 228 spelling/placement. | Canonical newer form. Unit.StartLimitInterval also survives as a compatibility alias. | Document, do not mix into the common unit. |
+| `StartLimitAction=none` | [Service]; no reboot/power action on limit. | Canonical [Unit], with [Service] compatibility alias. | Retain [Service] alias and none. |
+| `TimeoutStartSec=0` | Disables startup timer. | Zero is accepted as infinity by the timeout parser; modern documentation prefers infinity. | Keep 0, verify effective infinite start budget. |
+| `TimeoutStopSec=75` | Manager stop wait; existing kill policy governs escalation. | Manager stop wait; extension messages and modern TimeoutStopFailureMode can alter behavior. | 75 only for app budget 60; no extension or failure-mode override. |
+| `TimeoutAbortSec`, `TimeoutStopFailureMode`, `FinalKillSignal` | Not part of this 228 candidate; do not introduce newer controls. | Separate abort wait/failure modes/final signal can affect teardown. | Omit; inspect effective modern values, never assume identical abort timing. |
+| `KillMode=control-group` | Unit-scoped termination/abort includes its cgroup. | Same scope; safer restart refusal with surviving cgroup members is documented with SendSIGKILL=no. | Retain; app guard remains authoritative on both. |
+| `SendSIGKILL=no` | Skip final SIGKILL escalation; not the initial watchdog SIGABRT. | Skip final kill; control-group/mixed units with old processes are not restarted. | Retain; no worker-adoption or kill workaround. |
+| `LimitCORE=0` | File-core size limit; not protection against every piped collector. | Same caveat. | Proposed limit; separate target core-privacy decision remains. |
+| `StandardError=journal`, `SyslogLevelPrefix=yes` | Journal stderr with recognized priority prefixes. | Same selected behavior. | Retain existing logging policy. |
+| `User`, `Group`, `ExecStart` | Configured service identity and executable/argv. | Same selected behavior. | Retain resolved placeholders; no shell/helper notifier. |
+| `CapabilityBoundingSet=` (empty), `NoNewPrivileges=yes`, `UMask=0077` | Existing confinement and private creation mask. | Same selected intent. | Retain, no new capabilities or writable paths. |
+| [Install] `WantedBy=multi-user.target` | Installation linkage when an administrator enables it. | Same role. | Retain; design does not authorize enablement. |
+
+**Legacy names and warnings:** the pinned v262 parser explicitly retains
+Service.StartLimitInterval, Service.StartLimitBurst and Service.StartLimitAction
+as compatibility entries, using ordinary parsers rather than an obsolete-setting
+warning callback. Thus these are not unknown/ignored settings, and no
+alias-specific warning is expected from that stock parser. Do not assert this
+for every distribution or intermediate version. Capture all target verify/load
+warnings and effective values; a vendor warning/removal requires review. The
+hybrid `[Service] StartLimitIntervalSec=` is not the chosen alias. See the
+[v262 parser](https://github.com/systemd/systemd/blob/v262/src/core/load-fragment-gperf.gperf.in)
+and [parser callbacks](https://github.com/systemd/systemd/blob/v262/src/core/load-fragment.c).
+
+The canonical modern rate-limit form is documented in the
+[v262 unit manual](https://github.com/systemd/systemd/blob/v262/man/systemd.unit.xml).
+The [228 parser](https://github.com/systemd/systemd/blob/v228/src/core/load-fragment-gperf.gperf.m4)
+is the authority for old section/name support. Do not emit both forms and rely
+on unknown-key warnings or assignment order to choose the effective policy.
+
+### Notify transport and fields
+
+| Feature | systemd 228 | Modern reference (v262) | Application policy on both |
+|---|---|---|---|
+| NOTIFY_SOCKET pathname `/...` or abstract `@...` | Both Unix datagram forms work; @ maps to a leading NUL address byte. | Both remain supported. | Support both; never create/unlink endpoint or log its value. No new non-Unix transport. |
+| NOTIFY_SOCKET unset | No manager notification. | Same no-op contract. | No notifier/resources or output change. |
+| WATCHDOG_USEC / optional WATCHDOG_PID environment | Negotiated interval and optional matching-process check. | Same check. | Checked parse; only daemon PID may feed; strip from children. |
+| `READY=1` | Completes Type=notify startup. | Same; not a general progress indication. | Send only for the real Ready transition. |
+| `STATUS=...` | Supported human status text (confirmed in 228 code). | Supported human status text. | Fixed secret-safe single lines only. |
+| `STOPPING=1` | Records stop; a running service enters stop state. A pre-ready start does not get that transition merely from the tag. | Also records stop; since 259 it is final: later READY/RELOADING is rejected. Pre-ready state still needs explicit testing. | One-way stop on both; never READY-after-STOPPING. |
+| `WATCHDOG=1` | Refreshes watchdog timestamp. | Same heartbeat. | Only after actual component-progress validation. |
+| `MAINPID=...` | Can announce main PID subject to manager checks. | Same concept, with additional modern pidfd-based forms. | **Do not send**: ExecStart is already the main daemon; no PID adoption/reparenting. |
+| `RELOADING=1`, then `READY=1` | Reload notification pair exists. | Exists; Type=notify-reload adds a manager-synchronized reload protocol. | **Do not send**. Existing private TLS reload is not a general systemd config reload; no ExecReload/notify-reload added. |
+| `MONOTONIC_USEC=...` | Not interpreted by 228. | Available since 253; monotonic microseconds synchronize notify-reload cycles. | Not sent; internal monotonic clocks remain local. |
+| `WATCHDOG=trigger` | Not recognized as a watchdog action; only literal WATCHDOG=1 refreshes it. | Available since 243; can trigger watchdog action even if WatchdogSec is off. | Never send; deliberate fault tests withhold pings. |
+| Runtime notification `WATCHDOG_USEC=...` | Not supported as a runtime interval change. | Can change watchdog interval (since 233). | Never send; do not change the negotiated policy. Distinct from the environment variable. |
+| `EXTEND_TIMEOUT_USEC=...` | Not supported. | Since 236, can extend eligible startup/runtime/stop waits; first message must arrive before expiry and renewal must continue. | Never send: do not bypass either manager budget or original application deadline. |
+| `ExtendTimeoutUsec` / `ExtendTimeoutUsec=` | No unit directive by this name. | No unit directive by this name; actual notify field is EXTEND_TIMEOUT_USEC. | Do not configure a fictitious directive/API. |
+| Notification barrier, runtime NOTIFYACCESS, modern pidfd fields | Not this 228 protocol. | Additional synchronization/access/identity features exist. | No barrier or runtime access/PID manipulation in the common implementation. |
+
+Field references: [228 notification manual](https://github.com/systemd/systemd/blob/v228/man/sd_notify.xml)
+and [228 receive code](https://github.com/systemd/systemd/blob/v228/src/core/service.c);
+[v262 notification manual](https://github.com/systemd/systemd/blob/v262/man/sd_notify.xml)
+and [v262 receive code](https://github.com/systemd/systemd/blob/v262/src/core/service.c).
+Transport/environment references: [228 sd-daemon](https://github.com/systemd/systemd/blob/v228/src/libsystemd/sd-daemon/sd-daemon.c),
+[v262 sd-daemon](https://github.com/systemd/systemd/blob/v262/src/libsystemd/sd-daemon/sd-daemon.c),
+and [v262 watchdog environment](https://github.com/systemd/systemd/blob/v262/man/sd_watchdog_enabled.xml).
+
+**Selected strategy: one common unit and one common notification subset**, not
+version-detected binary behavior or two units. Retain the accepted 228 rate-limit
+spellings in [Service]; the checked modern parser accepts them. Use only READY,
+STATUS, STOPPING and conditional WATCHDOG=1, with no extensions. Omit WatchdogSignal
+so both defaults remain SIGABRT. The modern canonical spelling is explanatory,
+not a second shipping variant. Qualify the same rendered unit on both managers;
+if an actual target no longer accepts these aliases, return for review of explicit
+per-version templates rather than silently dropping rate limiting.
+
+Other versioned references: [228 service manual](https://github.com/systemd/systemd/blob/v228/man/systemd.service.xml),
+[v262 service manual](https://github.com/systemd/systemd/blob/v262/man/systemd.service.xml),
+[228 kill manual](https://github.com/systemd/systemd/blob/v228/man/systemd.kill.xml),
+and [v262 kill manual](https://github.com/systemd/systemd/blob/v262/man/systemd.kill.xml).
 
 ## Readiness and startup failure
 
@@ -136,6 +209,9 @@ custody-bearing threads/children actually exit, even past the deadline.
 In v228, STOPPING changes a running service to its stop state and arms the stop
 timer; that state no longer runs the service watchdog. See the versioned
 [service state machine](https://github.com/systemd/systemd/blob/v228/src/core/service.c).
+Modern v262 also disarms its service watchdog when entering stop; see its
+[service state transitions](https://github.com/systemd/systemd/blob/v262/src/core/service.c). It additionally refuses reversing STOPPING with READY/RELOADING;
+our one-way phase ordering must work on both, without relying on that newer check.
 Before READY, v228 records STOPPING but does not take that running-service
 transition or arm that stop timer merely from the notification. With the proposed
 startup timeout disabled, an incomplete pre-ready application stop can therefore
@@ -298,8 +374,10 @@ An explicit manager stop suppresses automatic restart. Timeouts and fatal
 signals are failures, not clean exits. See the v228
 [restart policy](https://github.com/systemd/systemd/blob/v228/man/systemd.service.xml).
 
-Keep the v228 watchdog's **SIGABRT**. Do not propose `WatchdogSignal=SIGTERM`,
-which 228 does not support. With `KillMode=control-group`, abort can affect the
+Keep the v228 watchdog's **SIGABRT**. Modern v262 permits selecting another
+WatchdogSignal, but the common unit deliberately omits it and keeps SIGABRT.
+Do not propose `WatchdogSignal=SIGTERM` for a unit that must run on 228. With
+`KillMode=control-group`, abort can affect the
 unit's other processes too; do not assume only the main PID dies. Keep
 `SendSIGKILL=no`: it disables final SIGKILL escalation, not the initial watchdog
 abort. Propose `LimitCORE=0` to suppress ordinary file core dumps, without
@@ -309,7 +387,10 @@ policy: Linux can ignore that limit for a piped core collector (see the
 Before enabling the watchdog on a real target, separately approve and qualify
 its dumpability/collector policy so an abort cannot export credential memory.
 No host-wide collector or sysctl change is authorized here. Validate signal/result
-behavior on the actual 228-equivalent lab manager and later the vendor target. Versioned [kill semantics](https://github.com/systemd/systemd/blob/v228/man/systemd.kill.xml)
+behavior on both the actual 228-equivalent and modern lab managers and later the
+vendor targets. Modern abort timing may use TimeoutAbortSec/manager defaults;
+record those separately from TimeoutStopSec, without changing the application
+shutdown deadline or sending timeout extensions. Versioned [kill semantics](https://github.com/systemd/systemd/blob/v228/man/systemd.kill.xml)
 and [abort/cgroup implementation](https://github.com/systemd/systemd/blob/v228/src/core/unit.c)
 are the basis; no signal handler attempts recovery, database writes or source deletion.
 
@@ -319,7 +400,10 @@ same-state startup, or refuse safely. A TCP close/manager failure is not rollbac
 or cancellation proof. Confirmed 202 replay still requires custody validation.
 
 A restart delay is **not** proof that all old processes or I/O have exited.
-Systemd may attempt a new ExecStart while old children remain. Every contender
+The retained 228 profile may attempt a new ExecStart while old children remain.
+Modern control-group behavior with SendSIGKILL=no can instead refuse the restart
+while old cgroup processes exist; this stronger manager behavior is not an app
+exclusion guarantee. Every contender
 must acquire the existing instance/worker-epoch/source exclusion **before**
 SQLite, payload effects or READY. If any recorded old process/thread still owns
 custody, the new attempt refuses nonzero. Do not add adoption, kill-by-PID,
@@ -338,7 +422,7 @@ promise of automatic recovery. Never automate reset-failed/restart loops to
 bypass the limit or exclusion. The [v228 rate-limit manual](https://github.com/systemd/systemd/blob/v228/man/systemd.service.xml)
 also applies the limit to manual starts.
 
-## Proposed candidate diff (not applied)
+## Proposed common candidate diff (not applied)
 
 Against `scripts/bundle/file-mover.service.in`; all omitted lines, including
 account placeholders, ExecStart, journal settings, KillMode, SendSIGKILL,
@@ -354,7 +438,7 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 +# Proposed defaults; user decision and target qualification required.
 +WatchdogSec=120
 +RestartSec=5
-+# v228 spellings and section placement.
++# v228 form; also accepted by the checked modern compatibility parser.
 +StartLimitInterval=300
 +StartLimitBurst=3
 +StartLimitAction=none
@@ -370,13 +454,26 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 ```
 
 This is an illustrative diff; the `...` line is not literal unit syntax. Verify
-the fully rendered unit with the **228** parser and reject unknown-directive
-warnings. Existing isolation remains intact; do not enable PrivateTmp or other
+the same fully rendered unit with **both 228 and modern parsers**, retain all
+warnings, and reject unknown/ignored directives. Confirm effective rate limits,
+restart delay, notify access, watchdog/signal, stop/abort budgets and kill policy;
+parsing without an error is not proof a setting took effect. Existing isolation
+remains intact; do not enable PrivateTmp or other
 mount/path changes as part of this slice. TLS/account/logging paths must retain
 their existing provisioning and visibility. This is not the full SEC-014 hardening
 backlog. No unit is installed, started or enabled by this design or an installer.
 
 ## Tests and acceptance plan
+
+Both manager generations are mandatory: the pinned 228-equivalent SLES-userland
+lab **and a pinned modern real-systemd run**. Record its actual release/package,
+image and effective configuration. Target v262 for the new modern lab profile,
+or a newer release rechecked before execution. An older modern WSL manager can
+provide additional development coverage, but does not prove v262 or the
+since-259 STOPPING semantics. A modern lab qualification needs a retained
+versioned fixture/report and exact gate artifacts.
+One version's pass cannot substitute for the other's. No manager run was made
+for this docs update.
 
 Use finite fake-clock tests where possible, then real disposable services.
 No real host changes or new cgroup boundary are authorized here.
@@ -384,7 +481,9 @@ No real host changes or new cgroup boundary are authorized here.
 | Test | Required assertion |
 |---|---|
 | No manager environment | No notifier resources; exact current stdout/stderr bytes, including readiness, in logging-OFF mode. Internal/CLI helpers do not notify even if launched with inherited-looking environment. |
+| Parser/compatibility | Render the identical common unit for both managers. Prove the legacy [Service] rate-limit entries set interval=300/burst=3/action=none on modern as well as 228; capture alias/deprecation/unknown-key warnings. A separate modern-only canonical [Unit] fixture must produce the same effective limits. Do not deploy the intentionally incompatible hybrid [Service] StartLimitIntervalSec. |
 | Fake pathname and abstract sockets | Exact datagrams `READY=1\nSTATUS=Ready`, `WATCHDOG=1`, and the appropriate STOPPING bytes; no NUL/trailing newline, no secrets; bounded address/interval parsing and PID mismatch. |
+| Wire subset / newer features | Capture every emitted datagram on both profiles: only approved READY/STATUS/STOPPING/WATCHDOG=1 fields. No MAINPID, RELOADING, MONOTONIC_USEC, WATCHDOG=trigger, runtime WATCHDOG_USEC, EXTEND_TIMEOUT_USEC, access override or barrier. Private TLS reload changes no systemd reload protocol or application shutdown deadline. |
 | Ordering and failure | Pause each startup prerequisite; no READY before the final barrier. Pre-ready failure exits nonzero with no READY. Ready/stop races never send Ready after Stopping; repeated stop sends no new first-stop event or deadline. |
 | Progress aggregation | Freeze each required loop individually, including one TLS executor while the other advances. Healthy unrelated probes/timer cannot produce pings. Idle loops acknowledge actual timed waits; frozen due-pass checkpoints cannot hide behind new producer progress. |
 | Long work and faults | Copy/verify longer than 120 seconds with real supervised progress keeps heartbeats. An unresponsive coordinator supervision loop withholds them. A deliberately blocked child with a live supervisor is reported storage-degraded, not falsely declared complete or forcibly replaced. |
@@ -395,14 +494,17 @@ No real host changes or new cgroup boundary are authorized here.
 Coordinator target execution must use current **passed production and
 nfs-qualification SLES gate artifacts**, with exact source/executable hashes.
 Both debug/release modes and independent review remain required. Extend the
-existing disposable [228 lifecycle fixture](SYSTEMD-LIFECYCLE-LAB.md); retain
+existing disposable [228 lifecycle fixture](SYSTEMD-LIFECYCLE-LAB.md), and use
+an independently pinned modern manager fixture with the same rendered unit,
+application artifacts and local custody layout. Retain
 manager version/RPM, unit text, parser diagnostics, notify receipts, Result and
 PID/start identity, restart attempt times, exit/signal status, original state
 identity and final cleanup report. Use shorter watchdog intervals only in named
 lab cases with proportional freshness/cadence and explicit qualification labels;
 retain at least one real-duration 120-second control.
 
-Real-manager cases:
+Run these real-manager cases on **both** versions; record differences instead
+of asserting identical manager result strings or teardown timing:
 
 1. Slow guarded startup stays activating; READY changes manager state only after
    prerequisites. Invalid state/credentials/start failure never sends READY and
@@ -414,8 +516,9 @@ Real-manager cases:
    does not restart; #134 fatal exit 1 restarts. Capture message ordering and
    unchanged first deadline. Manager-initiated stop remains stopped.
 3. Inject a **qualification-only critical-loop hang**, not just slow payload I/O.
-   Pings stop, 228 records watchdog failure/SIGABRT and attempts restart after the
-   configured delay. No source/output corruption, ownership bypass or stale
+   Pings stop, each manager records watchdog failure with effective SIGABRT and
+   follows its restart/old-cgroup policy. Check RestartSec=5 against actual
+   restart-eligible time, not against the instant the hang was injected. No source/output corruption, ownership bypass or stale
    receipt acceptance is allowed. Do not equate timeout with refusal evidence.
 4. Freeze a child while its supervisor is live; then stop. Prove incomplete
    shutdown and exclusion survive, including a restart contender. No automatic
@@ -431,12 +534,14 @@ Real-manager cases:
    measurements; hot-path probes allocate nothing and do no sink I/O. Any measurable
    regression needs review; this design does not invent a new performance allowance.
 
-Fake sockets, host unit tests and a modern WSL manager are **development evidence**
-only. The pinned 228-equivalent manager plus pinned SLES userspace can qualify
-that exact lab profile, not the vendor SLES RPM/kernel or production deployment.
-CI without a real 228 manager only proves datagram/application behavior. A green
-ordinary SLES gate alone does not qualify manager notification or watchdog restart.
-Failures, blocked setup and superseded packs remain retained without pass credit.
+Fake sockets/host unit tests and an unpinned modern WSL exercise are
+**development evidence**, not qualification. A retained modern pinned-manager
+fixture/report qualifies only that modern lab profile; it is not 228 evidence.
+The pinned 228-equivalent manager plus pinned SLES userspace qualifies only that
+old-manager lab profile, not the vendor SLES RPM/kernel or production deployment.
+CI needs both real-manager profiles for this acceptance; application-only SLES
+CI cannot prove manager notification/watchdog/restart on either. Failures,
+blocked setup and superseded packs remain retained without pass credit.
 
 ## Implementation sequence and documentation
 
@@ -448,8 +553,9 @@ After review and user approval, use small PRs, each locally tested by the coordi
 2. Component-owned progress probes, supervisor wait coverage, aggregate evaluator
    and injected-hang/long-copy regressions. Preserve all existing API deadlines,
    custody semantics, writer action serialization and shutdown exclusion.
-3. Candidate unit update and controlled 228 manager acceptance, including restart,
-   rate limit and incomplete-stop cases, with both gate-mode artifacts. Update
+3. Common candidate unit update and controlled **228 plus modern** manager
+   acceptance, including restart, rate limit and incomplete-stop cases, with both
+   gate-mode artifacts and effective-setting/warning capture. Update
    [operator guide](RUST-OPERATOR-GUIDE.md), [deployment matrix](SUPPORTED-DEPLOYMENT.md)
    and [offline install](OFFLINE-INSTALL.md) with actual results and limits.
    No host installation or enablement follows automatically.
@@ -467,7 +573,7 @@ gate decisions remain separate.
 | Watchdog enabled by default? | Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain the current unit unchanged. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
 | `RestartSec` | 5 seconds. | Avoid rapid churn; recovery is delayed slightly. Delay never substitutes for worker exclusion. |
 | Start-rate limits | Three starts in 300 seconds, `StartLimitAction=none`. | Persistent faults stop automatic recovery and need operator inspection; larger limits cause more churn. No reboot action. |
-| Watchdog signal | Keep fixed v228 SIGABRT, `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Abrupt interruption requires original-state reconciliation. A configurable graceful watchdog signal requires a newer manager or separate design, not an unsupported directive. |
+| Watchdog signal | Keep v228's fixed and modern's default SIGABRT by omitting WatchdogSignal; `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Modern can configure it, but doing so breaks this common 228 unit; a different signal requires a separate policy/template decision. Abrupt interruption requires original-state reconciliation. |
 | Storage-stall scope | Monitor real coordinator/supervisor progress; classify a storage-blocked child with a live supervisor as degraded, not watchdog-dead. | Avoids false aborts of legitimate long I/O; does not detect every child-internal hang. A storage-completion deadline is separate scope and approval. |
 | Startup timeout | Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
 | Auxiliary notifier drain | At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
