@@ -1547,3 +1547,23 @@ weaken custody-owning worker shutdown or release surviving workers early.
 The candidate unit explicitly routes stderr to the journal and enables priority
 prefix parsing. Confirm actual target journal PRIORITY values before deployment.
 No production deployment, host provisioning or release is authorized here.
+
+## Producer admission and retry hints
+
+Producer submissions use one bounded admission scheduler: five waiting requests
+plus one active request, with at most eight seconds waiting inside the existing
+ten-second producer deadline. There is no mode switch or alternative
+instant-refusal claim lane. A full queue refuses before admitting more work;
+unstarted expired requests are retired. Both outcomes return producer
+`503 service_busy`, `retryable: true`, JSON `retry_after_seconds: 1` and exactly
+one matching `Retry-After: 1` header. These hints shipped with #132; the follow-up
+adds runtime HTTP agreement coverage for the actual full/expired queue paths.
+
+Once execution starts, an uncertain result is `503 handoff_pending`, not an
+unstarted queue expiry; it has no promised completion time or one-second hint.
+A 503 never releases source paths. Producers retain the original UUID/body and
+follow the [quickstart retry timing](PRODUCER-QUICKSTART.md#4-retry-timing).
+Back-pressure does not promise a successful place across retries. Operator
+actions remain serialized on the writer; display reads use ReadStore and never
+authorize effects. Native HTTPS retains separate producer/admin TLS budgets and
+the private operator connection reservation.

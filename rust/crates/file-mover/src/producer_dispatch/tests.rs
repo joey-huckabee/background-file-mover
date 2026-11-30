@@ -87,6 +87,7 @@ fn expiry_wakes_without_idle_claim_thread_and_never_accepts_a_job() {
         runtime().block_on(handle.submit(s, c, None, Instant::now() + Duration::from_millis(30)));
     assert_eq!(response.error, Some("service_busy"));
     assert!(crate::producer_retry_after(&response));
+    assert_http_retry_hint(&response, Some(1));
     assert_eq!(handle.0.queue.lock().unwrap().waiting(), 0);
     assert!(handle.poll().is_none());
     assert_eq!(handle.1.job_count().unwrap(), 0);
@@ -147,43 +148,57 @@ fn full_queue_has_no_overflow_waiters_or_store_admission() {
     let response =
         runtime().block_on(handle.submit(s, c, None, Instant::now() + Duration::from_secs(10)));
     assert_eq!(response.error, Some("service_busy"));
+    assert_http_retry_hint(&response, Some(1));
     assert_eq!(handle.0.queue.lock().unwrap().waiting(), 5);
     assert_eq!(handle.1.job_count().unwrap(), 0);
 }
 
-#[test]
-fn producer_busy_http_has_matching_delay_and_pending_keeps_unknown_timing() {
+// Serialize replies produced by the actual full/expired dispatch paths above,
+// not just hand-built busy() values. Exercise the HTTP writer over a real socket.
+fn assert_http_retry_hint(reply: &Response, delay: Option<u64>) {
     use std::io::Read;
     let runtime = runtime();
-    for (reply, delay) in [(busy(), Some(1)), (pending(), None)] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let (server, _) = listener.accept().unwrap();
-        server.set_nonblocking(true).unwrap();
-        runtime.block_on(async {
-            let stream = tokio::net::TcpStream::from_std(server).unwrap();
-            let mut stream = crate::ingress::Stream::Tcp(stream);
-            crate::write_response(
-                &mut stream,
-                &reply,
-                Some("550e8400-e29b-41d4-a716-446655440000".into()),
-                true,
-            )
-            .await;
-        });
-        let mut bytes = Vec::new();
-        client.read_to_end(&mut bytes).unwrap();
-        let end = bytes.windows(4).position(|b| b == b"\r\n\r\n").unwrap();
-        let head = std::str::from_utf8(&bytes[..end]).unwrap();
-        assert_eq!(head.contains("\r\nRetry-After: 1"), delay.is_some());
-        let body: serde_json::Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
-        assert_eq!(body["retry_after_seconds"], serde_json::json!(delay));
-        assert_eq!(body["source_paths_released"], false);
-        assert_eq!(body.as_object().unwrap().len(), 5);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    server.set_nonblocking(true).unwrap();
+    runtime.block_on(async {
+        let stream = tokio::net::TcpStream::from_std(server).unwrap();
+        let mut stream = crate::ingress::Stream::Tcp(stream);
+        crate::write_response(
+            &mut stream,
+            reply,
+            Some("550e8400-e29b-41d4-a716-446655440000".into()),
+            true,
+        ).await;
+    });
+    let mut bytes = Vec::new();
+    client.read_to_end(&mut bytes).unwrap();
+    let end = bytes.windows(4).position(|b| b == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&bytes[..end]).unwrap();
+    assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
+    let hints: Vec<_> = head.lines().filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("retry-after").then(|| value.trim())
+    }).collect();
+    let body: serde_json::Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
+    assert_eq!(body["error"], reply.error.unwrap());
+    assert_eq!(body["retry_after_seconds"], serde_json::json!(delay));
+    if let Some(delay) = delay {
+        assert_eq!(hints.len(), 1, "exactly one Retry-After header");
+        assert_eq!(hints[0].parse::<u64>().unwrap(), delay);
+    } else {
+        assert!(hints.is_empty());
     }
+    assert_eq!(body["retryable"], true);
+    assert_eq!(body["source_paths_released"], false);
+    assert_eq!(body.as_object().unwrap().len(), 5);
+}
+#[test]
+fn producer_busy_http_has_matching_delay_and_pending_keeps_unknown_timing() {
+    assert_http_retry_hint(&busy(), Some(1));
+    assert_http_retry_hint(&pending(), None);
 }
 
 #[test]
