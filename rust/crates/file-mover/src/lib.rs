@@ -556,7 +556,6 @@ impl Worker {
                 drop(delivery_started);
                 while !delivery_stop.load(Ordering::Relaxed) {
                     mover_store::liveness::pulse();
-                    watchdog::fault("watchdog_delivery_loop");
                     if delivery_guard.instance().and_then(|g| g.validate()).is_err() {
                         delivery_lifecycle.request_failure("instance_guard_invalid");
                         break;
@@ -2723,7 +2722,6 @@ async fn serve_inner(
         if let Some(progress) = &reactor_progress {
             progress.tick();
         }
-        watchdog::fault("watchdog_reactor");
         while tasks.try_join_next().is_some() {}
         if let Some(endpoints) = &endpoints {
             endpoints.validate()?;

@@ -12,7 +12,11 @@ struct Running {
 }
 impl Running {
     fn start(point: &str) -> Self {
+        Self::start_with_file_concurrency(point, 1)
+    }
+    fn start_with_file_concurrency(point: &str, concurrency: usize) -> Self {
         let mut fixture = Fixture::uninitialized(300);
+        fixture.set_config("delivery_file_concurrency", json!(concurrency));
         assert!(
             initialize_source(&fixture.root.join("config.json"))
                 .status
@@ -196,16 +200,43 @@ fn stalled_writer_withholds_watchdog_until_actual_recovery() {
 }
 #[test]
 fn long_copy_child_wait_keeps_watchdog_live_and_reports_degraded() {
+    long_copy(1);
+}
+#[test]
+fn parallel_multi_file_copy_wait_keeps_watchdog_live_and_reports_degraded() {
+    long_copy(2);
+}
+fn long_copy(concurrency: usize) {
     if !prerequisite() {
         return;
     }
-    let mut running = Running::start("copy_chunk");
+    let mut running = Running::start_with_file_concurrency("copy_chunk", concurrency);
     running.fixture.write("long-copy", &vec![b'x'; 1024 * 1024]);
-    let input = running.fixture.input("watchdog-copy", json!(["long-copy"]));
+    let files = if concurrency > 1 {
+        // Only the nonempty file reaches copy_chunk, so two children cannot
+        // collide creating the rendezvous's exclusive ready marker. The empty
+        // sibling must publish while that child is still paused, proving the
+        // job actually entered parallel delivery before checking heartbeats.
+        running.fixture.write("parallel-empty", b"");
+        json!(["long-copy", "parallel-empty"])
+    } else {
+        json!(["long-copy"])
+    };
+    let input = running.fixture.input("watchdog-copy", files);
     let (code, reply) = post_unbusy(&running.fixture, &input);
     assert_eq!(code, 202, "{reply}");
     let id = reply["job_id"].as_str().unwrap().to_owned();
     running.paused("copy_chunk");
+    if concurrency > 1 {
+        wait_status(&running.fixture, &id, 20, |body| {
+            body["details"]["files"].as_array().is_some_and(|files| {
+                files.len() == 2 && files.iter().any(|file| {
+                    file["name"] == "parallel-empty" && file["phase"] == "Published"
+                })
+            })
+        });
+        assert!(!running.rendezvous.join("go").exists());
+    }
     let until = Instant::now() + Duration::from_secs(INTERVAL + 2);
     let mut pings = Vec::new();
     let mut degraded = false;

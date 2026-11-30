@@ -668,14 +668,50 @@ then finish and commit after release. Cleanup releases owned rendezvous faults
 and joins the request before stopping the owned fixture. Production builds skip
 these fault cases explicitly; they contain no injected-hang path.
 
-**Not run by the cloud worker:** Cargo/fmt/Clippy, the new Rust/API regressions,
-full API/TLS suites and load comparison. Coordinator execution and independent
-review are pending. Shortened fake-manager tests are development evidence only,
+**Execution reported by the coordinator/reviewer at `3e21a6b`:** CI was fully
+green; all three original `systemd_watchdog` API tests actually ran and passed
+in debug and release nfs-qualification artifacts (not skipped). These cover the
+claim/writer faults and single-file supervised copy, not parallel-file waiting.
+The reviewer found the parallel supervisor gap and untracked reap overhead below;
+new follow-up regressions still await coordinator execution. The cloud worker has
+not run Cargo/fmt/Clippy, Rust/API/TLS suites or the load comparison. Shortened fake-manager tests are development evidence only,
 not systemd qualification or a real NFS-stall experiment. PR 3 still requires both
 real systemd 228 and modern-manager profiles, long-history validation/online clear
 on 10,000 jobs × 256 files (2,560,000 file/claim rows), original-state watchdog
 abort/restart reconciliation, rate limits, core-privacy approval and all other
 acceptance cases before any candidate enablement.
+
+### PR 2 review follow-up: parallel supervision and fast untracked reaping
+
+When `delivery_file_concurrency > 1`, the delivery coordinator owns the progress
+capability; scoped file threads own their individual sessions. The parent now
+polls actual scoped-thread completion under a supervision scope, refreshing its
+own witness, instead of blocking silently in the all-files join. No capability
+is copied to file threads. The original scope still joins every file thread and
+its child before the manifest barrier, propagates panics and retains custody.
+Untracked parents keep their original blocking scope join. Tracked completion
+polls start at 1/2/5/10 ms and back off to at most 100 ms.
+
+The added parallel-copy regression sets file concurrency to two and submits two
+files: one nonempty file paused at copy_chunk and one empty sibling, which cannot
+hit that pause. It requires the sibling to publish while the first stays paused,
+then ten seconds of healthy/degraded watchdog feeding, release and final commit.
+This exercises the actual scoped-thread join and fails with the original silent
+parent wait; it does not rely on two children racing for one exclusive marker.
+
+Child reaping likewise preserves the original blocking kill/wait on an untracked
+thread, even if another thread has a progress registry. Tracked reaping uses the
+short backoff above while retaining the assignment through actual exit. A new
+unit regression handshakes with nine owned `/bin/cat` children before measuring
+kill/reap latency, reports the median and samples (expected about 1 ms when idle)
+and rejects a median of 50 ms or more, allowing scheduling slack while catching
+the old fixed 100-ms sleep. This measurement has not run in the cloud; no measured
+latency is claimed. Reaping errors still never authorize custody release.
+
+Unused `watchdog_reactor` and `watchdog_delivery_loop` qualification pause points
+are removed. Their owner progress probes remain; the tested claim/writer faults
+and existing child copy pause remain. No candidate unit, API deadline, action
+serialization or shutdown-exclusion policy changes in this follow-up.
 
 ## Decisions (assumed 2026-11-30; user may revise)
 

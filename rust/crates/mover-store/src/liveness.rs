@@ -131,12 +131,22 @@ pub fn pulse() {
         }
     });
 }
+/// Whether this thread currently owns an active progress capability.
+/// A registry in another thread does not make an untracked wait observable.
+pub fn tracked() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+        && CURRENT
+            .try_with(|c| {
+                let c = c.borrow();
+                c.primary.is_some() || (c.secondary_active && c.secondary.is_some())
+            })
+            .unwrap_or(false)
+}
 /// Idle waiting is counted only when the actual receiver returns its timeout.
 pub fn receive<T>(
     receiver: &std::sync::mpsc::Receiver<T>,
 ) -> Result<T, std::sync::mpsc::RecvError> {
-    let tracked = ENABLED.load(Ordering::Relaxed) && CURRENT.with(|c| c.borrow().primary.is_some());
-    if !tracked {
+    if !tracked() {
         return receiver.recv();
     }
     loop {

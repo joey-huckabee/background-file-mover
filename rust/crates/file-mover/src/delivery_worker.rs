@@ -955,6 +955,7 @@ fn deliver_files_parallel(
         }
     };
     std::thread::scope(|scope| {
+        let mut workers = Vec::new();
         for worker in 0..tuning.files.min(files) {
             let spawned = std::thread::Builder::new()
                 .name(format!("mover-delivery-file-{worker}"))
@@ -1016,15 +1017,35 @@ fn deliver_files_parallel(
                         }
                     }
                 });
-            if let Err(error) = spawned {
-                // Resource exhaustion: no panic in the dispatcher; the started
-                // siblings halt and are joined when the scope ends.
-                fail(
-                    FileFailure::Other(format!("delivery file thread unavailable: {error}")),
-                    None,
-                    None,
-                );
-                break;
+            match spawned {
+                Ok(worker) => workers.push(worker),
+                Err(error) => {
+                    // Resource exhaustion: no panic in the dispatcher; the started
+                    // siblings halt and are joined when the scope ends.
+                    fail(
+                        FileFailure::Other(format!("delivery file thread unavailable: {error}")),
+                        None,
+                        None,
+                    );
+                    break;
+                }
+            }
+        }
+        if mover_store::liveness::tracked() {
+            // File threads own their sessions, not this delivery coordinator's
+            // probe. Supervise their actual exit instead of blocking in the
+            // implicit scope join for the whole multi-file copy. Scope still
+            // joins every thread (and propagates panic) before custody releases.
+            let _waiting = mover_store::liveness::supervising();
+            let mut pause_ms = 1;
+            while workers.iter().any(|worker| !worker.is_finished()) {
+                mover_store::liveness::pulse();
+                std::thread::sleep(Duration::from_millis(pause_ms));
+                pause_ms = match pause_ms {
+                    1 => 2,
+                    2 => 5,
+                    value => (value * 2).min(100),
+                };
             }
         }
     });
