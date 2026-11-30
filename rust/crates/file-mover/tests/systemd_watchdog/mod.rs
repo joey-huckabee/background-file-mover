@@ -230,9 +230,10 @@ fn long_copy(concurrency: usize) {
     if concurrency > 1 {
         wait_status(&running.fixture, &id, 20, |body| {
             body["details"]["files"].as_array().is_some_and(|files| {
-                files.len() == 2 && files.iter().any(|file| {
-                    file["name"] == "parallel-empty" && file["phase"] == "Published"
-                })
+                files.len() == 2
+                    && files.iter().any(|file| {
+                        file["name"] == "parallel-empty" && file["phase"] == "Published"
+                    })
             })
         });
         assert!(!running.rendezvous.join("go").exists());
