@@ -1,8 +1,11 @@
 # Systemd integration: readiness, stopping, liveness and restart
 
-Design only, requested by the user 2026-11-30. **Review and user approval are
-required before implementation.** The user additionally requires checking both
-228 and modern systemd (2026-11-30). This addresses approved backlog D12,
+Design only, requested by the user 2026-11-30 and independently approved at
+`68fc55aa`. The coordinator assumes the recommendations under the user's
+instruction to proceed while away; see the dated decisions below. Implementation
+starts only after the coordinator confirms this design PR's merge. The user also
+requires checking both 228 and modern systemd (2026-11-30). This addresses
+approved backlog D12,
 [L2-CTL-011/012](TRACE-L2.md), not deployment authorization. No runtime, unit,
 manager, host, credentials or operational state changes in this PR. All release
 gates stay open; production NFS is disabled.
@@ -237,8 +240,8 @@ Recommendation for the future qualified candidate: **watchdog on, 120 seconds**.
 Evaluate progress at least once a second; send `WATCHDOG=1` every 30 seconds
 (one quarter of the manager interval), only when every required component is
 healthy. Use a 60-second local progress-freshness window (half the interval).
-The 120-second profile is a recommendation awaiting user approval, not a
-measurement or a new producer/read/TLS operation deadline.
+The 120-second profile is the coordinator's assumed answer recorded below,
+not a measurement or a new producer/read/TLS operation deadline.
 
 A notifier's own timer is **never** a progress witness. Each monitored loop owns
 its probe and advances it only after an actual loop/poll/operation boundary.
@@ -285,7 +288,8 @@ Storage and copying require an explicit distinction:
   legitimate long copy solely for lack of byte progress. This deliberately does
   not promise detection of every child-internal hang: a stuck payload child
   whose supervisor still runs cannot safely be distinguished from arbitrarily
-  slow storage by a time threshold alone. Ask the user to approve this scope.
+  slow storage by a time threshold alone. This scope is an assumed decision below,
+  subject to user revision.
 - **Blocked Store call:** caller and writer checkpoints can stop advancing;
   neither busy-retry sleeps nor notifier ticks count as completion. A sustained
   local DB/owner stall is a watchdog candidate, not proof of database corruption.
@@ -361,8 +365,8 @@ resolution/connect is confined to the notifier, since a malicious/misconfigured
 path can block despite nonblocking datagram I/O. Propose at most **250 ms total**
 notifier drain during shutdown, capped by remaining shutdown time. If it is stuck,
 process exit ends it; it owns no custody and cannot delay guard-bearing joins.
-This new auxiliary-thread drain policy needs the user's approval below. No
-notification barrier or manager acknowledgement is invented.
+This auxiliary-thread drain policy is an assumed decision below, subject to user
+revision. No notification barrier or manager acknowledgement is invented.
 
 ## Restart and custody
 
@@ -435,7 +439,7 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 +NotifyAccess=main
 +# Healthy full-state validation has no fixed startup duration.
 +TimeoutStartSec=0
-+# Proposed defaults; user decision and target qualification required.
++# Assumed defaults (2026-11-30); target qualification required.
 +WatchdogSec=120
 +RestartSec=5
 +# v228 form; also accepted by the checked modern compatibility parser.
@@ -491,6 +495,48 @@ No real host changes or new cgroup boundary are authorized here.
 | Notify sink failure | Full/unread datagram receiver, missing/unsafe address and error sends cannot block/fail transfer, fill unbounded memory or reset shutdown. A stuck sender owns no guard and respects its proposed drain budget. |
 | Signal/watchdog interruption | Inject qualification-only pauses at claim, copy/verify and publication/receipt boundaries; preserve original state and file identities through abort/restart reconciliation. Never infer rollback from missing success. |
 
+### Mandatory large-history acceptance gate
+
+Name the dataset **SD-WD-HISTORY-10K256**: **10,000 retained jobs, each with 256
+files: 2,560,000 file rows and 2,560,000 completed claim rows**. Reuse the synthetic
+row/identity shape of
+[`read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation`](../rust/crates/mover-store/src/tests.rs)
+and the [read-pool qualification bound](DATABASE-READ-POOL-DESIGN.md#planned-tests-and-measurements).
+Prepare valid settled-Cancelled records for all jobs offline, so they are eligible
+for online history clear without payload effects or active workers. This is a
+synthetic database, not 2,560,000 physical payload files. Preserve a validated
+pre-clear copy for repeatable startup and online runs.
+
+Run both phases on **228 and the modern manager**, with the planned watchdog
+candidate and actual progress instrumentation:
+
+1. **Startup validation on the full dataset:** require successful guarded writer
+   validation, reader startup and the final readiness barrier on the pre-clear
+   state. Record full-validation and reader-open durations. No READY may precede
+   validation; a corrupted-final-job control must fail without READY. Startup
+   watchdog monitoring is not active before READY, so this adds no sixty-second
+   total-startup limit or replacement for TimeoutStartSec=0.
+2. **Online history clear:** while Running, clear all 10,000 settled-Cancelled
+   jobs through the existing online admin action/writer path, using its existing
+   selection/batch limits. No offline clear, VACUUM, direct competing writer or
+   relaxed authorization bypass may substitute. Require the completed clear
+   results to account for all 10,000 jobs and final retained job/file counts to
+   be zero. Throughout the online operation, record actual writer command/idle
+   checkpoints and their maximum gap: **every gap must stay below the 60-second
+   freshness window**, including with queued display polling. Require continuing
+   valid heartbeats and **no watchdog abort**. Merely finishing before manager
+   expiry or observing no abort while the watchdog was disarmed is not a pass.
+
+**Both phases must pass before enabling the watchdog in any candidate.** A
+missed writer-freshness window, abort, unexpected skipped clear or unsuccessful
+operation blocks enablement; investigate and obtain separate approval for any
+needed product change. Do not increase the window or fake progress to pass.
+`max_retained_jobs` has no finite product upper bound: 10,000/2,560,000 is the
+existing stated **qualification bound**, not a new supported maximum. Larger
+histories remain allowed; qualify the larger intended deployment workload before
+claiming that its watchdog profile is safe. The existing ignored scale test alone
+does not prove this new online-clear/watchdog acceptance case.
+
 Coordinator target execution must use current **passed production and
 nfs-qualification SLES gate artifacts**, with exact source/executable hashes.
 Both debug/release modes and independent review remain required. Extend the
@@ -545,11 +591,13 @@ blocked setup and superseded packs remain retained without pass credit.
 
 ## Implementation sequence and documentation
 
-After review and user approval, use small PRs, each locally tested by the coordinator:
+After the coordinator confirms the reviewed design's merge, use small PRs under
+the assumed decisions below, each locally tested by the coordinator:
 
 1. Std notify transport, environment handling, ordered lifecycle Ready/Stopping
-   integration and fake-socket/no-manager regressions. Do not enable watchdog in
-   a candidate before its progress probes and tests exist.
+   integration and fake-socket/no-manager regressions. **No watchdog and no unit
+   changes in PR 1.** Preserve exact no-manager console readiness. Do not enable
+   watchdog in a candidate before its progress probes and tests exist.
 2. Component-owned progress probes, supervisor wait coverage, aggregate evaluator
    and injected-hang/long-copy regressions. Preserve all existing API deadlines,
    custody semantics, writer action serialization and shutdown exclusion.
@@ -565,19 +613,27 @@ execution evidence are reviewed. D12 remains approved backlog; this design is
 not requirement closure. Production NFS, full hardening, shipping and all FR
 gate decisions remain separate.
 
-## Decisions for the user (not yet approved)
+## Decisions (assumed 2026-11-30; user may revise)
 
-| Decision | Recommendation | Trade-off / alternative |
+Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
+while away with the recommendations; user confirmation pending.
+
+Each answer below adopts the stated recommendation. This is not separate approval
+of a real target's core-privacy policy, host installation or activation. The user
+may revise the assumptions later.
+
+| Decision | Recommendation / assumed answer | Trade-off / alternative |
 |---|---|---|
-| Default `WatchdogSec` | 120 seconds, heartbeat every 30 seconds, freshness 60 seconds. | Conservative control-loop slack; detection can approach 180 seconds from last progress. Shorter values need target/load evidence. |
-| Watchdog enabled by default? | Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain the current unit unchanged. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
-| `RestartSec` | 5 seconds. | Avoid rapid churn; recovery is delayed slightly. Delay never substitutes for worker exclusion. |
-| Start-rate limits | Three starts in 300 seconds, `StartLimitAction=none`. | Persistent faults stop automatic recovery and need operator inspection; larger limits cause more churn. No reboot action. |
-| Watchdog signal | Keep v228's fixed and modern's default SIGABRT by omitting WatchdogSignal; `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Modern can configure it, but doing so breaks this common 228 unit; a different signal requires a separate policy/template decision. Abrupt interruption requires original-state reconciliation. |
-| Storage-stall scope | Monitor real coordinator/supervisor progress; classify a storage-blocked child with a live supervisor as degraded, not watchdog-dead. | Avoids false aborts of legitimate long I/O; does not detect every child-internal hang. A storage-completion deadline is separate scope and approval. |
-| Startup timeout | Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
-| Auxiliary notifier drain | At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
-| Abort/core privacy | Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
+| Default `WatchdogSec` | **Assumed answer:** 120 seconds, heartbeat every 30 seconds, freshness 60 seconds. | Conservative control-loop slack; detection can approach 180 seconds from last progress. Shorter values need target/load evidence. |
+| Watchdog enabled by default? | **Assumed answer:** Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain the current unit unchanged. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
+| `RestartSec` | **Assumed answer:** 5 seconds. | Avoid rapid churn; recovery is delayed slightly. Delay never substitutes for worker exclusion. |
+| Start-rate limits | **Assumed answer:** Three starts in 300 seconds, `StartLimitAction=none`. | Persistent faults stop automatic recovery and need operator inspection; larger limits cause more churn. No reboot action. |
+| Watchdog signal | **Assumed answer:** Keep v228's fixed and modern's default SIGABRT by omitting WatchdogSignal; `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Modern can configure it, but doing so breaks this common 228 unit; a different signal requires a separate policy/template decision. Abrupt interruption requires original-state reconciliation. |
+| Kill mode | **Assumed answer:** Keep `KillMode=control-group` with `SendSIGKILL=no`. | Retains the current qualified kill-mode policy. Watchdog abort can reach workers mid-effect, so new abort/reconciliation cases must pass before enablement. Modern systemd refuses restart while old unit processes remain; application custody exclusion is mandatory on both versions. `KillMode=mixed` plus `SendSIGKILL=no` would abort only the coordinator, allowing workers to finish their step (not guaranteeing blocked I/O returns); it is a future option needing separate evidence. |
+| Storage-stall scope | **Assumed answer:** Monitor real coordinator/supervisor progress; classify a storage-blocked child with a live supervisor as degraded, not watchdog-dead. | Avoids false aborts of legitimate long I/O; does not detect every child-internal hang. A storage-completion deadline is separate scope and approval. |
+| Startup timeout | **Assumed answer:** Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
+| Auxiliary notifier drain | **Assumed answer:** At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
+| Abort/core privacy | **Assumed answer:** Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
 
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup
