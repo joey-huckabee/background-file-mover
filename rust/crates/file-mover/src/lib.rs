@@ -390,7 +390,7 @@ impl Worker {
         let source_space = source_space::Monitor::start(
             c.source_space_admission.clone(),
             guard.clone(),
-            stop.clone(),
+            control.lifecycle.clone(),
         )?;
         let admission = source_space.handle.clone();
         // Worker activity, shared by cancellation settlement and online clear.
@@ -519,6 +519,7 @@ impl Worker {
         for worker in 0..c.delivery_concurrency {
             let custody = custody.clone();
             let delivery_stop = stop.clone();
+            let delivery_lifecycle = control.lifecycle.clone();
             let delivery_store = store.clone();
             let delivery_guard = guard.clone();
             let delivering = delivering.clone();
@@ -530,20 +531,23 @@ impl Worker {
             .spawn(move || {
                 while !delivery_stop.load(Ordering::Relaxed) {
                     if delivery_guard.instance().and_then(|g| g.validate()).is_err() {
-                        delivery_stop.store(true, Ordering::Relaxed);
+                        delivery_lifecycle.request_failure("instance_guard_invalid");
                         break;
                     }
                     if worker == 0 {
                     // Settle cancellations of jobs no worker is still on.
                     let (active, busy) = (settle_claim_active.clone(), settle_delivering.clone());
-                    if let Err(error) = delivery_store.settle_cancellations(
-                        now(),
-                        move || active.load(Ordering::SeqCst),
-                        move |job| busy.contains(job),
-                    )
+                    if let Err(error) = pre_effect(&delivery_stop, "cancellation_settlement", || {
+                        let (active, busy) = (active.clone(), busy.clone());
+                        delivery_store.settle_cancellations(
+                            now(),
+                            move || active.load(Ordering::SeqCst),
+                            move |job| busy.contains(job),
+                        )
+                    })
                     {
                         crate::logging::diagnostic_line!(Error, "cancellation_settlement_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Cancellation settlement failed: {error}"));
-                        delivery_stop.store(true, Ordering::Relaxed);
+                        if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("cancellation_settlement_failed"); }
                         break;
                     }
                     // Confirmed retained-data deletions, a few targets per tick.
@@ -551,12 +555,12 @@ impl Worker {
                         if delivery_stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let (job, index) = match delivery_store.next_deletion_target() {
+                        let (job, index) = match pre_effect(&delivery_stop, "retained_deletion_discovery", || delivery_store.next_deletion_target()) {
                             Ok(Some((job, index, _))) => (job, index),
                             Ok(None) => break,
                             Err(error) => {
                                 crate::logging::diagnostic_line!(Error, "retained_deletion_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
-                                delivery_stop.store(true, Ordering::Relaxed);
+                                if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("retained_deletion_discovery_failed"); }
                                 break;
                             }
                         };
@@ -594,7 +598,7 @@ impl Worker {
                             now(),
                         ) {
                             crate::logging::diagnostic_line!(Error, "retained_deletion_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
-                            delivery_stop.store(true, Ordering::Relaxed);
+                            delivery_lifecycle.request_failure("retained_deletion_persist_failed");
                             break;
                         }
                     }
@@ -605,10 +609,9 @@ impl Worker {
                         if delivery_stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let found = match delivery_store.next_destination_deletion() {
+                        let found = match pre_effect(&delivery_stop, "destination_deletion_discovery", || delivery_store.next_destination_deletion()) {
                             Ok(Some(work)) => Ok(Some((work, false))),
-                            Ok(None) => delivery_store
-                                .next_automatic_cleanup()
+                            Ok(None) => pre_effect(&delivery_stop, "automatic_cleanup_discovery", || delivery_store.next_automatic_cleanup())
                                 .map(|w| w.map(|w| (w, true))),
                             Err(error) => Err(error),
                         };
@@ -617,7 +620,7 @@ impl Worker {
                             Ok(None) => break,
                             Err(error) => {
                                 crate::logging::diagnostic_line!(Error, "destination_cleanup_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
-                                delivery_stop.store(true, Ordering::Relaxed);
+                                if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("destination_cleanup_discovery_failed"); }
                                 break;
                             }
                         };
@@ -629,12 +632,12 @@ impl Worker {
                         // No pass protects automatic discovery: recheck now
                         // that the job is marked busy (clear may have won).
                         if automatic {
-                            match delivery_store.automatic_cleanup_eligible(&work) {
+                            match pre_effect(&delivery_stop, "automatic_cleanup_eligibility", || delivery_store.automatic_cleanup_eligible(&work)) {
                                 Ok(true) => (),
                                 Ok(false) => continue,
                                 Err(error) => {
                                     crate::logging::diagnostic_line!(Error, "destination_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
-                                    delivery_stop.store(true, Ordering::Relaxed);
+                                    if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("destination_cleanup_eligibility_failed"); }
                                     break;
                                 }
                             }
@@ -690,7 +693,7 @@ impl Worker {
                         };
                         if let Err(error) = recorded {
                             crate::logging::diagnostic_line!(Error, "destination_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
-                            delivery_stop.store(true, Ordering::Relaxed);
+                            delivery_lifecycle.request_failure("destination_cleanup_persist_failed");
                             break;
                         }
                     }
@@ -701,12 +704,12 @@ impl Worker {
                         if !move_mode || delivery_stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let work = match delivery_store.next_source_cleanup(now(), 16) {
+                        let work = match pre_effect(&delivery_stop, "source_cleanup_discovery", || delivery_store.next_source_cleanup(now(), 16)) {
                             Ok(Some(work)) => work,
                             Ok(None) => break,
                             Err(error) => {
                                 crate::logging::diagnostic_line!(Error, "source_cleanup_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup discovery failed: {error}"));
-                                delivery_stop.store(true, Ordering::Relaxed);
+                                if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("source_cleanup_discovery_failed"); }
                                 break;
                             }
                         };
@@ -718,12 +721,12 @@ impl Worker {
                         let Some(_removal) = source_removal.remove(work.job_id) else { break; };
                         // No pass protects discovery: recheck now that the job
                         // is marked busy (clear or a deletion pass may have won).
-                        match delivery_store.source_cleanup_eligible(&work, now()) {
+                        match pre_effect(&delivery_stop, "source_cleanup_eligibility", || delivery_store.source_cleanup_eligible(&work, now())) {
                             Ok(true) => (),
                             Ok(false) => continue,
                             Err(error) => {
                                 crate::logging::diagnostic_line!(Error, "source_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup discovery failed: {error}"));
-                                delivery_stop.store(true, Ordering::Relaxed);
+                                if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("source_cleanup_eligibility_failed"); }
                                 break;
                             }
                         }
@@ -771,12 +774,13 @@ impl Worker {
                         drop(lane);
                         if let Err(error) = recorded {
                             crate::logging::diagnostic_line!(Error, "source_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup result persistence failed: {error}"));
-                            delivery_stop.store(true, Ordering::Relaxed);
+                            delivery_lifecycle.request_failure("source_cleanup_persist_failed");
                             break;
                         }
                     }
                     }
-                    match delivery_store.delivery_candidates(now(), 64) {
+                    if delivery_stop.load(Ordering::Relaxed) { break; }
+                    match pre_effect(&delivery_stop, "delivery_discovery", || delivery_store.delivery_candidates(now(), 64)) {
                         Ok(ids) => {
                             // Take the first ready job no other worker holds. The
                             // job is marked active before deliver's first
@@ -790,7 +794,7 @@ impl Worker {
                                 let Some(working) = delivering.enter(id) else {
                                     continue; // Another worker is on this job.
                                 };
-                                match delivery_store.is_delivery_candidate(id, now()) {
+                                match pre_effect(&delivery_stop, "delivery_eligibility", || delivery_store.is_delivery_candidate(id, now())) {
                                     Ok(true) => {
                                         picked = Some((id, working));
                                         break;
@@ -798,7 +802,7 @@ impl Worker {
                                     Ok(false) => continue,
                                     Err(error) => {
                                         crate::logging::diagnostic_line!(Error, "delivery_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery discovery failed: {error}"));
-                                        delivery_stop.store(true, Ordering::Relaxed);
+                                        if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("delivery_eligibility_failed"); }
                                         break;
                                     }
                                 }
@@ -852,6 +856,8 @@ impl Worker {
                                     )
                                 {
                                     crate::logging::diagnostic_line!(Error, "delivery_problem_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery {id} problem record failed: {error}"));
+                                    delivery_lifecycle.request_failure("delivery_problem_persist_failed");
+                                    continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DeliveryCancelled>()) {
                                     crate::logging::diagnostic_line!(Info, "delivery_cancelled", Some(id), None, eprintln!("Delivery {id} stopped: job cancelled"));
@@ -860,7 +866,7 @@ impl Worker {
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DestinationBindingRefused>()) {
                                     if let Err(error)=delivery_store.destination_binding_refused(id,now()) {
                                         crate::logging::diagnostic_line!(Error, "destination_refusal_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Destination refusal persistence failed: {error}"));
-                                        delivery_stop.store(true,Ordering::Relaxed);
+                                        delivery_lifecycle.request_failure("destination_refusal_persist_failed");
                                     }
                                     continue;
                                 }
@@ -868,7 +874,7 @@ impl Worker {
                                     crate::logging::diagnostic_line!(Warn, "delivery_capacity_backoff", Some(id), None, reported_failure, eprintln!("Delivery {id} destination capacity backoff scheduled"));
                                     if let Err(error) = delivery_store.delivery_failed_with_kind(id, now(), mover_core::DeliveryFailureKind::DestinationCapacity) {
                                         crate::logging::diagnostic_line!(Error, "delivery_capacity_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery capacity retry persistence failed: {error}"));
-                                        delivery_stop.store(true, Ordering::Relaxed);
+                                        delivery_lifecycle.request_failure("delivery_capacity_persist_failed");
                                     }
                                     continue;
                                 }
@@ -876,7 +882,7 @@ impl Worker {
                                     if let Err(error) = delivery_store.delivery_deferred(id, now())
                                     {
                                         crate::logging::diagnostic_line!(Error, "delivery_deferral_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery deferral persistence failed: {error}"));
-                                        delivery_stop.store(true, Ordering::Relaxed);
+                                        delivery_lifecycle.request_failure("delivery_deferral_persist_failed");
                                     }
                                     continue;
                                 }
@@ -884,7 +890,7 @@ impl Worker {
                                     crate::logging::diagnostic_line!(Warn, "delivery_requires_reconciliation", Some(id), None, reported_failure.or_else(|| Some(crate::logging::Detail::error(error.as_ref()))), eprintln!("Delivery {id} requires reconciliation: {error}"));
                                     if let Err(error) = delivery_store.delivery_failed(id, now()) {
                                         crate::logging::diagnostic_line!(Error, "delivery_retry_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery retry persistence failed: {error}"));
-                                        delivery_stop.store(true, Ordering::Relaxed);
+                                        delivery_lifecycle.request_failure("delivery_retry_persist_failed");
                                     }
                                 } else {
                                     logging::context(logging::Level::Info, "delivery_completed", Some(id), None);
@@ -893,7 +899,7 @@ impl Worker {
                         }
                         Err(error) => {
                             crate::logging::diagnostic_line!(Error, "delivery_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery discovery failed: {error}"));
-                            delivery_stop.store(true, Ordering::Relaxed);
+                            if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("delivery_discovery_failed"); }
                         }
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -902,7 +908,7 @@ impl Worker {
             match spawned {
                 Ok(t) => deliveries.push(t),
                 Err(error) => {
-                    stop.store(true, Ordering::Relaxed);
+                    control.lifecycle.request_failure("delivery_thread_start_failed");
                     for t in deliveries {
                         let _ = t.join();
                     }
@@ -960,7 +966,7 @@ impl Worker {
             }) {
             Ok(thread) => thread,
             Err(error) => {
-                stop.store(true, Ordering::Relaxed);
+                control.lifecycle.request_failure("claim_thread_start_failed");
                 for t in deliveries {
                     let _ = t.join();
                 }
@@ -994,16 +1000,34 @@ impl Drop for Worker {
         }
         self.observer.take();
         if let Some(t) = self.observation.take() {
-            let _ = t.join();
+            if t.join().is_err() {
+                self.control.lifecycle.request_failure("observation_thread_panicked");
+            }
         }
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            if t.join().is_err() {
+                self.control.lifecycle.request_failure("claim_thread_panicked");
+            }
         }
         for t in self.deliveries.drain(..) {
-            let _ = t.join();
+            if t.join().is_err() {
+                self.control.lifecycle.request_failure("delivery_thread_panicked");
+            }
         }
     }
 }
+fn pre_effect<T>(
+    stop: &AtomicBool,
+    operation: &'static str,
+    work: impl FnMut() -> mover_store::Result<T>,
+) -> mover_store::Result<T> {
+    mover_store::retry_pre_effect(stop, Duration::from_secs(5), work, |error| {
+        crate::logging::diagnostic_line!(Warn, "delivery_pre_effect_busy", None, None,
+            crate::logging::Detail::from_diagnostic(operation),
+            eprintln!("Pre-effect {operation} busy; bounded retry: {error}"));
+    })
+}
+
 fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
     match failure {
         mover_fs::ClaimError::OutcomeUncertain | mover_fs::ClaimError::ObservationChanged => {
@@ -2394,7 +2418,7 @@ async fn serve_inner(
     }
     c.validate()?;
     if stop.load(Ordering::Relaxed) {
-        return Ok(());
+        return lifecycle.result();
     }
     let (ready, startup) = oneshot::channel();
     let startup_lifecycle = lifecycle.clone();
@@ -2536,7 +2560,7 @@ async fn serve_inner(
             drop(admin_ingress); // Verifier never started; nothing to join.
             drop(worker);
         }
-        return Ok(());
+        return lifecycle.result();
     }
     let (worker, prepared, native, admin_ingress, account_control) =
         result.map_err(|_| "source startup supervisor disconnected")??;
@@ -2856,7 +2880,7 @@ async fn serve_inner(
     drop(endpoints);
     drop(native);
     drop(worker); // Local effects may finish; shutdown does not cancel syscalls.
-    Ok(())
+    lifecycle.result()
 }
 
 #[cfg(test)]

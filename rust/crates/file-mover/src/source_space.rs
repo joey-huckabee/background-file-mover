@@ -183,14 +183,15 @@ impl Handle {
 pub(crate) struct Monitor {
     pub(crate) handle: Handle,
     thread: Option<std::thread::JoinHandle<()>>,
-    stop: Arc<AtomicBool>,
+    lifecycle: Arc<crate::control::Lifecycle>,
 }
 impl Monitor {
     pub(crate) fn start(
         policy: Policy,
         guard: Arc<mover_fs::LocalClaimLock>,
-        stop: Arc<AtomicBool>,
+        lifecycle: Arc<crate::control::Lifecycle>,
     ) -> std::io::Result<Self> {
+        let stop = lifecycle.stop.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let handle = Handle {
             demand: policy.enabled.then_some(sender),
@@ -202,6 +203,7 @@ impl Monitor {
         let thread = if handle.policy.enabled {
             let h = handle.clone();
             let stop = stop.clone();
+            let lifecycle = lifecycle.clone();
             Some(
                 std::thread::Builder::new()
                     .name("mover-source-space".into())
@@ -218,7 +220,7 @@ impl Monitor {
                             let (started, sequence) = {
                                 let mut c = h.cache.lock().expect("source-space cache");
                                 let Some(next) = c.sequence.checked_add(1) else {
-                                    stop.store(true, Ordering::Relaxed);
+                                    lifecycle.request_failure("source_space_sequence_exhausted");
                                     break;
                                 };
                                 c.sequence = next;
@@ -269,15 +271,17 @@ impl Monitor {
         Ok(Self {
             handle,
             thread,
-            stop,
+            lifecycle,
         })
     }
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.lifecycle.request_stop();
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            if t.join().is_err() {
+                self.lifecycle.request_failure("source_space_thread_panicked");
+            }
         }
     }
 }

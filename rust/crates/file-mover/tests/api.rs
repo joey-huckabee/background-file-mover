@@ -7287,10 +7287,13 @@ fn retries_respect_deadlines_cancellation_and_reset() {
     // Job 2: cancellation requested while waiting: never claimed.
     let cancelled = f.input("retry-cancel", json!(["gone"]));
     assert_eq!(f.post(&cancelled).1["error"], "source_file_missing");
+    // This synthetic request uses Store offline, never a second live writer.
+    f.stop();
     {
         let s = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
         s.admin_cancel(2, "dashboard-account", 1).unwrap();
     }
+    f.start();
     f.write("gone", b"cancelled");
     std::thread::sleep(Duration::from_millis(3000));
     assert!(
@@ -8636,4 +8639,27 @@ fn claim_allocation_refuses_a_replaced_parent_with_the_same_source_inode() {
 #[test]
 fn claim_allocation_refuses_a_symlinked_parent() {
     allocation_pause_change(AllocationChange::ParentSymlink);
+}
+
+#[test]
+fn delivery_guard_error_stops_the_daemon_with_nonzero_exit() {
+    let mut f = Fixture::new(300);
+    // Corrupt only this disposable fixture's guard mode. The delivery loop
+    // validates it before effects; this must be an error stop, not clean exit.
+    let path = f.root.join("state").join(mover_fs::INSTANCE_LOCK);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let until = Instant::now() + Duration::from_secs(15);
+    let exit = loop {
+        if let Some(exit) = f.child.as_mut().unwrap().try_wait().unwrap() {
+            break exit;
+        }
+        assert!(Instant::now() < until, "daemon did not stop after guard failure");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut child = f.child.take().unwrap(); // Already reaped; no clean-stop assertion.
+    let mut stderr = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(stderr.contains("service failure: instance_guard_invalid"), "{stderr}");
+    assert!(!exit.success(), "error stop exited successfully: {exit}");
+    assert_eq!(exit.code(), Some(1), "unexpected daemon exit: {exit}");
 }
