@@ -2966,10 +2966,38 @@ fn uuid_transaction_races_keep_winning_mapping_and_global_assertions() {
                 None,
             );
             barrier.wait();
-            s.accept(&r, &context()).unwrap()
+            // Keep both writable connections: cross-connection acceptance is
+            // the race under test. BUSY/LOCKED commits nothing, so retry the
+            // identical request without changing the eventual winner/assertions.
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let mut busy_retries = 0;
+            loop {
+                if busy_retries > 0 {
+                    assert!(
+                        std::time::Instant::now() < until,
+                        "UUID race contender {i}: busy retry deadline expired after {busy_retries} retries"
+                    );
+                }
+                match s.accept(&r, &context()) {
+                    Ok(row) => break row,
+                    Err(error) if error.is_busy_or_locked() => {
+                        let remaining = until.saturating_duration_since(std::time::Instant::now());
+                        assert!(
+                            !remaining.is_zero(),
+                            "UUID race contender {i}: busy retry deadline expired: {error}"
+                        );
+                        busy_retries += 1;
+                        eprintln!("UUID race contender {i}: busy retry {busy_retries}: {error}");
+                        std::thread::sleep(Duration::from_millis(20 + i as u64 * 3).min(remaining));
+                    }
+                    Err(error) => panic!("UUID race contender {i}: accept failed: {error}"),
+                }
+            }
         }));
     }
-    let rows: Vec<_> = tasks.into_iter().map(|t| t.join().unwrap()).collect();
+    // Reap every contender even when one fails, before fixture cleanup unwinds.
+    let joined: Vec<_> = tasks.into_iter().map(|t| t.join()).collect();
+    let rows: Vec<_> = joined.into_iter().map(|result| result.unwrap()).collect();
     for row in &rows {
         assert_eq!(row.job_id, rows[0].job_id);
         assert_eq!(
