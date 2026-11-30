@@ -202,6 +202,7 @@ impl Retry {
         let wall = crate::now();
         self.check_clock(store, wall, now);
         self.discovered = Some(now);
+        crate::logging::emit(crate::logging::Level::Debug, "retry_discovery_started");
         let found = match store.missing_retry_jobs() {
             Ok(found) => found,
             Err(e) => {
@@ -216,6 +217,7 @@ impl Retry {
                 return;
             }
         };
+        crate::logging::emit(crate::logging::Level::Debug, "retry_discovery_finished");
         let ids: Vec<i64> = found.iter().map(|(id, _)| *id).collect();
         for &(id, epoch) in &found {
             if let Some(j) = self.jobs.get_mut(&id)
@@ -256,8 +258,20 @@ impl Retry {
                 seen: HashMap::new(),
             });
             if state.due > now {
+                crate::logging::context(
+                    crate::logging::Level::Debug,
+                    "retry_job_not_due",
+                    Some(id),
+                    None,
+                );
                 continue;
             }
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "retry_job_started",
+                Some(id),
+                None,
+            );
             self.last_job = id;
             let settle = self.settle;
             visit(
@@ -269,6 +283,12 @@ impl Retry {
                 state,
                 settle,
                 &mut budget,
+            );
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "retry_job_finished",
+                Some(id),
+                None,
             );
         }
         // The interference bound: a pass never starts more child operations
@@ -314,9 +334,27 @@ fn visit(
         state.backoff = (state.backoff * 2).min(MAX);
         state.due = now + state.backoff;
     };
+    crate::logging::context(
+        crate::logging::Level::Debug,
+        "retry_snapshot_started",
+        Some(id),
+        None,
+    );
     let Ok(Some(status)) = store.status(id) else {
+        crate::logging::context(
+            crate::logging::Level::Debug,
+            "retry_snapshot_unavailable",
+            Some(id),
+            None,
+        );
         return;
     };
+    crate::logging::context(
+        crate::logging::Level::Debug,
+        "retry_snapshot_finished",
+        Some(id),
+        None,
+    );
     let files = status.job.recording.submission().files().len();
     // A settled cancellation promises no further work.
     if status
@@ -424,7 +462,20 @@ fn visit(
             Ok(None) => {
                 *budget -= 1;
                 let started = Instant::now();
-                match claim_worker::observe(store, guard, stop, id, index, check) {
+                crate::logging::context(
+                    crate::logging::Level::Debug,
+                    "retry_observe_started",
+                    Some(id),
+                    Some(index),
+                );
+                let observed = claim_worker::observe(store, guard, stop, id, index, check);
+                crate::logging::context(
+                    crate::logging::Level::Debug,
+                    "retry_observe_finished",
+                    Some(id),
+                    Some(index),
+                );
+                match observed {
                     Ok(None) => {
                         // Absent: record its first absence once (deadline starts).
                         if let Err(e) = store.note_missing(id, index, crate::now()) {
@@ -447,9 +498,22 @@ fn visit(
                             }
                             *budget -= CLAIM_COST;
                             let gate = RetryGate { stable: identity };
-                            match claim_worker::claim_stable(
+                            crate::logging::context(
+                                crate::logging::Level::Debug,
+                                "retry_claim_started",
+                                Some(id),
+                                Some(index),
+                            );
+                            let claimed = claim_worker::claim_stable(
                                 store, guard, stop, id, index, check, &gate,
-                            ) {
+                            );
+                            crate::logging::context(
+                                crate::logging::Level::Debug,
+                                "retry_claim_finished",
+                                Some(id),
+                                Some(index),
+                            );
+                            match claimed {
                                 Ok(Some(_)) => progressed = true,
                                 Ok(None) => (), // Changed or not admitted: nothing recorded.
                                 Err(e) => log("claim", &crate::diagnostic::describe(&e), &|| {

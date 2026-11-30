@@ -5131,3 +5131,72 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
         "last retained job must still receive full writer validation"
     );
 }
+
+#[test]
+fn ready_replay_hints_are_bounded_writer_reads_not_acceptance_or_receipts() {
+    let f = Fixture::new();
+    let store = Store::open(f.db()).unwrap();
+    let request = input("hint", "one", "data");
+    let hint = |submission: Submission| {
+        let (send, recv) = mpsc::sync_channel(1);
+        assert!(store.try_ready_replay_hint(submission, move |ready| {
+            let _ = send.try_send(ready);
+        }));
+        recv.recv_timeout(Duration::from_secs(5)).unwrap()
+    };
+    assert!(!hint(request.clone()));
+    assert_eq!(store.job_count().unwrap(), 0, "a hint cannot accept a job");
+    let mut accepted = store.accept(&request, &context()).unwrap();
+    assert!(!hint(request.clone()));
+    for index in 0..2 {
+        // Legacy claims must match any declared size (telemetry is u64::MAX).
+        let size = accepted.recording.submission().files()[index]
+            .expected_size()
+            .unwrap_or(3);
+        let intent = intent_for(&accepted, index, size);
+        store.begin_claim(&intent).unwrap();
+        accepted = store.finish_claim(&intent).unwrap();
+    }
+    assert_eq!(accepted.recording.handoff(), Handoff::Ready202);
+    assert!(hint(request));
+    assert!(!hint(input("hint", "one", "changed")));
+    assert_eq!(store.job_count().unwrap(), 1);
+}
+
+#[test]
+fn queued_hint_permits_survive_caller_abandonment_until_writer_completion() {
+    let f = Fixture::new();
+    let store = Store::open(f.db()).unwrap();
+    let (reached, entered) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    store
+        .commands
+        .send(Command::Run(Box::new(move |_| {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        })))
+        .unwrap();
+    struct Release(Option<mpsc::SyncSender<()>>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Some(s) = self.0.take() {
+                let _ = s.send(());
+            }
+        }
+    }
+    let release = Release(Some(release));
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    for _ in 0..replay_hint::LIMIT {
+        assert!(store.try_ready_replay_hint(input("hint", "missing", "data"), |_| ()));
+    }
+    assert!(!store.try_ready_replay_hint(input("hint", "missing", "data"), |_| ()));
+    drop(release);
+    store.job_count().unwrap(); // FIFO barrier after all hint callbacks complete.
+    let (send, recv) = mpsc::sync_channel(1);
+    assert!(
+        store.try_ready_replay_hint(input("hint", "missing", "data"), move |r| {
+            let _ = send.try_send(r);
+        })
+    );
+    assert!(!recv.recv_timeout(Duration::from_secs(5)).unwrap());
+}

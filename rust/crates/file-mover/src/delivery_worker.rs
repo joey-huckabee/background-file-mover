@@ -1128,6 +1128,14 @@ fn deliver_steps<'a>(
     let anchor = store.transfer(id, 0)?.ok_or("missing anchor")?;
     let c = claim(store, id, 0)?;
     loop {
+        if m.phase == 3 {
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "manifest_publish_started",
+                Some(id),
+                None,
+            );
+        }
         let r = session.call(
             Operation::Manifest {
                 assignment: Assignment::new(&anchor, &c),
@@ -1135,6 +1143,14 @@ fn deliver_steps<'a>(
             },
             stop,
         )?;
+        if m.phase == 3 {
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "manifest_publish_receipt",
+                Some(id),
+                None,
+            );
+        }
         if r.error.is_some() || r.transfer.is_some() {
             return Err("manifest effect uncertain or blocked".into());
         }
@@ -1156,7 +1172,23 @@ fn deliver_steps<'a>(
             }
             break;
         }
+        if next.phase == 4 {
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "manifest_commit_store_started",
+                Some(id),
+                None,
+            );
+        }
         store.save_manifest(&next)?;
+        if next.phase == 4 {
+            crate::logging::context(
+                crate::logging::Level::Debug,
+                "manifest_commit_store_finished",
+                Some(id),
+                None,
+            );
+        }
         m = next;
         if m.phase == 4 {
             break;
