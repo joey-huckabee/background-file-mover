@@ -2788,6 +2788,9 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
             serde_json::from_slice(&std::fs::read(f.root.join("config.json")).unwrap()).unwrap();
         f.child = Some(
             Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+                .env_remove("NOTIFY_SOCKET")
+                .env_remove("WATCHDOG_USEC")
+                .env_remove("WATCHDOG_PID")
                 .arg(f.root.join("config.json"))
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -2824,6 +2827,10 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
         {
             let comm = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap();
             assert!(!comm.starts_with("mover-log-"), "OFF started {comm}");
+            assert!(
+                !comm.starts_with("mover-notify"),
+                "unset NOTIFY_SOCKET started {comm}"
+            );
         }
         let mut stdout = f.child.as_mut().unwrap().stdout.take().unwrap();
         let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
@@ -8674,4 +8681,114 @@ fn delivery_guard_error_stops_the_daemon_with_nonzero_exit() {
     );
     assert!(!exit.success(), "error stop exited successfully: {exit}");
     assert_eq!(exit.code(), Some(1), "unexpected daemon exit: {exit}");
+}
+
+#[test]
+fn systemd_lifecycle_notifies_after_real_service_readiness_and_on_stop() {
+    use std::os::unix::net::UnixDatagram;
+    let mut f = Fixture::uninitialized(300);
+    assert!(
+        initialize_source(&f.root.join("config.json"))
+            .status
+            .success()
+    );
+    let path = f.root.join("notify.sock");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+    command.env("NOTIFY_SOCKET", &path);
+    f.start_command(command);
+    let mut bytes = [0; 256];
+    let n = socket.recv(&mut bytes).unwrap();
+    assert_eq!(&bytes[..n], b"READY=1\nSTATUS=Ready");
+    assert_eq!(
+        f.raw(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n").0,
+        200
+    );
+    let names: Vec<_> = std::fs::read_dir(format!("/proc/{}/task", f.child.as_ref().unwrap().id()))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("comm")).ok())
+        .collect();
+    for name in [
+        "mover-local-cla",
+        "mover-local-del",
+        "mover-status",
+        "mover-sqlite",
+    ] {
+        assert!(
+            names.iter().any(|comm| comm.starts_with(name)),
+            "READY before {name}: {names:?}"
+        );
+    }
+    f.stop();
+    let n = socket.recv(&mut bytes).unwrap();
+    assert_eq!(&bytes[..n], b"STOPPING=1\nSTATUS=Stopping");
+    assert!(
+        path.exists(),
+        "notifier removed the borrowed manager socket"
+    );
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let error = socket.recv(&mut bytes).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+}
+
+#[test]
+fn systemd_failed_startup_never_emits_ready() {
+    use std::os::unix::net::UnixDatagram;
+    let mut f = Fixture::uninitialized(300);
+    // Valid config, but an absent fixture-only source fails bootstrap after
+    // notifier setup. No real storage or credentials are touched.
+    f.set_config("source_root", json!(f.root.join("absent-source")));
+    let path = f.root.join("notify.sock");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    f.child = Some(
+        Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+            .env("NOTIFY_SOCKET", &path)
+            .arg(f.root.join("config.json"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        if f.child.as_mut().unwrap().try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(Instant::now() < until, "failed startup did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = f.child.take().unwrap().wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Ready on"));
+    let mut bytes = [0; 256];
+    loop {
+        match socket.recv(&mut bytes) {
+            Ok(n) => assert!(
+                &bytes[..n] == b"STOPPING=1\nSTATUS=Stopping"
+                    || &bytes[..n] == b"STOPPING=1\nSTATUS=Stopping after service failure",
+                "unexpected startup-failure datagram: {:?}",
+                &bytes[..n]
+            ),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break;
+            }
+            Err(e) => panic!("notify fixture receive failed: {e}"),
+        }
+    }
 }

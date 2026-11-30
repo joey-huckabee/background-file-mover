@@ -28,6 +28,7 @@ mod retry_context;
 pub mod session;
 mod source_removal;
 pub mod source_space;
+mod systemd_notify;
 pub mod tls;
 mod tls_executor;
 pub mod tls_reload_ipc;
@@ -407,9 +408,14 @@ impl Worker {
         let observation_store = store.clone();
         let observation_instance = instance.clone();
         let observation_stop = stop.clone();
+        let worker_count = c.delivery_concurrency as usize + 2; // observation + claim
+        let (worker_started, workers_ready) = mpsc::sync_channel(worker_count);
+        let observation_started = worker_started.clone();
         let observation = std::thread::Builder::new()
             .name("mover-status".into())
             .spawn(move || {
+                let _ = observation_started.send(());
+                drop(observation_started);
                 while let Ok((work, reply)) = observations.recv() {
                     if observation_stop.load(Ordering::Relaxed) {
                         let _ = reply.send(error(503, "service_stopping", true, None));
@@ -520,6 +526,7 @@ impl Worker {
             let custody = custody.clone();
             let delivery_stop = stop.clone();
             let delivery_lifecycle = control.lifecycle.clone();
+            let delivery_started = worker_started.clone();
             let delivery_store = store.clone();
             let delivery_guard = guard.clone();
             let delivering = delivering.clone();
@@ -529,6 +536,8 @@ impl Worker {
             let spawned = std::thread::Builder::new()
             .name(if worker == 0 { "mover-local-delivery".into() } else { format!("mover-local-delivery-{worker}") })
             .spawn(move || {
+                let _ = delivery_started.send(());
+                drop(delivery_started);
                 while !delivery_stop.load(Ordering::Relaxed) {
                     if delivery_guard.instance().and_then(|g| g.validate()).is_err() {
                         delivery_lifecycle.request_failure("instance_guard_invalid");
@@ -923,6 +932,7 @@ impl Worker {
         let claim_stop = stop.clone();
         let check_expected_sizes = c.check_expected_sizes;
         let settle = Duration::from_secs(u64::from(c.missing_file_settle_seconds));
+        let claim_started = worker_started.clone();
         let thread = match std::thread::Builder::new()
             .name("mover-local-claim".into())
             .spawn(move || {
@@ -931,6 +941,8 @@ impl Worker {
                 // request, so steady traffic cannot starve it.
                 let _exit = receiver.exit_guard();
                 let mut retry = missing_retry::Retry::new(settle);
+                let _ = claim_started.send(());
+                drop(claim_started);
                 loop {
                     if claim_stop.load(Ordering::Acquire) {
                         receiver.stop();
@@ -977,7 +989,7 @@ impl Worker {
                 return Err(error.into());
             }
         };
-        Ok(Self {
+        let worker = Self {
             sender: Some(sender),
             thread: Some(thread),
             deliveries,
@@ -989,7 +1001,29 @@ impl Worker {
             control,
             _logging: logging,
             readers: Some(readers),
-        })
+        };
+        drop(worker_started);
+        // No new startup deadline: wait for actual loop entry, observing stop.
+        // Construct Worker first so every failed/cancelled wait joins its threads.
+        for _ in 0..worker_count {
+            loop {
+                if worker.stop.load(Ordering::Acquire) {
+                    return Err("worker startup stopped".into());
+                }
+                match workers_ready.recv_timeout(Duration::from_millis(100)) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => {
+                        worker
+                            .control
+                            .lifecycle
+                            .request_failure("worker_exited_before_readiness");
+                        return Err("worker exited before readiness".into());
+                    }
+                }
+            }
+        }
+        Ok(worker)
     }
 }
 impl Drop for Worker {
@@ -2568,12 +2602,19 @@ async fn serve_inner(
         .join()
         .map_err(|_| "source startup supervisor panicked")?;
     if stop.load(Ordering::Relaxed) {
-        if let Ok(Ok((worker, _endpoints, native, admin_ingress, account_control))) = result {
-            drop(_endpoints);
-            drop(native);
-            drop(account_control); // Joined before the guard goes.
-            drop(admin_ingress); // Verifier never started; nothing to join.
-            drop(worker);
+        match result {
+            Ok(Ok((worker, endpoints, native, admin_ingress, account_control))) => {
+                drop(endpoints);
+                drop(native);
+                drop(account_control); // Joined before the guard goes.
+                drop(admin_ingress);
+                drop(worker);
+            }
+            Ok(Err(error)) => return lifecycle.startup_error(error),
+            Err(_) => {
+                lifecycle.request_failure("startup_supervisor_disconnected");
+                return Err("source startup supervisor disconnected".into());
+            }
         }
         return lifecycle.result();
     }
@@ -2603,22 +2644,26 @@ async fn serve_inner(
     if let Some(manager) = native.as_ref().and_then(|n| n.manager.as_ref()) {
         manager.set_budget(producer_permits.clone());
     }
-    lifecycle.phase("Running");
-    if let Some(native) = &native {
+    let ready_line = if let Some(native) = &native {
         let admin_note = match &admin_ingress {
             Some(a) => format!(" and admin HTTPS {}", a.address()?),
             None => String::new(),
         };
-        println!(
+        format!(
             "Ready on native producer {} and private operator socket{admin_note}",
             native.address()?
-        );
+        )
     } else if let Some(listener) = &listener {
-        println!("Ready on {}", listener.local_addr()?);
+        format!("Ready on {}", listener.local_addr()?)
     } else {
-        println!("Ready on protected local producer and operator sockets");
+        "Ready on protected local producer and operator sockets".to_owned()
+    };
+    // Everything above (including fallible listener addresses) must succeed
+    // before committing readiness. Stop ordered first suppresses READY entirely.
+    if lifecycle.ready() {
+        println!("{ready_line}");
+        logging::emit(logging::Level::Info, "service_ready");
     }
-    logging::emit(logging::Level::Info, "service_ready");
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     while !stop.load(Ordering::Relaxed) {

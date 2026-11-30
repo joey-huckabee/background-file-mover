@@ -200,6 +200,7 @@ impl Monitor {
             changed: Arc::new(tokio::sync::Notify::new()),
             waiters: Arc::new(tokio::sync::Semaphore::new(2)),
         };
+        let (started, ready) = mpsc::sync_channel(1);
         let thread = if handle.policy.enabled {
             let h = handle.clone();
             let stop = stop.clone();
@@ -208,6 +209,8 @@ impl Monitor {
                 std::thread::Builder::new()
                     .name("mover-source-space".into())
                     .spawn(move || {
+                        let _ = started.send(());
+                        drop(started);
                         while !stop.load(Ordering::Relaxed) {
                             match receiver.recv_timeout(Duration::from_millis(100)) {
                                 Ok(()) => (),
@@ -268,11 +271,31 @@ impl Monitor {
                 serde_json::to_string(&handle.policy).expect("policy serialization")
             )
         );
-        Ok(Self {
+        let monitor = Self {
             handle,
             thread,
             lifecycle,
-        })
+        };
+        if monitor.thread.is_some() {
+            loop {
+                if monitor.lifecycle.stop.load(Ordering::Acquire) {
+                    return Err(std::io::Error::other("source-space startup stopped"));
+                }
+                match ready.recv_timeout(Duration::from_millis(100)) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => {
+                        monitor
+                            .lifecycle
+                            .request_failure("source_space_exited_before_readiness");
+                        return Err(std::io::Error::other(
+                            "source-space worker exited before readiness",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(monitor)
     }
 }
 impl Drop for Monitor {

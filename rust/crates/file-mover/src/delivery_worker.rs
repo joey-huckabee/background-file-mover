@@ -287,7 +287,7 @@ impl Session {
         channel.set_write_timeout(Some(Duration::from_secs(3)))?;
         guard.instance()?.prepare_workers()?;
         let child = Supervised(
-            Command::new(std::env::current_exe()?)
+            crate::systemd_notify::child(Command::new(std::env::current_exe()?))
                 .arg("--internal-delivery-worker")
                 .stdin(Stdio::from(guard.inherit()?))
                 .stdout(Stdio::from(shared.unwrap_or(guard).inherit()?))
