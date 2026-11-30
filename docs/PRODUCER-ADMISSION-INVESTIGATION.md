@@ -2,7 +2,8 @@
 
 ## Current evidence (coordinator report, 2026-11-30)
 
-At review of `302d467`, the coordinator reports:
+For code at `302d467` (unchanged by documentation head `4c36324`), the
+coordinator reports:
 
 | Check | Result |
 |---|---|
@@ -12,12 +13,30 @@ At review of `302d467`, the coordinator reports:
 | Isolated sustained-load test, logging OFF | 20/20 passed |
 | CI production gate | Green |
 | CI nfs-qualification gate | Green |
-| Additional contention run | In progress; coordinator numbers not yet supplied |
+| Sustained-load test alongside full API suite, logging OFF | 10/10 passed; contention details below |
 
 These are coordinator/CI results, not worker executions. They do not establish
 production NFS qualification or close release gates. Only **logging-OFF** runs
 count for this load acceptance: debug logging masked the failure (7/7 passed
 with debug versus 10/20 with logging OFF in the earlier comparison).
+
+### Additional contention run (coordinator, WSL)
+
+At head `4c36324`, with the same product/test code as `302d467`, the sustained-load
+test passed **10/10 with logging OFF** while the full API suite ran concurrently
+(namespace, four test threads). On the eight-core WSL host, load averages rose
+from 0.0 to **6.95 (one minute) / 5.96 (five minutes)**. There were zero timer
+stalls, zero late-claim stalls and zero `recording_blocked` replies; all re-ask
+confirmations finished within their budgets. The historical 0/20 failure no
+longer reproduces at this tested contention level; its cause remains unattributed.
+
+The concurrent API-suite run itself was **148/149**, not a full-suite pass:
+`retries_respect_deadlines_cancellation_and_reset` failed with `ConnectionRefused`
+at `api.rs:2471` when its test client connected under the double load. This is
+an existing test, separate from the sustained-load test and its #132 assertions.
+Do not count that suite run as 149/149 or attribute its connection failure to
+the sustained test's timer/admission assertions. The earlier full API 149/149
+result in the table remains separate evidence.
 
 ## Attribution and open risks
 
@@ -27,8 +46,9 @@ producer and one due retry pass per iteration. `Retry::wait` has a ten-milliseco
 floor. The 0/20 batch ran **on `7ba11eb`**, so that batch is not evidence of its
 success. Scheduler-only tests did not reproduce the real-service stalls.
 
-Later passes are better explained by test corrections and lighter machine
-load: `554d0a5` shares six wire slots, including confirmations, rather than
+The passes preceding the additional contention run were better explained by
+test corrections and lighter machine load, rather than a demonstrated scheduling
+fix: `554d0a5` shares six wire slots, including confirmations, rather than
 introducing a seventh producer; `b1ea874` gives each recorder its own twenty-second
 confirmation budget and supplies the missing TLS test payload. Passing results
 must not be used to assign a root cause retrospectively.
@@ -275,10 +295,13 @@ that wait from the subsequent Store persistence. No delivery fix is claimed.
 ## Remaining work and limits
 
 The current suites, isolated logging-OFF twenty-run acceptance and both CI modes
-pass as reported above. The additional contention result awaits the coordinator's
-numbers. The historical 0/20 timer-stall batch remains an open P2 risk, and the
-seed phase-3 stall remains open; neither is declared fixed by FIFO reordering or
-by test corrections. The admin action observer deadline is a pre-existing P3.
+pass as reported above. The additional logging-OFF contention scenario passed
+10/10; its concurrent API suite had the separate ConnectionRefused failure
+described above. The historical 0/20 timer-stall batch remains an open P2 risk:
+it no longer reproduces at this contention level, but its cause is unattributed.
+The seed phase-3 stall remains open; neither issue is declared fixed by FIFO
+reordering or by test corrections. The admin action observer deadline is a
+pre-existing P3.
 
 The worker cannot execute Cargo or the real service here. Portable contract,
 trace and whitespace checks are run; no worker Rust/WSL/SLES result is claimed.
