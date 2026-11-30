@@ -33,6 +33,17 @@ The server administrator gives you:
 Setup and certificate details: [server setup](NATIVE-HTTPS-SETUP.md) and
 [HTTPS clients](NATIVE-HTTPS-CLIENTS.md).
 
+### Prototype loopback admission
+
+The prototype loopback HTTP mode skips the six-producer connection semaphore
+used by native/protected ingress. Its global connection limit still applies,
+but a seventh or later concurrent loopback producer can reach admission and
+receive `503 service_busy` **without obtaining a queue place**. FIFO order and
+replay credit apply only after admission; they do not promise success across
+retries of refused requests. Follow the retry timing below and resend the same
+UUID and body. This prototype behavior does not increase the supported native
+producer capacity or provide remote plaintext access.
+
 ## 1. Build the request
 
 ```json
