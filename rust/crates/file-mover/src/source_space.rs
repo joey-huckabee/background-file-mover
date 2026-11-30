@@ -278,10 +278,11 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         self.lifecycle.request_stop();
-        if let Some(t) = self.thread.take() {
-            if t.join().is_err() {
-                self.lifecycle.request_failure("source_space_thread_panicked");
-            }
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            self.lifecycle
+                .request_failure("source_space_thread_panicked");
         }
     }
 }

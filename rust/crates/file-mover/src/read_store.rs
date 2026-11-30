@@ -448,10 +448,10 @@ impl Drop for ReadStore {
             }
         }
         self.readers_done.store(true, Ordering::Release);
-        if let Some(monitor) = self.monitor.take() {
-            if monitor.join().is_err() {
-                self.lifecycle.request_failure("reader_monitor_panicked");
-            }
+        if let Some(monitor) = self.monitor.take()
+            && monitor.join().is_err()
+        {
+            self.lifecycle.request_failure("reader_monitor_panicked");
         }
     }
 }

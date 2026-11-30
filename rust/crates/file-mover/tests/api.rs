@@ -8653,13 +8653,25 @@ fn delivery_guard_error_stops_the_daemon_with_nonzero_exit() {
         if let Some(exit) = f.child.as_mut().unwrap().try_wait().unwrap() {
             break exit;
         }
-        assert!(Instant::now() < until, "daemon did not stop after guard failure");
+        assert!(
+            Instant::now() < until,
+            "daemon did not stop after guard failure"
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
     let mut child = f.child.take().unwrap(); // Already reaped; no clean-stop assertion.
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert!(stderr.contains("service failure: instance_guard_invalid"), "{stderr}");
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    let _ = child.wait(); // Returns the status already reaped by try_wait.
+    assert!(
+        stderr.contains("service failure: instance_guard_invalid"),
+        "{stderr}"
+    );
     assert!(!exit.success(), "error stop exited successfully: {exit}");
     assert_eq!(exit.code(), Some(1), "unexpected daemon exit: {exit}");
 }

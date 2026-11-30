@@ -47,7 +47,9 @@ pub fn retry_pre_effect<T>(
                 return Err(StoreError::WorkerStopped);
             }
             std::thread::sleep(
-                pause.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)),
+                pause
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(20)),
             );
         }
         if started.elapsed() >= budget {
@@ -61,14 +63,22 @@ pub fn retry_pre_effect<T>(
 mod tests {
     use super::*;
     fn sqlite(code: i32) -> StoreError {
-        StoreError::Sqlite(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None))
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
     }
     #[test]
     fn only_busy_and_locked_primary_codes_are_retryable() {
         for code in [5, 6, 5 | (2 << 8), 6 | (1 << 8)] {
             assert!(sqlite(code).is_busy_or_locked());
         }
-        for error in [sqlite(10), sqlite(13), StoreError::CorruptState, StoreError::WorkerStopped] {
+        for error in [
+            sqlite(10),
+            sqlite(13),
+            StoreError::CorruptState,
+            StoreError::WorkerStopped,
+        ] {
             assert!(!error.is_busy_or_locked());
         }
     }
@@ -77,16 +87,26 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut calls = 0;
         let mut reports = 0;
-        let result: Result<()> = retry_pre_effect(&stop, Duration::ZERO, || {
-            calls += 1;
-            Err(sqlite(5))
-        }, |_| reports += 1);
+        let result: Result<()> = retry_pre_effect(
+            &stop,
+            Duration::ZERO,
+            || {
+                calls += 1;
+                Err(sqlite(5))
+            },
+            |_| reports += 1,
+        );
         assert!(result.unwrap_err().is_busy_or_locked());
         assert_eq!((calls, reports), (1, 1));
-        let result: Result<()> = retry_pre_effect(&stop, Duration::from_secs(5), || {
-            calls += 1;
-            Err(StoreError::CorruptState)
-        }, |_| panic!("nonbusy error was retried"));
+        let result: Result<()> = retry_pre_effect(
+            &stop,
+            Duration::from_secs(5),
+            || {
+                calls += 1;
+                Err(StoreError::CorruptState)
+            },
+            |_| panic!("nonbusy error was retried"),
+        );
         assert!(matches!(result, Err(StoreError::CorruptState)));
         assert_eq!(calls, 2);
     }
@@ -94,10 +114,15 @@ mod tests {
     fn shutdown_aborts_backoff_without_another_operation() {
         let stop = AtomicBool::new(false);
         let mut calls = 0;
-        let result: Result<()> = retry_pre_effect(&stop, Duration::from_secs(5), || {
-            calls += 1;
-            Err(sqlite(6))
-        }, |_| stop.store(true, Ordering::Relaxed));
+        let result: Result<()> = retry_pre_effect(
+            &stop,
+            Duration::from_secs(5),
+            || {
+                calls += 1;
+                Err(sqlite(6))
+            },
+            |_| stop.store(true, Ordering::Relaxed),
+        );
         assert!(matches!(result, Err(StoreError::WorkerStopped)));
         assert_eq!(calls, 1);
     }

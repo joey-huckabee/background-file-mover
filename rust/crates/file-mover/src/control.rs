@@ -57,7 +57,9 @@ impl Lifecycle {
     }
     pub(crate) fn result(&self) -> Result<()> {
         match self.state.lock().expect("lifecycle state").failure {
-            Some(reason) => Err(format!("service failure: {reason}; preserve state and inspect").into()),
+            Some(reason) => {
+                Err(format!("service failure: {reason}; preserve state and inspect").into())
+            }
             None => Ok(()),
         }
     }
@@ -99,8 +101,14 @@ impl Lifecycle {
             shutdown_remaining_ms: remaining.map(|v| v.as_millis() as u64),
             workers: children(),
             message: match state.failure {
-                Some(reason) => Some(format!("service failure: {reason}{}",
-                    if expired { "; shutdown incomplete; restart blocked" } else { "" })),
+                Some(reason) => Some(format!(
+                    "service failure: {reason}{}",
+                    if expired {
+                        "; shutdown incomplete; restart blocked"
+                    } else {
+                        ""
+                    }
+                )),
                 None => expired.then(|| "shutdown incomplete; restart blocked".into()),
             },
         }
@@ -127,7 +135,9 @@ pub struct Snapshot {
 }
 impl Snapshot {
     fn failed(&self) -> bool {
-        self.message.as_deref().is_some_and(|m| m.starts_with("service failure: "))
+        self.message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("service failure: "))
     }
 
     fn local(phase: &str, message: Option<&str>) -> Self {
@@ -447,7 +457,9 @@ pub async fn command(database: &str, stop: bool) -> Result<(Snapshot, bool)> {
             latest.shutdown_remaining_ms = Some(0);
             latest.workers.clear();
             let success = !latest.failed();
-            if success { latest.message = None; }
+            if success {
+                latest.message = None;
+            }
             return Ok((latest, success));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -517,17 +529,24 @@ mod tests {
         assert_eq!(lifecycle.state.lock().unwrap().first_stop, first);
         let snapshot = lifecycle.snapshot("test");
         assert!(snapshot.failed());
-        assert_eq!(snapshot.message.as_deref(), Some("service failure: cancellation_settlement_failed"));
+        assert_eq!(
+            snapshot.message.as_deref(),
+            Some("service failure: cancellation_settlement_failed")
+        );
         assert!(lifecycle.result().is_err());
         lifecycle.state.lock().unwrap().first_stop = Some(Instant::now() - Duration::from_secs(61));
         let expired = lifecycle.snapshot("test");
         assert_eq!(expired.phase, "ShutdownIncomplete");
         assert!(expired.failed());
-        assert!(expired.message.unwrap().contains("cancellation_settlement_failed"));
+        assert!(
+            expired
+                .message
+                .unwrap()
+                .contains("cancellation_settlement_failed")
+        );
         let clean = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
         clean.request_stop();
         assert!(!clean.snapshot("test").failed());
         assert!(clean.result().is_ok());
     }
-
 }

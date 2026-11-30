@@ -5205,8 +5205,13 @@ fn queued_hint_permits_survive_caller_abandonment_until_writer_completion() {
 fn cancellation_settlement_retries_busy_then_recovers_without_repeating_effects() {
     let f = Fixture::new();
     let store = Store::open(f.db()).unwrap();
-    let job = store.accept(&input("a", "busy-cancel", "data"), &context()).unwrap();
-    assert_eq!(store.admin_cancel(job.job_id, "test-admin", 1).unwrap(), CancelOutcome::Accepted);
+    let job = store
+        .accept(&input("a", "busy-cancel", "data"), &context())
+        .unwrap();
+    assert_eq!(
+        store.admin_cancel(job.job_id, "test-admin", 1).unwrap(),
+        CancelOutcome::Accepted
+    );
     let blocker = Connection::open(f.db()).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     let mut busy = 0;
@@ -5220,9 +5225,22 @@ fn cancellation_settlement_retries_busy_then_recovers_without_repeating_effects(
             // The first real writer timeout is required before releasing it.
             blocker.execute_batch("ROLLBACK").unwrap();
         },
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(busy, 1);
     assert_eq!(changed, 1);
-    assert_eq!(store.status(job.job_id).unwrap().unwrap().cancellation.unwrap().state, CancelState::Cancelled);
-    assert_eq!(store.settle_cancellations(3, || false, |_| false).unwrap(), 0);
+    assert_eq!(
+        store
+            .status(job.job_id)
+            .unwrap()
+            .unwrap()
+            .cancellation
+            .unwrap()
+            .state,
+        CancelState::Cancelled
+    );
+    assert_eq!(
+        store.settle_cancellations(3, || false, |_| false).unwrap(),
+        0
+    );
 }

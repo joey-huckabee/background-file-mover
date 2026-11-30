@@ -908,7 +908,9 @@ impl Worker {
             match spawned {
                 Ok(t) => deliveries.push(t),
                 Err(error) => {
-                    control.lifecycle.request_failure("delivery_thread_start_failed");
+                    control
+                        .lifecycle
+                        .request_failure("delivery_thread_start_failed");
                     for t in deliveries {
                         let _ = t.join();
                     }
@@ -966,7 +968,9 @@ impl Worker {
             }) {
             Ok(thread) => thread,
             Err(error) => {
-                control.lifecycle.request_failure("claim_thread_start_failed");
+                control
+                    .lifecycle
+                    .request_failure("claim_thread_start_failed");
                 for t in deliveries {
                     let _ = t.join();
                 }
@@ -999,19 +1003,25 @@ impl Drop for Worker {
             sender.stop();
         }
         self.observer.take();
-        if let Some(t) = self.observation.take() {
-            if t.join().is_err() {
-                self.control.lifecycle.request_failure("observation_thread_panicked");
-            }
+        if let Some(t) = self.observation.take()
+            && t.join().is_err()
+        {
+            self.control
+                .lifecycle
+                .request_failure("observation_thread_panicked");
         }
-        if let Some(t) = self.thread.take() {
-            if t.join().is_err() {
-                self.control.lifecycle.request_failure("claim_thread_panicked");
-            }
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            self.control
+                .lifecycle
+                .request_failure("claim_thread_panicked");
         }
         for t in self.deliveries.drain(..) {
             if t.join().is_err() {
-                self.control.lifecycle.request_failure("delivery_thread_panicked");
+                self.control
+                    .lifecycle
+                    .request_failure("delivery_thread_panicked");
             }
         }
     }
@@ -1022,9 +1032,14 @@ fn pre_effect<T>(
     work: impl FnMut() -> mover_store::Result<T>,
 ) -> mover_store::Result<T> {
     mover_store::retry_pre_effect(stop, Duration::from_secs(5), work, |error| {
-        crate::logging::diagnostic_line!(Warn, "delivery_pre_effect_busy", None, None,
+        crate::logging::diagnostic_line!(
+            Warn,
+            "delivery_pre_effect_busy",
+            None,
+            None,
             crate::logging::Detail::from_diagnostic(operation),
-            eprintln!("Pre-effect {operation} busy; bounded retry: {error}"));
+            eprintln!("Pre-effect {operation} busy; bounded retry: {error}")
+        );
     })
 }
 
