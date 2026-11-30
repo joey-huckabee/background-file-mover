@@ -174,7 +174,9 @@ impl Drop for Supervised {
         let _waiting = mover_store::liveness::supervising();
         loop {
             mover_store::liveness::pulse();
-            if matches!(self.0.try_wait(), Ok(Some(_))) { break; }
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
     }

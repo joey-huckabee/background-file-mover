@@ -29,10 +29,10 @@ pub mod session;
 mod source_removal;
 pub mod source_space;
 mod systemd_notify;
-mod watchdog;
 pub mod tls;
 mod tls_executor;
 pub mod tls_reload_ipc;
+mod watchdog;
 use mover_core::{DeliveryPolicy, Handoff, ProtocolError, Submission};
 use mover_store::{AcceptanceContext, Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -381,7 +381,9 @@ impl Worker {
             // Live dashboard signal: "state may have changed", never data.
             store.set_change_listener(move || {
                 watchdog::fault("watchdog_writer");
-                if let Some(changes) = &changes { changes.send_modify(|v| *v = v.wrapping_add(1)); }
+                if let Some(changes) = &changes {
+                    changes.send_modify(|v| *v = v.wrapping_add(1));
+                }
             });
         }
         enrollment::authorize(c, &store, &mut guard, false, &stop)?;
@@ -537,7 +539,9 @@ impl Worker {
             let delivery_stop = stop.clone();
             let delivery_lifecycle = control.lifecycle.clone();
             let delivery_started = worker_started.clone();
-            let delivery_progress = control.lifecycle.progress(watchdog::Key::Delivery(worker as u8));
+            let delivery_progress = control
+                .lifecycle
+                .progress(watchdog::Key::Delivery(worker as u8));
             let delivery_store = store.clone();
             let delivery_guard = guard.clone();
             let delivering = delivering.clone();
@@ -974,7 +978,9 @@ impl Worker {
                     // one producer below, preserving alternation in both directions.
                     let timer_due = retry.due(std::time::Instant::now());
                     let mut timer_checked = !timer_due;
-                    if !timer_due { mover_store::liveness::secondary_checkpoint(); }
+                    if !timer_due {
+                        mover_store::liveness::secondary_checkpoint();
+                    }
                     if !claim_stop.load(Ordering::Relaxed) && timer_due {
                         mover_store::liveness::secondary_active(true);
                         logging::emit(logging::Level::Debug, "claim_timer_pass_started");
@@ -1091,9 +1097,16 @@ impl Drop for Worker {
 }
 fn writer_fault_selected() -> bool {
     #[cfg(feature = "nfs-qualification")]
-    { std::env::var("FILE_MOVER_QUALIFICATION_PAUSE").ok().as_deref() == Some("watchdog_writer") }
+    {
+        std::env::var("FILE_MOVER_QUALIFICATION_PAUSE")
+            .ok()
+            .as_deref()
+            == Some("watchdog_writer")
+    }
     #[cfg(not(feature = "nfs-qualification"))]
-    { false }
+    {
+        false
+    }
 }
 fn pre_effect<T>(
     stop: &AtomicBool,
@@ -2681,7 +2694,9 @@ async fn serve_inner(
         manager.set_budget(producer_permits.clone());
     }
     let reactor_progress = lifecycle.progress(watchdog::Key::Reactor);
-    if let Some(progress) = &reactor_progress { progress.tick(); }
+    if let Some(progress) = &reactor_progress {
+        progress.tick();
+    }
     let ready_line = if let Some(native) = &native {
         let admin_note = match &admin_ingress {
             Some(a) => format!(" and admin HTTPS {}", a.address()?),
@@ -2705,7 +2720,9 @@ async fn serve_inner(
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(progress) = &reactor_progress { progress.tick(); }
+        if let Some(progress) = &reactor_progress {
+            progress.tick();
+        }
         watchdog::fault("watchdog_reactor");
         while tasks.try_join_next().is_some() {}
         if let Some(endpoints) = &endpoints {

@@ -16,10 +16,10 @@ use std::{
     thread,
     time::Duration,
 };
-pub mod liveness;
 mod admin_retry;
 mod cancellations;
 mod deletions;
+pub mod liveness;
 mod private_leftovers;
 mod source_cleanups;
 pub use deletions::{
@@ -465,7 +465,10 @@ impl Store {
     }
     /// Install the runtime owner capability on the actual SQLite owner thread.
     pub fn track_progress(&self, progress: liveness::Progress) -> Result<()> {
-        self.call(move |_| { liveness::install(Some(progress)); Ok(()) })
+        self.call(move |_| {
+            liveness::install(Some(progress));
+            Ok(())
+        })
     }
     /// Register the change listener (replaces any previous one). A change means
     /// "state may have changed": a rolled-back write can also trigger it.

@@ -275,7 +275,9 @@ impl ReadStore {
             let quit = pool.quit.clone();
             let slots = slots.clone();
             let path = c.state_database.clone();
-            let progress = pool.lifecycle.progress(crate::watchdog::Key::Reader(index as u8));
+            let progress = pool
+                .lifecycle
+                .progress(crate::watchdog::Key::Reader(index as u8));
             pool.threads.push(
                 std::thread::Builder::new()
                     .name(format!("mover-read-{index}"))

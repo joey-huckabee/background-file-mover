@@ -259,7 +259,6 @@ fn repeat_stop_keeps_the_original_notifier_drain_deadline() {
     empty(&receiver);
 }
 
-
 #[test]
 fn pre_ready_cleanup_defers_stopping_until_the_startup_failure_is_recorded() {
     let f = Fixture::new();
@@ -280,7 +279,11 @@ fn watchdog_requires_actual_owner_progress_and_never_follows_stopping() {
     use crate::watchdog::{Key, Timing};
     let (sender, receiver) = UnixDatagram::pair().unwrap();
     sender.set_nonblocking(true).unwrap();
-    let timing = Timing { interval: Duration::from_secs(4), heartbeat: Duration::from_secs(1), freshness: Duration::from_secs(2) };
+    let timing = Timing {
+        interval: Duration::from_secs(4),
+        heartbeat: Duration::from_secs(1),
+        freshness: Duration::from_secs(2),
+    };
     let guard = Guard::spawn_profile(move || sender.try_clone(), Some(timing)).unwrap();
     let registry = &guard.publisher.0.watch.as_ref().unwrap().registry;
     registry.test_keys(&[Key::Writer]);
@@ -297,26 +300,40 @@ fn watchdog_requires_actual_owner_progress_and_never_follows_stopping() {
     let until = Instant::now() + Duration::from_secs(7);
     loop {
         let bytes = receive(&receiver);
-        if bytes == b"STATUS=Critical loop progress stale" { break; }
+        if bytes == b"STATUS=Critical loop progress stale" {
+            break;
+        }
         assert_eq!(bytes, b"WATCHDOG=1");
-        assert!(Instant::now() < until, "stale owner did not withhold heartbeat");
+        assert!(
+            Instant::now() < until,
+            "stale owner did not withhold heartbeat"
+        );
     }
-    receiver.set_read_timeout(Some(Duration::from_millis(2500))).unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_millis(2500)))
+        .unwrap();
     let error = receiver.recv(&mut [0; 256]).unwrap_err();
-    assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+    assert!(matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ));
     // Actual owner recovery permits feeding again.
     owner.tick();
     let until = Instant::now() + Duration::from_secs(7);
     loop {
         let bytes = receive(&receiver);
-        if bytes == b"WATCHDOG=1" { break; }
+        if bytes == b"WATCHDOG=1" {
+            break;
+        }
         assert_eq!(bytes, b"STATUS=Ready");
         owner.tick();
         assert!(Instant::now() < until);
     }
     guard.publisher.stopping(false, Instant::now(), 60);
     // A previously queued heartbeat may precede STOPPING, never follow it.
-    while receive(&receiver) != STOP_BYTES { owner.tick(); }
+    while receive(&receiver) != STOP_BYTES {
+        owner.tick();
+    }
     owner.tick();
     drop(guard);
     empty(&receiver);

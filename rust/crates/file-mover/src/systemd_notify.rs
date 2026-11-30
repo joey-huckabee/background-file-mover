@@ -33,19 +33,37 @@ struct Shared {
     wake: OnceLock<thread::Thread>,
     watch: Option<Watch>,
 }
-struct Watch { timing: crate::watchdog::Timing, registry: crate::watchdog::Registry }
+struct Watch {
+    timing: crate::watchdog::Timing,
+    registry: crate::watchdog::Registry,
+}
 
 #[derive(Clone)]
 pub(crate) struct Publisher(Arc<Shared>);
 impl Publisher {
-    fn wake(&self) { if let Some(thread) = self.0.wake.get() { thread.unpark(); } }
+    fn wake(&self) {
+        if let Some(thread) = self.0.wake.get() {
+            thread.unpark();
+        }
+    }
     pub(crate) fn configure(&self, config: &crate::Config) -> bool {
-        self.0.watch.as_ref().is_none_or(|w| w.registry.configure(config))
+        self.0
+            .watch
+            .as_ref()
+            .is_none_or(|w| w.registry.configure(config))
     }
-    pub(crate) fn progress(&self, key: crate::watchdog::Key) -> Result<Option<mover_store::liveness::Progress>, ()> {
-        self.0.watch.as_ref().map_or(Ok(None), |w| w.registry.register(key).map(Some))
+    pub(crate) fn progress(
+        &self,
+        key: crate::watchdog::Key,
+    ) -> Result<Option<mover_store::liveness::Progress>, ()> {
+        self.0
+            .watch
+            .as_ref()
+            .map_or(Ok(None), |w| w.registry.register(key).map(Some))
     }
-    pub(crate) fn seal(&self) -> bool { self.0.watch.as_ref().is_none_or(|w| w.registry.seal()) }
+    pub(crate) fn seal(&self) -> bool {
+        self.0.watch.as_ref().is_none_or(|w| w.registry.seal())
+    }
     pub(crate) fn ready(&self) {
         let _ = self
             .0
@@ -91,7 +109,10 @@ fn warning() {
         )
     );
 }
-pub(crate) fn start(value: Option<OsString>, timing: Option<crate::watchdog::Timing>) -> Option<Guard> {
+pub(crate) fn start(
+    value: Option<OsString>,
+    timing: Option<crate::watchdog::Timing>,
+) -> Option<Guard> {
     let value = value?; // Unset creates no socket, thread, warning or registry.
     let endpoint = match address(&value) {
         Ok(endpoint) => endpoint,
@@ -100,12 +121,15 @@ pub(crate) fn start(value: Option<OsString>, timing: Option<crate::watchdog::Tim
             return None;
         }
     };
-    match Guard::spawn_profile(move || {
-        let socket = UnixDatagram::unbound()?;
-        socket.set_nonblocking(true)?;
-        socket.connect_addr(&endpoint)?;
-        Ok(socket)
-    }, timing) {
+    match Guard::spawn_profile(
+        move || {
+            let socket = UnixDatagram::unbound()?;
+            socket.set_nonblocking(true)?;
+            socket.connect_addr(&endpoint)?;
+            Ok(socket)
+        },
+        timing,
+    ) {
         Ok(guard) => Some(guard),
         Err(_) => {
             warning();
@@ -115,23 +139,43 @@ pub(crate) fn start(value: Option<OsString>, timing: Option<crate::watchdog::Tim
 }
 impl Guard {
     #[cfg(test)]
-    fn spawn(connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static) -> io::Result<Self> {
+    fn spawn(
+        connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static,
+    ) -> io::Result<Self> {
         Self::spawn_profile(connect, None)
     }
-    fn spawn_profile(connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static,
-        timing: Option<crate::watchdog::Timing>) -> io::Result<Self> {
+    fn spawn_profile(
+        connect: impl FnMut() -> io::Result<UnixDatagram> + Send + 'static,
+        timing: Option<crate::watchdog::Timing>,
+    ) -> io::Result<Self> {
         let publisher = Publisher(Arc::new(Shared {
-            phase: AtomicU8::new(STARTING), quit: AtomicBool::new(false), deadline: OnceLock::new(),
-            wake: OnceLock::new(), watch: timing.map(|timing| Watch { timing, registry: crate::watchdog::Registry::new() }),
+            phase: AtomicU8::new(STARTING),
+            quit: AtomicBool::new(false),
+            deadline: OnceLock::new(),
+            wake: OnceLock::new(),
+            watch: timing.map(|timing| Watch {
+                timing,
+                registry: crate::watchdog::Registry::new(),
+            }),
         }));
         let shared = publisher.0.clone();
-        let thread = thread::Builder::new().name("mover-notify".into()).spawn(move || run(shared, connect))?;
+        let thread = thread::Builder::new()
+            .name("mover-notify".into())
+            .spawn(move || run(shared, connect))?;
         let _ = publisher.0.wake.set(thread.thread().clone());
-        Ok(Self { publisher, thread: Some(thread) })
+        Ok(Self {
+            publisher,
+            thread: Some(thread),
+        })
     }
 }
 #[derive(Clone, Copy)]
-enum Message { Ready, Stop, Status, Heartbeat }
+enum Message {
+    Ready,
+    Stop,
+    Status,
+    Heartbeat,
+}
 fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram>) {
     use crate::watchdog::Health;
     let mut socket: Option<UnixDatagram> = None;
@@ -147,7 +191,10 @@ fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram
         let now = Instant::now();
         let phase = shared.phase.load(Ordering::Acquire);
         let quit = shared.quit.load(Ordering::Acquire);
-        if phase == READY && ready_sent && let Some(watch) = &shared.watch {
+        if phase == READY
+            && ready_sent
+            && let Some(watch) = &shared.watch
+        {
             if now >= next_evaluate {
                 health = watch.registry.health(now, watch.timing.freshness);
                 next_evaluate = now + Duration::from_secs(1).min(watch.timing.interval / 8);
@@ -159,8 +206,15 @@ fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram
                     });
                     if health == Health::Stale {
                         let component = watch.registry.stale_component(now, watch.timing.freshness);
-                        crate::logging::diagnostic_line!(Warn, "systemd_progress_stale", None, None,
-                            eprintln!("file-mover: critical loop {component:?} progress stale; watchdog heartbeat withheld"));
+                        crate::logging::diagnostic_line!(
+                            Warn,
+                            "systemd_progress_stale",
+                            None,
+                            None,
+                            eprintln!(
+                                "file-mover: critical loop {component:?} progress stale; watchdog heartbeat withheld"
+                            )
+                        );
                     }
                     last_health = health;
                 }
@@ -169,49 +223,88 @@ fn run(shared: Arc<Shared>, mut connect: impl FnMut() -> io::Result<UnixDatagram
                 next_heartbeat = now + watch.timing.heartbeat;
                 heartbeat_pending = health != Health::Stale;
             }
-            if health == Health::Stale { heartbeat_pending = false; }
+            if health == Health::Stale {
+                heartbeat_pending = false;
+            }
         }
         let message = match phase {
             READY if !ready_sent && !stop_sent => Some((Message::Ready, READY_BYTES)),
             STOPPING if !stop_sent => Some((Message::Stop, STOP_BYTES)),
             FAILED if !stop_sent => Some((Message::Stop, FAILED_BYTES)),
-            READY if ready_sent && !stop_sent => pending_status.map(|b| (Message::Status, b))
-                .or_else(|| heartbeat_pending.then_some((Message::Heartbeat, b"WATCHDOG=1".as_slice()))),
+            READY if ready_sent && !stop_sent => {
+                pending_status.map(|b| (Message::Status, b)).or_else(|| {
+                    heartbeat_pending.then_some((Message::Heartbeat, b"WATCHDOG=1".as_slice()))
+                })
+            }
             _ => None,
         };
-        if let Some((kind, bytes)) = message && (quit || now >= retry_at) {
+        if let Some((kind, bytes)) = message
+            && (quit || now >= retry_at)
+        {
             match socket.as_ref() {
                 None => match connect() {
-                    Ok(connected) => { socket = Some(connected); continue; }
-                    Err(_) => { if !warned { warning(); warned = true; } retry_at = Instant::now() + RETRY; }
+                    Ok(connected) => {
+                        socket = Some(connected);
+                        continue;
+                    }
+                    Err(_) => {
+                        if !warned {
+                            warning();
+                            warned = true;
+                        }
+                        retry_at = Instant::now() + RETRY;
+                    }
                 },
                 Some(_) if shared.phase.load(Ordering::Acquire) != phase => continue,
-                Some(_) if matches!(kind, Message::Heartbeat) && shared.watch.as_ref().is_none_or(|w|
-                    w.registry.health(Instant::now(), w.timing.freshness) == Health::Stale) => {
-                        heartbeat_pending = false;
-                    }
+                Some(_)
+                    if matches!(kind, Message::Heartbeat)
+                        && shared.watch.as_ref().is_none_or(|w| {
+                            w.registry.health(Instant::now(), w.timing.freshness) == Health::Stale
+                        }) =>
+                {
+                    heartbeat_pending = false;
+                }
                 Some(connected) => match connected.send(bytes) {
                     Ok(n) if n == bytes.len() => match kind {
                         Message::Ready => {
                             ready_sent = true;
-                            if let Some(w) = &shared.watch { next_heartbeat = Instant::now() + w.timing.heartbeat; }
+                            if let Some(w) = &shared.watch {
+                                next_heartbeat = Instant::now() + w.timing.heartbeat;
+                            }
                         }
-                        Message::Stop => { stop_sent = true; heartbeat_pending = false; pending_status = None; }
+                        Message::Stop => {
+                            stop_sent = true;
+                            heartbeat_pending = false;
+                            pending_status = None;
+                        }
                         Message::Status => pending_status = None,
                         Message::Heartbeat => heartbeat_pending = false,
                     },
-                    _ => { if !warned { warning(); warned = true; } socket = None; retry_at = Instant::now() + RETRY; }
+                    _ => {
+                        if !warned {
+                            warning();
+                            warned = true;
+                        }
+                        socket = None;
+                        retry_at = Instant::now() + RETRY;
+                    }
                 },
             }
         }
-        if quit { break; }
+        if quit {
+            break;
+        }
         let mut until = message.map(|_| retry_at.max(Instant::now()));
         if phase == READY && ready_sent && shared.watch.is_some() {
             let timer = next_evaluate.min(next_heartbeat);
             until = Some(until.map_or(timer, |u| u.min(timer)));
         }
         match until {
-            Some(until) => thread::park_timeout(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))),
+            Some(until) => thread::park_timeout(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            ),
             None => thread::park(),
         }
     }

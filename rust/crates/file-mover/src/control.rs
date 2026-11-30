@@ -70,7 +70,9 @@ impl Lifecycle {
         state.phase = "Draining";
         self.stop.store(true, Ordering::Relaxed);
         if let Some(notify) = &state.notify
-            && (state.ready || state.failure.is_some() || self.requested_shutdown.load(Ordering::Acquire))
+            && (state.ready
+                || state.failure.is_some()
+                || self.requested_shutdown.load(Ordering::Acquire))
         {
             notify.stopping(
                 state.failure.is_some(),
@@ -95,29 +97,47 @@ impl Lifecycle {
     pub fn notifications_from_environment(&self) -> Notifications {
         let endpoint = std::env::var_os("NOTIFY_SOCKET");
         let timing = if endpoint.is_some() {
-            match crate::watchdog::Timing::parse(std::env::var_os("WATCHDOG_USEC").as_deref(),
-                std::env::var_os("WATCHDOG_PID").as_deref(), std::process::id()) {
+            match crate::watchdog::Timing::parse(
+                std::env::var_os("WATCHDOG_USEC").as_deref(),
+                std::env::var_os("WATCHDOG_PID").as_deref(),
+                std::process::id(),
+            ) {
                 Ok(timing) => timing,
                 Err(()) => {
-                    crate::logging::diagnostic_line!(Warn, "systemd_watchdog_configuration_invalid", None, None,
-                        eprintln!("file-mover: invalid systemd watchdog configuration; heartbeat disabled"));
+                    crate::logging::diagnostic_line!(
+                        Warn,
+                        "systemd_watchdog_configuration_invalid",
+                        None,
+                        None,
+                        eprintln!(
+                            "file-mover: invalid systemd watchdog configuration; heartbeat disabled"
+                        )
+                    );
                     None
                 }
             }
-        } else { None };
+        } else {
+            None
+        };
         self.notifications_with(endpoint, timing)
     }
     #[cfg(test)]
     pub(crate) fn notifications_to(&self, endpoint: Option<std::ffi::OsString>) -> Notifications {
         self.notifications_with(endpoint, None)
     }
-    pub(crate) fn notifications_with(&self, endpoint: Option<std::ffi::OsString>, timing: Option<crate::watchdog::Timing>) -> Notifications {
+    pub(crate) fn notifications_with(
+        &self,
+        endpoint: Option<std::ffi::OsString>,
+        timing: Option<crate::watchdog::Timing>,
+    ) -> Notifications {
         let guard = crate::systemd_notify::start(endpoint, timing);
         let mut state = self.state.lock().expect("lifecycle state");
         assert!(state.notify.is_none(), "one daemon notifier");
         if let Some(guard) = &guard {
             if let Some(start) = state.first_stop
-                && (state.ready || state.failure.is_some() || self.requested_shutdown.load(Ordering::Acquire))
+                && (state.ready
+                    || state.failure.is_some()
+                    || self.requested_shutdown.load(Ordering::Acquire))
             {
                 guard
                     .publisher
@@ -129,16 +149,24 @@ impl Lifecycle {
     }
     pub(crate) fn configure_progress(&self, config: &crate::Config) -> Result<()> {
         let notify = self.state.lock().expect("lifecycle state").notify.clone();
-        if let Some(notify) = notify && !notify.configure(config) {
+        if let Some(notify) = notify
+            && !notify.configure(config)
+        {
             return Err("watchdog progress configuration failed".into());
         }
         Ok(())
     }
-    pub(crate) fn progress(&self, key: crate::watchdog::Key) -> Option<mover_store::liveness::Progress> {
+    pub(crate) fn progress(
+        &self,
+        key: crate::watchdog::Key,
+    ) -> Option<mover_store::liveness::Progress> {
         let notify = self.state.lock().expect("lifecycle state").notify.clone()?;
         match notify.progress(key) {
             Ok(progress) => progress,
-            Err(()) => { self.request_failure("watchdog_registration_failed"); None }
+            Err(()) => {
+                self.request_failure("watchdog_registration_failed");
+                None
+            }
         }
     }
     /// Preserve errors that occur before Worker exists as well as later failures.
@@ -155,7 +183,9 @@ impl Lifecycle {
         if state.first_stop.is_some() || self.stop.load(Ordering::Relaxed) {
             return false;
         }
-        if let Some(notify) = &state.notify && !notify.seal() {
+        if let Some(notify) = &state.notify
+            && !notify.seal()
+        {
             drop(state);
             self.request_failure("watchdog_progress_incomplete");
             return false;
