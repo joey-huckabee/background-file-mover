@@ -20,6 +20,7 @@ const IO_WAIT: Duration = Duration::from_millis(500);
 
 pub struct Lifecycle {
     pub(crate) stop: Arc<AtomicBool>,
+    requested_shutdown: AtomicBool,
     wait: u32,
     state: Mutex<State>,
 }
@@ -27,24 +28,48 @@ struct State {
     first_stop: Option<Instant>,
     phase: &'static str,
     failure: Option<&'static str>,
+    notify: Option<crate::systemd_notify::Publisher>,
+}
+/// Auxiliary notifier lifetime; no instance/custody ownership.
+#[must_use = "keep the notifier alive through service shutdown"]
+pub struct Notifications {
+    _guard: Option<crate::systemd_notify::Guard>,
 }
 impl Lifecycle {
     pub fn new(stop: Arc<AtomicBool>, wait: u32) -> Arc<Self> {
         Arc::new(Self {
             stop,
+            requested_shutdown: AtomicBool::new(false),
             wait,
             state: Mutex::new(State {
                 first_stop: None,
                 phase: "Starting",
                 failure: None,
+                notify: None,
             }),
         })
+    }
+    /// Signal/operator intent, distinct from internal teardown of a failed start.
+    pub fn request_shutdown(&self) {
+        self.requested_shutdown.store(true, Ordering::Release);
+        self.request_stop();
+    }
+    pub(crate) fn startup_error(&self, error: String) -> Result<()> {
+        if self.requested_shutdown.load(Ordering::Acquire) {
+            self.result()
+        } else {
+            self.request_failure("startup_failed");
+            Err(error.into())
+        }
     }
     pub fn request_stop(&self) {
         let mut state = self.state.lock().expect("lifecycle state");
         state.first_stop.get_or_insert_with(Instant::now);
         state.phase = "Draining";
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(notify) = &state.notify {
+            notify.stopping(state.failure.is_some(), state.first_stop.unwrap(), self.wait);
+        }
     }
     /// First failure and first shutdown deadline survive subsequent stop/drop.
     /// Reasons are constant nonsecret stage codes, never raw errors or paths.
@@ -54,6 +79,37 @@ impl Lifecycle {
         state.first_stop.get_or_insert_with(Instant::now);
         state.phase = "Draining";
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(notify) = &state.notify {
+            notify.stopping(true, state.first_stop.unwrap(), self.wait);
+        }
+    }
+    /// Called only for the daemon invocation, before runtime/worker threads.
+    pub fn notifications_from_environment(&self) -> Notifications {
+        self.notifications_to(std::env::var_os("NOTIFY_SOCKET"))
+    }
+    pub(crate) fn notifications_to(&self, endpoint: Option<std::ffi::OsString>) -> Notifications {
+        let guard = crate::systemd_notify::start(endpoint);
+        let mut state = self.state.lock().expect("lifecycle state");
+        assert!(state.notify.is_none(), "one daemon notifier");
+        if let Some(guard) = &guard {
+            if let Some(start) = state.first_stop {
+                guard.publisher.stopping(state.failure.is_some(), start, self.wait);
+            }
+            state.notify = Some(guard.publisher.clone());
+        }
+        Notifications { _guard: guard }
+    }
+    /// Preserve errors that occur before Worker exists as well as later failures.
+    pub fn service_finished(&self, failed: bool) {
+        if failed { self.request_failure("service_failed"); } else { self.request_stop(); }
+    }
+    /// Caller has activated listeners and received all worker-ready acknowledgements.
+    pub(crate) fn ready(&self) -> bool {
+        let mut state = self.state.lock().expect("lifecycle state");
+        if state.first_stop.is_some() || self.stop.load(Ordering::Relaxed) { return false; }
+        state.phase = "Running";
+        if let Some(notify) = &state.notify { notify.ready(); }
+        true
     }
     pub(crate) fn result(&self) -> Result<()> {
         match self.state.lock().expect("lifecycle state").failure {
@@ -265,7 +321,7 @@ impl Server {
                                 }
                                 thread_guard.validate()?;
                                 if r.command == "stop" {
-                                    thread_state.request_stop();
+                                    thread_state.request_shutdown();
                                 }
                                 let snapshot = thread_state.snapshot(&identity);
                                 stream.write_all(&serde_json::to_vec(&snapshot)?)?;
@@ -549,4 +605,18 @@ mod tests {
         assert!(!clean.snapshot("test").failed());
         assert!(clean.result().is_ok());
     }
+    #[test]
+    fn cleanup_stop_cannot_hide_a_startup_error_but_requested_cancel_can_be_clean() {
+        let failed = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
+        failed.request_stop(); // Constructor cleanup, not operator intent.
+        assert!(failed.startup_error("reader startup failed".into()).is_err());
+        assert!(failed.result().is_err());
+        let cancelled = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
+        cancelled.request_shutdown();
+        cancelled.request_stop(); // Cleanup cannot reset the first deadline.
+        assert!(cancelled.startup_error("startup cancelled".into()).is_ok());
+        cancelled.request_failure("real_failure");
+        assert!(cancelled.startup_error("startup cancelled".into()).is_err());
+    }
+
 }

@@ -147,7 +147,7 @@ fn supervise(
         channel.set_read_timeout(Some(Duration::from_secs(3)))?;
         instance.prepare_workers()?;
         let mut child = Supervised(
-            Command::new(std::env::current_exe()?)
+            crate::systemd_notify::child(Command::new(std::env::current_exe()?))
                 .arg(mode)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

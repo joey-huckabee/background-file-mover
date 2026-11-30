@@ -468,26 +468,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(AtomicBool::new(false)),
         config.shutdown_wait_seconds,
     );
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-            let terminate_stop = lifecycle.clone();
-            tokio::spawn(async move {
-                while terminate.recv().await.is_some() {
-                    terminate_stop.request_stop();
-                }
-            });
-            let signal_stop = lifecycle.clone();
-            tokio::spawn(async move {
-                while tokio::signal::ctrl_c().await.is_ok() {
-                    signal_stop.request_stop();
-                }
-            });
-            file_mover::ingress::serve_configured(config, lifecycle).await
-        })
+    let notifications = lifecycle.notifications_from_environment();
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let mut terminate =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                let terminate_stop = lifecycle.clone();
+                tokio::spawn(async move {
+                    while terminate.recv().await.is_some() {
+                        terminate_stop.request_shutdown();
+                    }
+                });
+                let signal_stop = lifecycle.clone();
+                tokio::spawn(async move {
+                    while tokio::signal::ctrl_c().await.is_ok() {
+                        signal_stop.request_shutdown();
+                    }
+                });
+                file_mover::ingress::serve_configured(config, lifecycle.clone()).await
+            })
+    })();
+    lifecycle.service_finished(result.is_err());
+    drop(notifications);
+    result
 }
 
 fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Error>> {

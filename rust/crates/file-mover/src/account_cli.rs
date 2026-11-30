@@ -352,7 +352,7 @@ impl Helper {
             Action::Change => "--admin-password-change",
             Action::Status => "--admin-account-status",
         };
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = crate::systemd_notify::child(Command::new(std::env::current_exe()?))
             .arg("--internal-admin-account-worker")
             .arg(flag)
             .arg(path)
