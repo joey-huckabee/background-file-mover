@@ -1,10 +1,20 @@
-# Candidate native Rust unit, not a qualified production deployment policy.
+# Candidate native Rust unit: notify/watchdog/restart acceptance PENDING.
+# Do not install/enable until both pinned manager profiles and history gate pass.
 # Replace installation, user, group and config placeholders before installation.
 [Unit]
 Description=Background File Mover (Rust prototype)
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=0
+WatchdogSec=120
+RestartSec=5
+# Common v228 spelling/location; modern parser compatibility must be qualified.
+StartLimitInterval=300
+StartLimitBurst=3
+StartLimitAction=none
+LimitCORE=0
 StandardError=journal
 SyslogLevelPrefix=yes
 User=@SERVICE_USER@
@@ -15,8 +25,8 @@ KillMode=control-group
 SendSIGKILL=no
 # For the default 60-second mover budget. Set above your configured budget.
 TimeoutStopSec=75
-# Activation/retry remains explicit until the shipping policy is qualified.
-Restart=no
+# Qualified candidate only; every restart still passes instance/worker exclusion.
+Restart=on-failure
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 UMask=0077

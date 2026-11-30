@@ -443,3 +443,179 @@ snapshot is NoActiveOwner during 12.344/12.672 seconds of observation. Explicit
 reset-failed/start then recovers the original recording. This finite result does
 not promise automatic recovery, qualify a saturated rate limiter, or test managed
 startup after a changed/free listener; keep remaining shipping policy open.
+
+## 14. Notify/watchdog/restart candidate acceptance (PR 3; results pending)
+
+This is a new suite, not a rewrite of the historical sections above. The common
+candidate in `scripts/bundle/file-mover.service.in` now configures Type=notify,
+NotifyAccess=main, watchdog 120 s, restart-on-failure/5 s, three starts per 300 s
+using the old **[Service]** spellings, unlimited startup time, LimitCORE=0 and
+the existing no-final-SIGKILL/control-group policy. **It is not qualified for
+installation or activation until this acceptance is executed and reviewed.**
+No installer enables it. All FR gates, vendor-host/deployment and production-NFS
+limits remain open. Ordinary SLES application CI does not test manager behavior.
+
+Run only on the already-authorized local WSL/Podman VM. The 228 profile uses the
+unchanged 2026-10-18 nonce-owned cgroup bootstrap from sections 1–6; there is no
+new permission to migrate VM processes, change a host unit, install/enable a real
+service, or change a host sysctl. The modern profile uses a private cgroup
+namespace, never the 228 host bootstrap. `/proc/sys` is bound read-only in both
+new-suite containers to prevent manager boot helpers changing global VM values.
+The real manager notify socket is bind-mounted only into its disposable SLES
+RootDirectory; nothing borrows a real host manager's socket.
+
+Prerequisites: use the existing cached approved 228 images/helpers and two
+**PASSED**, exact-source production and nfs-qualification gate directories. The
+runner validates all source bytes, pins and each debug/release executable hash;
+it does not compile Rust or download/rebuild application artifacts. Run gates
+sequentially before this lab. Do not run another legacy-hierarchy lab alongside
+it. A piped `core_pattern` fails preflight before manager startup: LimitCORE=0
+alone cannot enforce collector privacy. Obtain the separately required privacy
+approval rather than changing kernel core settings to make a run pass.
+
+From the WSL repository root, set paths to the two existing gate directories:
+
+```sh
+ProductionGate=rust/validation/REPLACE_WITH_PASSED_PRODUCTION_GATE
+QualificationGate=rust/validation/REPLACE_WITH_PASSED_QUALIFICATION_GATE
+```
+
+One command for the pinned **228** manager:
+
+```sh
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap
+```
+
+One command for the **modern** manager (first construction of its test fixture):
+
+```sh
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture
+```
+
+Omit `--build-modern-fixture` on subsequent runs to reuse the frozen image. This
+flag builds **only a manager test image**, may download official RPMs/image
+layers, and never compiles Rust. Allow roughly 30–60 minutes per complete matrix
+and substantial temporary disk space for four 10K256 databases and retained
+pre-clear/final copies. It is finite but is not a 60-second CI test. Nothing is
+run in the cloud worker. Keep every failed/interrupted report; do not relabel it.
+
+### Exact new modern fixture
+
+The new file is `scripts/systemd/Containerfile.modern`. Its official Fedora
+Rawhide amd64 base is
+`quay.io/fedora/fedora@sha256:b2c3801cd30486a10b95a6cc8e1de0d4b5f41d0bca5527569ddc76638551f838`,
+resolved 2026-11-30 from the official Fedora index
+`sha256:7b567d5ce86445b47e894ca43a66c7791bd8188722d8f38f0adccfe5cbe7716f`.
+[Official registry manifest](https://quay.io/v2/fedora/fedora/manifests/rawhide)
+and [Fedora package spec](https://src.fedoraproject.org/rpms/systemd/raw/rawhide/f/systemd.spec)
+are the primary lookup sources. The queried spec says 263 prerelease; that is
+**not** a claim that this fixture has built or booted. The image construction and
+runtime both refuse a manager version below 262. The actual full version and
+systemd RPM NEVRA remain pending the local build/run.
+
+The SLES application root keeps the existing approved digest. RPM resolution
+occurs only at fixture construction, so this is not a reproducible-package-build
+claim. Freeze/reuse the resulting local image, and retain its content-addressed
+image ID, layer IDs, complete RPM inventory, official base label and observed
+manager version. The runner executes the **immutable derived image ID**, not its
+mutable local tag. Qualification labels apply only to that retained exact
+profile; rebuilding with newer RPMs is a different profile requiring acceptance.
+The new image omits weak-dependency installation and masks kernel/sysctl, device,
+clock, random-seed, remount and core-collector boot helpers inside that disposable
+image. The lab does not apply those masks to the VM or any real host. The
+historical Debian 252 image is neither the modern target nor modern evidence.
+
+### Matrix and required evidence
+
+The same eight case kinds run in debug and release qualification artifacts on
+**each** manager. Production debug/release also run stop/restart, rate-limit,
+load and history cases; the four injected-fault kinds are recorded separately
+as NOT_RUN for production, never credited as successful production no-ops.
+A complete successful report therefore has **24 executed case records**, plus
+eight declared production fault omissions, per manager.
+
+| Case | Required observation / fixture control | 228 | Modern |
+|---|---|---|---|
+| Pre-READY failure and stop | Bad startup exits 1; exactly one failure STOPPING receipt, no READY. Existing enrollment_read pause proves stop-before-READY, clean exit 0 and no later READY. | PENDING | PENDING |
+| STOPPING/restart policy | Move only the owned fixture's original instance.lock name, causing a real guard-invalid error stop/1; restore the same object before restart. Capture STOPPING, replacement PID and preserved data. Clean stop/0 stays stopped beyond RestartSec. Never do this on real state. | PENDING | PENDING |
+| Watchdog abort/reconciliation | Pause an in-flight copy in qualification mode, SIGSTOP the exact coordinator, observe Result=watchdog and SIGABRT/6, resume only that owned stopped PID if needed for its pending abort, require old main/child exit before replacement and original-state attempt-2 recovery. **WatchdogSec=8 is an explicit disposable fixture override**, not the default profile or an API timeout. PR 2 independently exercises frozen component probes. | PENDING | PENDING |
+| Frozen child, live supervisor | Existing copy pause plus SIGSTOP only the child for 150 s under the **120/30/60** profile; continued WATCHDOG receipts, degraded STATUS, same live main, release/CONT and commit. Not a hard-NFS outage. | PENDING | PENDING |
+| Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. | PENDING | PENDING |
+| Load | Six simultaneous paced completed-job replayers plus status/health polls for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. This manager lab is separate from the Rust sustained late-file test. | PENDING | PENDING |
+| Incomplete stop | Qualification shutdown_drain with app wait 2/fixture manager timeout 8: ShutdownIncomplete/2, old PID/epoch survives, restart cannot change it; release and confirm actual exit. Original application deadline is never reset. | PENDING | PENDING |
+| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. | PENDING | PENDING |
+
+For every executed case keep parser stdout/stderr, rendered unit, effective
+systemctl settings, manager debug notification receipts, final Result,
+ExecMainCode/ExecMainStatus, journals, identity/no-capability/libc checks and
+cleanup results. Fail on unknown/ignored directives. Deprecation warnings remain
+in evidence, rather than being deleted. The modern manager must show that the
+old [Service] StartLimit names really yield 300 s/3; the modern-only canonical
+[Unit] form is verified and inspected **but never started**, and is not shipped.
+Readiness must be a manager READY receipt plus service health, not Type=simple
+active state or a console line. Failed setup, missing receipts, incomplete
+cleanup or any failed case prevents PASSED.
+
+### History fixture, authentication and freshness proof
+
+The host Python stdlib seeds **only the closed, freshly initialized Case database
+copied into the new run's validation directory**, preserving its schema,
+instance/source enrollment and original state. It uses the existing Rust 10K256
+regression's synthetic claim identity/size shape and the seven-vector-tested UUID
+request framing; these identities never authorize payload effects. All jobs are
+settled Cancelled. No physical 2,560,000-file tree is created. A pristine copy is
+kept; a damaged final-job control is tested first, then the pristine data is
+restored only while there is no active owner.
+
+Private local CA/server credentials and an application account are disposable.
+The account password travels through explicit --stdin, never argv/environment.
+The manager's existing OpenSSL client uses `-quiet`, verified fixture CA, TLS1.2
+and ALPN http/1.1 to the fixture's separate admin HTTPS listener. No private key,
+password, verifier, cookie, CSRF or confirmation token enters reports. This is
+not independent TLS-client or production authentication qualification. The
+32-job clear batches use the real sign-in, selection confirmation and online
+admin action/writer path under existing limits, with no offline clear/VACUUM or
+second writable connection while the daemon is running.
+
+The runtime exposes aggregate stale status rather than raw writer timestamps.
+The harness records conservative **writer-checkpoint intervals**, not invented
+exact internal times. Each successful confirmation performs fresh writer-side
+instance/high-water reads (`admin::instance_scope`, `retry_scope_response`);
+each successful clear also goes through the writer. The SQLite owner pulses its
+probe at dispatch entry before executing those calls. Therefore at least one
+actual writer pulse lies within each measured successful request interval
+`[s_i,e_i]`. For consecutive serial intervals, the true pulse gap is bounded by
+`e_(i+1) - s_i`. If every such bound is below 60 s, intervening unobserved writer
+pulses can only reduce the actual maximum gap. The first confirmation precedes
+the first clear, and a final fresh confirmation follows completion, bracketing
+the whole online-clear window. The report retains every interval and the maximum
+upper bound. Additional stale STATUS, watchdog expiry, skipped clear or failed
+display read still fails. Startup validation/reader readiness duration is recorded
+as a combined external duration; it is not an invented breakdown of internal
+phases. No before-READY 60-second startup deadline is introduced.
+
+### Evidence and current limits
+
+| Evidence item | Current result |
+|---|---|
+| PR 2's four fake-manager watchdog API tests | Coordinator confirms all four ran in debug/release nfs-qualification artifacts; manager behavior is not established by those tests. |
+| Common candidate 228 parser/effective settings and complete matrix | PENDING LOCAL RUN; no qualification claim |
+| Modern derived image ID, manager version and systemd RPM | PENDING LOCAL BUILD/RUN |
+| Modern legacy-alias/canonical comparison and complete matrix | PENDING LOCAL RUN; no qualification claim |
+| Both managers, all mandatory records, final cleanup and independent review | PENDING; candidate not enabled/qualified |
+
+Unpinned WSL manager runs are development evidence only. A passed pinned manager
+profile would qualify only that manager/package/image plus pinned SLES application
+userspace on the recorded modern VM kernel. It would not qualify the vendor's
+SLES systemd RPM, native SLES kernel/cgroup setup, NAS RPC settlement/power-loss,
+production NFS, arbitrary hardware, shipping or host core-collector policy.
+
+In **parallel-file delivery**, the parent polls scoped thread exits. A hang in a
+file thread's own non-child work can therefore remain **degraded rather than
+stale** while the parent supervisor lives; separate writer/other component probes
+still apply. This shares the intentional arbitrary-storage-stall limitation.
+Neither no-abort nor a TCP close proves rollback or cancellation. Preserve
+original state/certificates and wait for actual exit; no adoption or stale-lock
+repair follows from a timeout. CTL-011 and CTL-012 stay Open pending evidence
+review. The runner restores/releases owned faults and uses existing nonce-only
+cgroup cleanup; it never silently resets controllers or broadens the bootstrap.

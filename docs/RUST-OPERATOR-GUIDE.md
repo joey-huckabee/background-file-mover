@@ -1187,6 +1187,36 @@ reusable, with no new recorder polling duty. Read actual prompt/surviving-worker
 outcomes. Fresh/destination-side/later startup, actual mount/security/systemd and
 delayed NAS effects remain unqualified; production NFS/deletion stay disabled.
 
+## Notify/watchdog candidate (acceptance pending)
+
+The candidate unit now configures Type=notify/NotifyAccess=main, WatchdogSec=120,
+Restart=on-failure/RestartSec=5, three starts per 300 s using the common v228
+[Service] names, TimeoutStartSec=0 and LimitCORE=0. It keeps unit-scoped
+control-group signals, SendSIGKILL=no and existing restrictions. **Do not
+install/start/enable this candidate until both pinned manager matrices and the
+10,000-job/256-file history gate pass and are reviewed, and target core privacy
+and host activation are separately authorized.** Actual run results remain
+pending in the [lifecycle lab](SYSTEMD-LIFECYCLE-LAB.md#14-notifywatchdogrestart-candidate-acceptance-pr-3-results-pending).
+The assumed watchdog-on policy applies only to the qualified candidate.
+
+READY follows actual startup; STOPPING ends feeding. A clean operator/signal stop
+exits 0 and does not trigger on-failure restart. Error stop exits 1; a watchdog
+abort uses SIGABRT and the manager restart policy. After three starts in 300 s,
+inspect the unit's Result, journal and local --status, preserve original
+state/certificates, correct the cause and follow the qualified operator reset
+procedure. RestartSec never authorizes bypassing a surviving owner or worker;
+ShutdownIncomplete still requires actual exit. No lock/epoch/socket deletion or
+worker adoption is a recovery instruction.
+
+Progress is supervisor liveness, not throughput. A slow storage child with its
+supervisor polling remains degraded. In parallel-file delivery, a hang in a
+scoped file thread's own non-child work can also remain degraded while its
+parent polls; the separate writer and other required probes still apply. No
+watchdog/TCP result proves rollback. A piped core collector needs its own privacy
+approval; LimitCORE=0 alone is insufficient. No real host unit or core setting
+is changed by the lab. Unpinned WSL manager runs are development-only, and
+ordinary SLES application CI does not qualify manager behavior.
+
 ## Controlled manual/systemd coordination evidence
 
 The [step-by-step lifecycle lab guide](SYSTEMD-LIFECYCLE-LAB.md) explains the
@@ -1200,7 +1230,7 @@ userspace and local state/payload. It is not an installation recipe or native
 SLES-manager support declaration. Manual and managed operation share the same
 configuration and state; both must preserve the guard and worker records.
 
-`Type=simple` active status is not application readiness. Confirm `/healthz` and
+In that historical `Type=simple` lab, active status was not application readiness. Confirm `/healthz` and
 use the local `--status` controller for ownership/shutdown state. A second start
 may report an occupied REST port before reaching the guard; this does not grant
 permission to change state directories or remove guard files. The fixture also

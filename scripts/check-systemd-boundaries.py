@@ -19,13 +19,21 @@ def main():
     parser.add_argument('gate', type=Path)
     parser.add_argument('--qualification-gate', type=Path, required=True)
     parser.add_argument('--connection', default='podman-machine-default-root')
-    parser.add_argument('--manager', choices=['252', '228'], default='252')
+    parser.add_argument('--manager', choices=['252', '228', 'modern'], default='252')
     parser.add_argument('--allow-host-cgroup-bootstrap', action='store_true')
     parser.add_argument('--nfs', action='store_true', help='Enable qualification-only actual hard-NFS/systemd cases')
     parser.add_argument('--nfs-suite', choices=['stop-death', 'restart'], default='stop-death',
                         help='Select the finite hard-NFS lifecycle matrix; restart has two cases')
+    parser.add_argument('--suite', choices=['historical', 'notify'], default='historical')
+    parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
     legacy = args.manager == '228'
+    if args.manager == 'modern' and args.suite != 'notify':
+        parser.error('modern is reserved for --suite notify')
+    if args.suite == 'notify' and (args.manager == '252' or args.nfs):
+        parser.error('notify requires 228 or modern, with local disposable storage only')
+    if args.build_modern_fixture and args.manager != 'modern':
+        parser.error('--build-modern-fixture requires --manager modern')
     if legacy and not args.allow_host_cgroup_bootstrap:
         parser.error('228 bootstrap requires explicit approval and --allow-host-cgroup-bootstrap')
     if args.allow_host_cgroup_bootstrap and not legacy:
@@ -56,6 +64,8 @@ def main():
                   qualification_gate=gates[1].name, cases=[], cleanup_errors=[],
                   scope='systemd 252 manager outside pinned SLES root; local payload/state only; no native SLES-systemd, hard-NFS/systemd, reboot, persistence or authorization-policy approval')
     record['manager_profile'] = args.manager
+    record['suite'] = args.suite
+    record['qualification_basis'] = 'pinned-profile-only; acceptance pending until all mandatory records pass'
     record['broader_bootstrap_acknowledged'] = args.allow_host_cgroup_bootstrap
     record['nfs_requested'] = args.nfs
     record['nfs_suite'] = args.nfs_suite if args.nfs else None
@@ -97,6 +107,16 @@ def main():
         return raw(prefix() + ['setpriv', '--no-new-privs', 'chroot',
                     '--userspec=' + (user or '0:0'), '/sles', '/bin/sh', '-eu', '-c', script], check)
 
+    def stdin_exec(script, payload, user='1000:1000', manager=False):
+        # Secrets are stdin only; never interpolate payload into argv/logs.
+        command = (prefix(user) + ['/bin/sh', '-eu', '-c', script] if manager else
+                   prefix() + ['setpriv', '--no-new-privs', 'chroot', '--userspec=' + user,
+                               '/sles', '/bin/sh', '-eu', '-c', script])
+        result = subprocess.run(engine + command, input=payload, capture_output=True, timeout=1200)
+        if result.returncode:
+            raise RuntimeError('private fixture input command failed (output withheld)')
+        return result.stdout
+
     def popen(arguments, name):
         if legacy and arguments[:2] == ['exec', client] and arguments[2] != '/usr/local/libexec/enter-228.sh':
             arguments = prefix() + arguments[2:]
@@ -129,8 +149,31 @@ def main():
             record['scope'] = 'Approved 228-equivalent bootstrap; four selected managed stop/death hard-NFS copy cases; distinct tmpfs-backed exports on one controlled server; local state; pinned SLES service userspace. No exact SLES RPM/kernel, independent NAS, RPC settlement, power loss, actual account policy or production NFS/deletion qualification.'
             if args.nfs_suite == 'restart':
                 record['scope'] = 'Approved 228-equivalent bootstrap; two selected incomplete-stop/repeated-start/quiet-window/restoration cases at hard-NFS mid-copy; distinct exports on one controlled server, local state and pinned SLES service userspace. Finite restart observations only; no exact SLES RPM/kernel, independent NAS, RPC settlement, power loss, actual account/persistence or production NFS/deletion qualification.'
-        image = 'localhost/background-file-mover-systemd228-approved' if legacy else 'localhost/background-file-mover-systemd'
+        if args.build_modern_fixture:
+            raw(['build', '--platform=linux/amd64', '-t', 'localhost/background-file-mover-systemd-modern',
+                 '-f', str(ROOT / 'scripts/systemd/Containerfile.modern'), str(ROOT / 'scripts/systemd')], timeout=1200)
+        image = ('localhost/background-file-mover-systemd228-approved' if legacy else
+                 'localhost/background-file-mover-systemd-modern' if args.manager == 'modern' else
+                 'localhost/background-file-mover-systemd')
         record['image'] = json.loads(raw(['image', 'inspect', image]).stdout)[0]
+        # All executions use the immutable local image ID, never the mutable tag.
+        image = record['image']['Id']
+        if args.manager == 'modern':
+            pin = 'quay.io/fedora/fedora@sha256:b2c3801cd30486a10b95a6cc8e1de0d4b5f41d0bca5527569ddc76638551f838'
+            assert record['image']['Config']['Labels']['file-mover.manager-base'] == pin
+            record['official_manager_base'] = pin
+            record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
+        if args.suite == 'notify':
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'nfs_fixture_contract.py',
+                     'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
+            for name in names:
+                record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
+        if args.suite == 'notify':
+            pattern = raw(['run', '--rm', '--network=none', '--cap-drop=all', '--cgroupns=private',
+                           image, '/bin/cat', '/proc/sys/kernel/core_pattern']).stdout.strip()
+            record['core_policy'] = dict(pattern=pattern, limit_core=0, changed=False)
+            if pattern.startswith('|'):
+                raise RuntimeError('Piped core collector requires separately approved privacy policy before watchdog-abort tests; no host policy was changed')
         if legacy:
             base = json.loads(raw(['image', 'inspect', 'localhost/background-file-mover-systemd228']).stdout)[0]
             record['fixture_base_image'] = base
@@ -143,6 +186,10 @@ def main():
             if 'name=systemd' in before.stdout:
                 raise RuntimeError('Refusing existing legacy hierarchy before creating a fixture')
         record['container_arguments'] = ['--systemd=always', '--cgroupns=' + ('host' if legacy else 'private'), '--privileged', '--network=none']
+        if args.suite == 'notify':
+            # No new host sysctl boundary: prevent normal manager boot helpers
+            # from changing VM-global values (not namespaced, e.g. core_pattern).
+            record['container_arguments'].append('--mount=type=bind,source=/proc/sys,destination=/proc/sys,readonly')
         if args.nfs:
             from systemd_nfs import Lab
             lab = Lab(raw, record)
@@ -154,17 +201,24 @@ def main():
         client = raw(['create', *record['container_arguments'], *(['--env=FILE_MOVER_CGROUP_OWNER=' + owner] if legacy else []), image]).stdout.strip()
         record['container'] = client
         raw(['start', client])
-        for _ in range(40):
-            ready = host('systemctl show --property=Version' + ('' if legacy else ' --value'), check=False)
+        boot_until = time.monotonic() + (120 if args.suite == 'notify' else 60)
+        for _ in range(480 if args.suite == 'notify' else 40):
+            assert time.monotonic() < boot_until, 'manager boot deadline expired'
+            ready = host('systemctl show --property=Version' + ('' if legacy else ' --value'), check=False,
+                         timeout=5 if args.suite == 'notify' else 45)
             if ready.returncode == 0:
                 break
             time.sleep(.25)
         else:
             raise RuntimeError('systemd manager did not start')
         record['manager_version'] = ready.stdout.strip().removeprefix('Version=')
-        assert record['manager_version'].startswith('228' if legacy else '252')
+        if args.manager == 'modern':
+            import re
+            assert int(re.match(r'^[0-9]+', record['manager_version'])[0]) >= 262
+        else:
+            assert record['manager_version'].startswith('228' if legacy else '252')
         record['manager_os'] = host('cat /etc/os-release').stdout
-        record['manager_packages'] = host('rpm -qa | sort' if legacy else 'dpkg-query -W').stdout.splitlines()
+        record['manager_packages'] = host('rpm -qa | sort' if legacy or args.manager == 'modern' else 'dpkg-query -W').stdout.splitlines()
         record['manager_glibc'] = host('getconf GNU_LIBC_VERSION').stdout.strip()
         if legacy:
             assert 'VERSION_ID="42.3"' in record['manager_os']
@@ -172,6 +226,9 @@ def main():
             record['service_account'] = host('getent passwd mover; getent group mover; id mover').stdout
             assert host('id -u mover; id -g mover').stdout.splitlines() == ['1000', '1000']
         record['kernel'] = host('uname -r').stdout.strip()
+        if args.suite == 'notify':
+            record['machine'] = host('uname -m').stdout.strip()
+            assert record['machine'] == 'x86_64', 'native x86_64 Podman VM required for pinned SLES artifacts'
         record['cgroups'] = host('cat /proc/1/cgroup; stat -f -c %t /sys/fs/cgroup' + (' /sys/fs/cgroup/systemd' if legacy else '')).stdout.splitlines()
         assert record['cgroups'][-1] == ('27e0eb' if legacy else '63677270')
         assert host('cat /proc/1/comm').stdout.strip() == 'systemd'
@@ -190,6 +247,11 @@ def main():
                 assert digest == record['driver_sha256']['systemd/' + helper_name]
                 record['executed_helper_sha256'][helper_name] = digest
         host('mount -t proc proc /sles/proc; mount --rbind /dev /sles/dev')
+        if args.suite == 'notify':
+            # RootDirectory must see this manager's real borrowed notify socket.
+            # This bind is confined to the disposable container's mount namespace.
+            host('mkdir -p /sles/run/systemd; test -S /run/systemd/notify; touch /sles/run/systemd/notify; mount --bind /run/systemd/notify /sles/run/systemd/notify')
+            record['notify_socket_bind'] = '/run/systemd/notify -> /sles/run/systemd/notify (fixture only)'
         record['service_os'] = execute('cat /etc/os-release').stdout
         record['service_glibc'] = execute('getconf GNU_LIBC_VERSION').stdout.strip()
         assert record['service_glibc'] == 'glibc 2.22' and 'VERSION_ID="12.5"' in record['service_os']
@@ -214,8 +276,9 @@ def main():
         from systemd_runtime import exercise
         run_runtime(run, execute, spawn, lab.restore if lab else lambda: None, lab.server if lab else None,
                     output, client, hashes, record['cases'],
-                    case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab))
-        expected = (2 if args.nfs_suite == 'restart' else 4) if lab else 10
+                    case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab,
+                        **({'copy': run, 'stdin_exec': stdin_exec} if args.suite == 'notify' else {})))
+        expected = 24 if args.suite == 'notify' else (2 if args.nfs_suite == 'restart' else 4) if lab else 10
         assert len(record['cases']) == expected and all(c['passed'] for c in record['cases'])
         record['status'] = 'PASSED'
     except Exception as error:

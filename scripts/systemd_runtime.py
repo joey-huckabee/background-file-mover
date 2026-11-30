@@ -5,7 +5,11 @@ import time
 import traceback
 
 
-def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None):
+def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, **notify_helpers):
+    if report.get('suite') == 'notify':
+        from systemd_acceptance import exercise as notify
+        return notify(Case, host, execute, spawn, popen, output, client, report,
+                      nfs_lab=nfs_lab, **notify_helpers)
     legacy = report.get('manager_profile') == '228'
     template_name = 'file-mover-228.service.in' if legacy else 'file-mover.service.in'
     template = (Path(__file__).parent / 'systemd' / template_name).read_text(encoding='utf-8')

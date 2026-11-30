@@ -713,6 +713,38 @@ are removed. Their owner progress probes remain; the tested claim/writer faults
 and existing child copy pause remain. No candidate unit, API deadline, action
 serialization or shutdown-exclusion policy changes in this follow-up.
 
+## PR 3 submitted: common unit and real-manager harness (results pending)
+
+The common candidate now contains the specified notify/watchdog/restart policy;
+it is **not qualified for installation or activation**. Both pinned profile
+matrices, history acceptance, evidence review and separately approved target
+core privacy remain prerequisites. Run commands, exact new Fedora image base,
+package/image-freeze policy, case overrides, limits and pending result tables
+are in [the extended lifecycle lab](SYSTEMD-LIFECYCLE-LAB.md#14-notifywatchdogrestart-candidate-acceptance-pr-3-results-pending).
+The 228 bootstrap helpers are reused unchanged; no broader host-cgroup authority
+or real host unit/sysctl change is introduced. Ordinary SLES CI and unpinned WSL
+manager runs do not substitute for either pinned profile.
+
+The history harness measures successful fresh writer-side confirmation/clear
+request intervals and computes a **conservative upper bound** on writer probe
+checkpoint gaps, rather than claiming unexposed exact internal timestamps.
+The writer pulses at command dispatch entry; every such successful request
+therefore encloses an actual checkpoint. Consecutive serial intervals bound the
+inter-checkpoint gap by end(next)-start(previous). Confirmations bracket all
+online clear work, and every bound must stay below 60 seconds, with display
+polling, continuing watchdog receipts, no stale status and exact cleared counts.
+This proves the required freshness inequality without runtime telemetry or a
+new Store path; the lab records the full method and intervals for review.
+Startup writer validation plus reader readiness is externally timed together;
+no unmeasured per-phase breakdown is reported.
+
+**Parallel-delivery limitation:** a scoped file thread hung in non-child work
+can remain degraded while the parent supervisor polls its exit. This is not
+proof that every file-thread logic hang is detected; separate writer and other
+critical-loop freshness still apply. The four PR 2 watchdog API regressions
+are confirmed executed in debug/release nfs-qualification artifacts; they are
+not real-manager acceptance. CTL-011 and CTL-012 stay Open.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
@@ -725,7 +757,7 @@ may revise the assumptions later.
 | Decision | Recommendation / assumed answer | Trade-off / alternative |
 |---|---|---|
 | Default `WatchdogSec` | **Assumed answer:** 120 seconds, heartbeat every 30 seconds, freshness 60 seconds. | Conservative control-loop slack; detection can approach 180 seconds from last progress. Shorter values need target/load evidence. |
-| Watchdog enabled by default? | **Assumed answer:** Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain the current unit unchanged. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
+| Watchdog enabled by default? | **Assumed answer:** Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain installed/active units unchanged; the unqualified candidate template configures the profile for PR 3 acceptance only. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
 | `RestartSec` | **Assumed answer:** 5 seconds. | Avoid rapid churn; recovery is delayed slightly. Delay never substitutes for worker exclusion. |
 | Start-rate limits | **Assumed answer:** Three starts in 300 seconds, `StartLimitAction=none`. | Persistent faults stop automatic recovery and need operator inspection; larger limits cause more churn. No reboot action. |
 | Watchdog signal | **Assumed answer:** Keep v228's fixed and modern's default SIGABRT by omitting WatchdogSignal; `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Modern can configure it, but doing so breaks this common 228 unit; a different signal requires a separate policy/template decision. Abrupt interruption requires original-state reconciliation. |
