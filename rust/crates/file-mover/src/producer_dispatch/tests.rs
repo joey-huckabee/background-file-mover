@@ -160,7 +160,9 @@ fn assert_http_retry_hint(reply: &Response, delay: Option<u64>) {
     let runtime = runtime();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let (server, _) = listener.accept().unwrap();
     server.set_nonblocking(true).unwrap();
     runtime.block_on(async {
@@ -171,17 +173,22 @@ fn assert_http_retry_hint(reply: &Response, delay: Option<u64>) {
             reply,
             Some("550e8400-e29b-41d4-a716-446655440000".into()),
             true,
-        ).await;
+        )
+        .await;
     });
     let mut bytes = Vec::new();
     client.read_to_end(&mut bytes).unwrap();
     let end = bytes.windows(4).position(|b| b == b"\r\n\r\n").unwrap();
     let head = std::str::from_utf8(&bytes[..end]).unwrap();
     assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
-    let hints: Vec<_> = head.lines().filter_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.eq_ignore_ascii_case("retry-after").then(|| value.trim())
-    }).collect();
+    let hints: Vec<_> = head
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("retry-after")
+                .then(|| value.trim())
+        })
+        .collect();
     let body: serde_json::Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
     assert_eq!(body["error"], reply.error.unwrap());
     assert_eq!(body["retry_after_seconds"], serde_json::json!(delay));
