@@ -40,6 +40,15 @@ fn expire_replies(work: Vec<Work>) {
 pub(crate) struct Exit(Handle);
 impl Drop for Exit {
     fn drop(&mut self) {
+        if !self
+            .0
+            .0
+            .lifecycle
+            .stop
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.0.0.lifecycle.request_failure("claim_thread_exited");
+        }
         self.0.stop();
     }
 }

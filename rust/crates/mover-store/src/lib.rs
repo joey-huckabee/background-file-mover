@@ -26,6 +26,8 @@ pub use deletions::{
 };
 pub use private_leftovers::{PRIVATE_LEFTOVERS, PrivateLeftover};
 pub use source_cleanups::{CleanupWork, SourceCleanupView, backoff_seconds};
+mod pre_effect_retry;
+pub use pre_effect_retry::retry_pre_effect;
 mod problems;
 mod replay_hint;
 pub use cancellations::{CancelOutcome, CancelState, Cancellation};

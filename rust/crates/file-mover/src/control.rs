@@ -26,6 +26,7 @@ pub struct Lifecycle {
 struct State {
     first_stop: Option<Instant>,
     phase: &'static str,
+    failure: Option<&'static str>,
 }
 impl Lifecycle {
     pub fn new(stop: Arc<AtomicBool>, wait: u32) -> Arc<Self> {
@@ -35,6 +36,7 @@ impl Lifecycle {
             state: Mutex::new(State {
                 first_stop: None,
                 phase: "Starting",
+                failure: None,
             }),
         })
     }
@@ -43,6 +45,23 @@ impl Lifecycle {
         state.first_stop.get_or_insert_with(Instant::now);
         state.phase = "Draining";
         self.stop.store(true, Ordering::Relaxed);
+    }
+    /// First failure and first shutdown deadline survive subsequent stop/drop.
+    /// Reasons are constant nonsecret stage codes, never raw errors or paths.
+    pub(crate) fn request_failure(&self, reason: &'static str) {
+        let mut state = self.state.lock().expect("lifecycle state");
+        state.failure.get_or_insert(reason);
+        state.first_stop.get_or_insert_with(Instant::now);
+        state.phase = "Draining";
+        self.stop.store(true, Ordering::Relaxed);
+    }
+    pub(crate) fn result(&self) -> Result<()> {
+        match self.state.lock().expect("lifecycle state").failure {
+            Some(reason) => {
+                Err(format!("service failure: {reason}; preserve state and inspect").into())
+            }
+            None => Ok(()),
+        }
     }
     pub(crate) fn phase(&self, phase: &'static str) {
         let mut state = self.state.lock().expect("lifecycle state");
@@ -81,7 +100,17 @@ impl Lifecycle {
             shutdown_wait_seconds: Some(self.wait),
             shutdown_remaining_ms: remaining.map(|v| v.as_millis() as u64),
             workers: children(),
-            message: expired.then(|| "shutdown incomplete; restart blocked".into()),
+            message: match state.failure {
+                Some(reason) => Some(format!(
+                    "service failure: {reason}{}",
+                    if expired {
+                        "; shutdown incomplete; restart blocked"
+                    } else {
+                        ""
+                    }
+                )),
+                None => expired.then(|| "shutdown incomplete; restart blocked".into()),
+            },
         }
     }
 }
@@ -105,6 +134,12 @@ pub struct Snapshot {
     pub message: Option<String>,
 }
 impl Snapshot {
+    fn failed(&self) -> bool {
+        self.message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("service failure: "))
+    }
+
     fn local(phase: &str, message: Option<&str>) -> Self {
         Self {
             version: 1,
@@ -244,7 +279,7 @@ impl Server {
                             std::thread::sleep(Duration::from_millis(10))
                         }
                         Err(_) => {
-                            thread_state.request_stop();
+                            thread_state.request_failure("control_listener_failed");
                             break;
                         }
                     }
@@ -380,7 +415,7 @@ pub async fn command(database: &str, stop: bool) -> Result<(Snapshot, bool)> {
         }
     };
     if !stop {
-        let ok = initial.phase != "ShutdownIncomplete";
+        let ok = initial.phase != "ShutdownIncomplete" && !initial.failed();
         return Ok((initial, ok));
     }
     let identity = initial
@@ -398,7 +433,9 @@ pub async fn command(database: &str, stop: bool) -> Result<(Snapshot, bool)> {
         if Instant::now() >= deadline {
             latest.phase = "ShutdownIncomplete".into();
             latest.shutdown_remaining_ms = Some(0);
-            latest.message = Some("shutdown incomplete; restart blocked".into());
+            if !latest.failed() {
+                latest.message = Some("shutdown incomplete; restart blocked".into());
+            }
             return Ok((latest, false));
         }
         let alive = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
@@ -419,8 +456,11 @@ pub async fn command(database: &str, stop: bool) -> Result<(Snapshot, bool)> {
             latest.phase = "Stopped".into();
             latest.shutdown_remaining_ms = Some(0);
             latest.workers.clear();
-            latest.message = None;
-            return Ok((latest, true));
+            let success = !latest.failed();
+            if success {
+                latest.message = None;
+            }
+            return Ok((latest, success));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if let Ok(Ok(s)) = tokio::time::timeout(
@@ -478,5 +518,35 @@ mod tests {
         assert_eq!(s.phase, "ShutdownIncomplete");
         assert_eq!(s.shutdown_remaining_ms, Some(0));
         assert!(process_stamp(std::process::id()).is_some());
+    }
+    #[test]
+    fn error_stop_preserves_first_reason_and_deadline_through_clean_stop() {
+        let lifecycle = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
+        lifecycle.request_failure("cancellation_settlement_failed");
+        let first = lifecycle.state.lock().unwrap().first_stop;
+        lifecycle.request_stop();
+        lifecycle.request_failure("later_error");
+        assert_eq!(lifecycle.state.lock().unwrap().first_stop, first);
+        let snapshot = lifecycle.snapshot("test");
+        assert!(snapshot.failed());
+        assert_eq!(
+            snapshot.message.as_deref(),
+            Some("service failure: cancellation_settlement_failed")
+        );
+        assert!(lifecycle.result().is_err());
+        lifecycle.state.lock().unwrap().first_stop = Some(Instant::now() - Duration::from_secs(61));
+        let expired = lifecycle.snapshot("test");
+        assert_eq!(expired.phase, "ShutdownIncomplete");
+        assert!(expired.failed());
+        assert!(
+            expired
+                .message
+                .unwrap()
+                .contains("cancellation_settlement_failed")
+        );
+        let clean = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
+        clean.request_stop();
+        assert!(!clean.snapshot("test").failed());
+        assert!(clean.result().is_ok());
     }
 }

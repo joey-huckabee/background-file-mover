@@ -304,6 +304,37 @@ Process exit or a released local lock does not establish settlement of old NFS
 requests. Production NFS remains blocked pending recovery/lifecycle qualification;
 uncertain effects retain their existing review behavior.
 
+## SQLite contention and error shutdown
+
+Audited pre-effect, idempotent delivery checks retry only SQLite BUSY/LOCKED:
+cancellation settlement; retained/destination/automatic/source-cleanup discovery;
+cleanup eligibility; delivery discovery and eligibility. Retries run on the
+calling delivery thread, outside the SQLite owner. Backoff starts at 100 ms,
+doubles to at most 500 ms, and retries stop after five seconds. Each BUSY/LOCKED
+is submitted to diagnostics (enabled logging retains its usual coalescing/drop
+rules). A stop request interrupts backoff. This bounds retries, not a Store call
+already blocked on its owner or the kernel. Persistent contention or a different
+error stops the service; never treat a failed storage write as authorization to
+remove source. Post-effect result/problem persistence is **not retried** by this
+policy: failure still requires safe stop and original-state reconciliation.
+
+The daemon exits **0** for a clean requested stop and **1** for an error shutdown,
+including fatal background delivery/storage failures. It retains the first
+nonsecret failure stage in lifecycle memory and stderr. While the daemon still
+owns state and local control remains usable, `--status` exposes it in `message`
+as `service failure: <stage>`;
+`--status`/`--stop` exit **2** for such an unsuccessful lifecycle result, or for
+incomplete shutdown. Ordinary command errors exit **1**. Failure recording does
+not reset the first shutdown deadline or release custody early. A later status
+query after actual exit reports no active owner; it is not a durable failure
+receipt. Use service stderr/journal and systemd's recorded exit status for that.
+
+This makes a daemon error visible to a host unit configured with
+`Restart=on-failure`; it does not install or alter a unit or authorize restart
+before old workers exit. Preserve original state, held copies and uncertain
+output. Do not open another writer on a live daemon's database. See the
+[stop-site audit and regression scope](TRANSIENT-SQLITE-BUSY.md).
+
 ## Local service status and bounded stop
 
 Use the same executable, account, configuration and fixed local state as startup:
@@ -333,7 +364,9 @@ There is no remote lifecycle route or token.
 | `NoActiveOwner` | No current local guard holder is observed. There may be no daemon or it may already have exited. The observation includes the persisted worker-group epoch, so a live recorded process/thread still counts as an owner after its physical flock closes (increment 47). This is not readiness, confirmed worker exit, storage settlement or permission to bypass original-state recovery. |
 
 Successful status and clean/no-active-owner stop exit 0. Status on an expired
-drain exits 2; unsafe configuration/state/IPC errors exit 1 and preserve evidence.
+drain or a recorded service failure exits 2; a stop that observes that failure
+also exits 2 even after actual exit. Unsafe configuration/state/IPC errors exit 1
+and preserve evidence.
 Snapshots include the original coordinator identity, live configured budget,
 optional remaining milliseconds and up to 64 observed child PIDs. PIDs are local
 observations, not ownership authority or a complete worker inventory.

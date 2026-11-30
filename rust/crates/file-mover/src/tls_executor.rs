@@ -287,7 +287,7 @@ fn stopping(quit: &AtomicBool, lifecycle: &Lifecycle) -> bool {
     quit.load(Ordering::Acquire) || lifecycle.stop.load(Ordering::Acquire)
 }
 fn fail_closed(quit: &AtomicBool, lifecycle: &Lifecycle) {
-    lifecycle.request_stop();
+    lifecycle.request_failure("tls_executor_failed");
     quit.store(true, Ordering::Release);
 }
 fn completion(
@@ -338,7 +338,12 @@ async fn drive(mut receiver: queue::Receiver<Admitted>, quit: &AtomicBool, lifec
         })
         .await;
         match event {
-            Event::Stop => break,
+            Event::Stop => {
+                if !stopping(quit, lifecycle) {
+                    fail_closed(quit, lifecycle); // Unexpected queue closure.
+                }
+                break;
+            }
             Event::Tick => (),
             Event::Completion(result) => completion(result, quit, lifecycle),
             Event::Job(job) => {

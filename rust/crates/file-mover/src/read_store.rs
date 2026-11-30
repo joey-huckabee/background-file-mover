@@ -253,7 +253,7 @@ impl ReadStore {
                         }
                     }));
                     if outcome.is_err() {
-                        monitor_lifecycle.request_stop();
+                        monitor_lifecycle.request_failure("reader_monitor_panicked");
                         monitor_quit.store(true, Ordering::Release);
                     }
                 })
@@ -314,7 +314,7 @@ impl ReadStore {
                                 }
                             }));
                         if outcome.is_err() {
-                            lifecycle.request_stop();
+                            lifecycle.request_failure("reader_thread_panicked");
                             quit.store(true, Ordering::Release);
                             let _ = ready.try_send(Err(()));
                         }
@@ -410,7 +410,7 @@ fn drive(
             Some(generation)
         );
         if !healthy {
-            lifecycle.request_stop();
+            lifecycle.request_failure("reader_connection_unhealthy");
             quit.store(true, Ordering::Release);
         }
         let result = if lifecycle.stop.load(Ordering::Acquire) || quit.load(Ordering::Acquire) {
@@ -443,11 +443,15 @@ impl Drop for ReadStore {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         for thread in self.threads.drain(..) {
-            let _ = thread.join();
+            if thread.join().is_err() {
+                self.lifecycle.request_failure("reader_thread_panicked");
+            }
         }
         self.readers_done.store(true, Ordering::Release);
-        if let Some(monitor) = self.monitor.take() {
-            let _ = monitor.join();
+        if let Some(monitor) = self.monitor.take()
+            && monitor.join().is_err()
+        {
+            self.lifecycle.request_failure("reader_monitor_panicked");
         }
     }
 }
@@ -826,7 +830,7 @@ mod tests {
         let space = crate::source_space::Monitor::start(
             Default::default(),
             Arc::new(mover_fs::LocalClaimLock::acquire(source.to_str().unwrap()).unwrap()),
-            Arc::new(AtomicBool::new(false)),
+            Lifecycle::new(Arc::new(AtomicBool::new(false)), 5),
         )
         .unwrap();
         let display = crate::display::Reads::new(pool.handle.clone(), space.handle.clone());
