@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE, capture_lifecycle
+from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE, capture_lifecycle, watchdog_outcome
 from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern, vm_read_command
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
@@ -118,6 +118,35 @@ class Acceptance(unittest.TestCase):
             capture_lifecycle(lambda: line+'\n'+line, 41, ready=False, failed=True, timeout=0)
         with self.assertRaises(AssertionError):
             capture_lifecycle(lambda: line, 42, ready=False, failed=True, timeout=0)
+
+    def test_watchdog_abort_survives_a_healthy_replacement_and_missed_restart_state(self):
+        def line(t, message, unit='fm-notify-2.service'):
+            return f'[{t:.6f}] host systemd[1]: {unit}: {message}\n'
+        old = (line(542400.5, 'Forked /tmp/qualification-debug as 748')+
+               line(542426, 'Watchdog timeout (limit 8s)!')+
+               line(542426.01, 'Main process exited, code=dumped, status=6/ABRT')+
+               line(542426.02, "Failed with result 'watchdog'.")+
+               line(542426.03, 'Changed failed -> auto-restart'))
+        # Exactly the observed failure: systemctl already reports PID981,
+        # Result=success, status0. No properties from the failed invocation
+        # remain, but durable old-PID evidence and timing remain available.
+        replacement = (line(542431.04, 'Forked /tmp/qualification-debug as 981')+
+                       line(542431.05, 'Got notification message from PID 981 (READY=1, STATUS=Ready)'))
+        proof = watchdog_outcome(old+replacement, 'fm-notify-2.service', '748')
+        self.assertEqual(proof['pid'], '748')
+        self.assertEqual(proof['events']['exit']['signal'], 6)
+        self.assertEqual(proof['restart_eligible_monotonic_seconds'], 542426.03)
+        self.assertEqual(proof['result'], 'watchdog')
+        for bad, pid in ((old+replacement, '981'), (old.replace('as 748', 'as 999')+replacement, '748'),
+                         (old.replace("Failed with result 'watchdog'.", "Failed with result 'exit-code'."), '748'),
+                         (old.replace('status=6/ABRT', 'status=1/FAILURE'), '748'),
+                         (old.replace('limit 8s', 'limit 120s'), '748'),
+                         (old.replace('fm-notify-2.service:', 'other.service:'), '748'),
+                         (old+old+replacement, '748')):
+            with self.assertRaises(AssertionError):
+                watchdog_outcome(bad, 'fm-notify-2.service', pid)
+        modern = old.replace('Changed failed -> auto-restart', 'Changed failed-before-auto-restart -> auto-restart')
+        self.assertEqual(watchdog_outcome(modern+replacement, 'fm-notify-2.service', '748')['result'], 'watchdog')
 
     def test_startup_phase_times_require_the_action_main_pid_and_both_phases(self):
         text = ('fm.service[41]: file-mover: lab_startup_timing writer_full_validation_us=123\n'

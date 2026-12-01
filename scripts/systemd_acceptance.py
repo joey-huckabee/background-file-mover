@@ -141,6 +141,53 @@ def capture_lifecycle(read, pid=None, *, timeout=5, **expected):
             time.sleep(.1)
 
 
+def watchdog_outcome(text, unit, pid, watchdog=8):
+    """Durable manager evidence for one invocation, not transient show state.
+
+    Read the target unit's boot journal, including its recorded main fork.
+    Fork messages delimit invocations; another process's timeout/exit/restart
+    can never satisfy this PID's proof. The action cursor is retained separately.
+    """
+    active = None
+    events = {}
+    for line in text.splitlines():
+        match = re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$', line)
+        if not match:
+            continue
+        message = match[1]
+        fork = re.search(r'\bForked .* as ([1-9][0-9]*)(?:[ .].*)?$', message)
+        if fork:
+            active = fork[1]
+        if active != str(pid):
+            continue
+        kind = None
+        timeout = re.fullmatch(r'Watchdog timeout \(limit (.+)\)!', message)
+        exit_message = re.fullmatch(r'Main process exited, code=(dumped|killed), status=6/(ABRT|IOT)', message)
+        if timeout:
+            assert duration(timeout[1]) == watchdog, 'manager watchdog limit differs'
+            kind = 'timeout'
+        elif exit_message:
+            kind = 'exit'
+        elif message == "Failed with result 'watchdog'.":
+            kind = 'result'
+        elif re.fullmatch(r'Changed [a-z-]+ -> auto-restart', message):
+            kind = 'eligible'
+        if kind:
+            assert kind not in events, 'duplicate watchdog outcome for action PID'
+            stamp = re.match(r'^\[\s*([0-9]+(?:\.[0-9]+)?)\]', line)
+            assert stamp, 'watchdog outcome lacks manager monotonic timestamp'
+            events[kind] = dict(seconds=float(stamp[1]), line=line)
+            if exit_message:
+                events[kind].update(code=exit_message[1], signal=6)
+    assert set(events) == {'timeout', 'exit', 'result', 'eligible'}, 'incomplete watchdog outcome for action PID'
+    assert list(events) == ['timeout', 'exit', 'result', 'eligible'], 'watchdog outcome order changed'
+    stamps = [event['seconds'] for event in events.values()]
+    assert stamps == sorted(stamps), 'watchdog outcome timestamps out of order'
+    return dict(basis='PID-scoped manager journal, not a systemctl property snapshot',
+                pid=str(pid), result='watchdog', events=events,
+                restart_eligible_monotonic_seconds=events['eligible']['seconds'])
+
+
 def startup_timings(text, pid):
     found = {}
     for line in text.splitlines():
@@ -420,15 +467,31 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         c.result['first_deadline_check'] = 'paired incomplete-stop case repeats private stop and manager signal after expiry; remaining stays zero'
 
 
-    def restart_timing(c, exited, replacement):
-        eligible = int(exited['StateChangeTimestampMonotonic']) / 1_000_000
+    def await_watchdog(c, pid, action):
+        end = time.monotonic()+30
+        while True:
+            snapshot = props(c.unit)
+            c.result.setdefault('watchdog_observed_properties', []).append(snapshot)
+            text = journal(c.unit)
+            try:
+                outcome = watchdog_outcome(text, c.unit, pid)
+                outcome['action_cursor'] = action
+                c.result['watchdog_abort'] = outcome
+                return outcome
+            except AssertionError:
+                if time.monotonic() >= end:
+                    c.result['watchdog_outcome_journal'] = text
+                    raise
+                time.sleep(.2)
+
+    def restart_timing(c, outcome, replacement):
+        eligible = outcome['restart_eligible_monotonic_seconds']
         began = int(replacement['ExecMainStartTimestampMonotonic']) / 1_000_000
-        assert exited['SubState'] == 'auto-restart', exited
         delay = began-eligible
-        # Timer arming and exported state-transition bookkeeping are separate
-        # instructions; allow 10 ms, not a different RestartSec policy.
-        assert eligible > 0 and began > eligible and delay >= 4.99, (exited, replacement)
-        c.result.setdefault('restart_timing', []).append(dict(eligible_state=exited,
+        # The debug transition and timer arming use separate instructions;
+        # allow 10 ms of logging/bookkeeping, not a different RestartSec policy.
+        assert eligible > 0 and began > eligible and delay >= 4.99, (outcome, replacement)
+        c.result.setdefault('restart_timing', []).append(dict(eligible_evidence=outcome,
             replacement=replacement, seconds=delay, required_seconds=5, bookkeeping_tolerance_seconds=.01))
 
     def critical_hang(c):
@@ -452,9 +515,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         events = receipt_events(journal(c.unit, mark), pid)
         stale = next(i for i, e in enumerate(events) if 'STATUS=Critical loop progress stale' in e['fields'])
         assert not any('WATCHDOG=1' in e['fields'] for e in events[stale+1:])
-        abort = wait(c, lambda p: p['Result'] == 'watchdog' and p['MainPID'] == '0'
-                     and p['ExecMainStatus'] == '6' and p['SubState'] == 'auto-restart', budget=30)
-        c.result['watchdog_abort'] = abort
+        abort = await_watchdog(c, pid, mark)
         c.await_exit(pid)
         core_check(context, c.result)
         replacement = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active', budget=45)
@@ -496,14 +557,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             assert time.monotonic()<end, 'reactor did not enter independently armed hang'
             time.sleep(.1)
         wait(c, lambda p: any('STATUS=Critical loop progress stale' in r for r in receipts(journal(c.unit, action), pid)), budget=15)
-        failure = wait(c, lambda p: p['Result'] == 'watchdog', budget=30)
-        c.result['watchdog_failure'] = failure
+        abort = await_watchdog(c, pid, action)
         events = receipt_events(journal(c.unit, action), pid)
         stale = next(i for i, e in enumerate(events) if 'STATUS=Critical loop progress stale' in e['fields'])
         assert not any('WATCHDOG=1' in e['fields'] for e in events[stale+1:])
         c.result['live_notifier_boundary_events'] = events
-        abort = wait(c, lambda p: p['MainPID'] == '0' and p['ExecMainStatus'] == '6' and p['ExecMainCode'] in ('2', '3') and p['SubState'] == 'auto-restart', budget=15)
-        c.result['watchdog_abort'] = abort
         c.await_exit(pid)
         c.await_exit(worker)
         core_check(core_context, c.result)

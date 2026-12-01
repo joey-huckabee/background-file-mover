@@ -578,6 +578,33 @@ wording matches the parser ([v228 service.c](https://github.com/systemd/systemd/
 The original stop-restart and watchdog-recovery tracebacks/journals are still
 needed to attribute those particular failures.
 
+The original 228 journal has since confirmed one correct failure STOPPING from
+PID510 before exit1. This proves notification delivery for that invocation;
+the original action-query absence is a capture/assertion problem, not missing
+service notification. Exact action checks remain unchanged.
+
+The full watchdog traceback identifies a **missed transient state**, not an
+effective-property failure: while waiting for Result=watchdog, the harness saw
+replacement PID981 active/running with Result=success and exit status0. The
+replacement sent regular heartbeats. The claim/copy fault had already led to
+restart before the polling check caught the old invocation's five-second
+auto-restart state. Waiting longer for that reset property cannot recover it.
+
+Both watchdog paths now require durable, action/PID-scoped manager journal
+records: the exact configured watchdog timeout, main exit with signal6, failed
+result watchdog, then the auto-restart transition. Main-process fork records
+delimit invocations, so a later PID's failure cannot satisfy the old PID's
+check. Raw lines and monotonic timestamps are retained. Core metadata must
+independently verify SIGABRT and Storage:none; old main/worker exit and new
+ownership epoch/reconciliation remain mandatory. RestartSec is measured from
+the recorded old invocation's auto-restart transition to the replacement's
+actual ExecMainStartTimestampMonotonic (same five-second threshold and 10ms
+bookkeeping tolerance). Current systemctl snapshots are recorded separately;
+a healthy replacement's Result=success is never mislabeled as its predecessor's
+failure result. A portable regression includes a completed old abort followed
+by a healthy replacement, plus wrong-PID/unit, wrong signal/limit and missing or
+duplicate evidence refusals. No service or Rust change; existing gates remain valid.
+
 ### Report-bound retained-228 cleanup
 
 Never remove `59fa4f216e78` by prefix or delete the `name=systemd` hierarchy ad
