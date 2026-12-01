@@ -2,6 +2,7 @@
 import re
 import os
 import hashlib
+import json
 
 VM = 'podman-machine-default'
 CONNECTION = 'podman-machine-default-root'
@@ -9,6 +10,8 @@ PATTERN = '|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
 DECISION = 'SD-LAB-CORE-20261201'
 PATTERN_SHA256 = hashlib.sha256(PATTERN.encode()).hexdigest()
 APPROVAL = DECISION + ':' + PATTERN_SHA256
+CORE_FIELDS = '_BOOT_ID,COREDUMP_PID,COREDUMP_SIGNAL,COREDUMP_UID,COREDUMP_GID,COREDUMP_COMM,COREDUMP_TIMESTAMP,COREDUMP_PROC_STATUS,COREDUMP_CGROUP,COREDUMP_PROC_CGROUP'
+CORE_MESSAGE = 'MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1'
 
 
 def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None):
@@ -28,7 +31,18 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
                 and arguments[3] == 'info'
                 and re.fullmatch(r'COREDUMP_PID=[1-9][0-9]*', arguments[4])
                 and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[5]))
-    if arguments not in fixed and not coredump:
+    bounded_info = (len(arguments) == 8 and arguments[:2] == ['coredumpctl', '--no-pager']
+        and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
+        and arguments[4] == 'info' and re.fullmatch(r'COREDUMP_PID=[1-9][0-9]*', arguments[5])
+        and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[6])
+        and re.fullmatch(r'COREDUMP_TIMESTAMP=[0-9]+', arguments[7]))
+    public_records = (len(arguments) == 8 and arguments[:2] == ['journalctl', '--no-pager']
+        and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
+        and arguments[4:7] == ['--output=json', '--output-fields='+CORE_FIELDS, CORE_MESSAGE]
+        and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[7]))
+    proc_read = (len(arguments) == 2 and arguments[0] == 'cat'
+        and re.fullmatch(r'/proc/[1-9][0-9]*/(?:status|cgroup)', arguments[1]))
+    if arguments not in fixed and not (coredump or bounded_info or public_records or proc_read):
         raise ValueError('VM query is outside the fixed read-only lab commands')
     platform = os.name if platform is None else platform
     if transport == 'auto':
@@ -162,7 +176,8 @@ def terminal_outcomes(text, processes):
                 kind = 'terminal non-core exit'
             else:
                 kind = 'unknown'
-            found[match[1]].append(dict(code=code, status=status, classification=kind, line=line))
+            comm = re.search(r'Child '+match[1]+r' \(([^)]*)\) died', line)[1]
+            found[match[1]].append(dict(code=code, status=status, comm=comm, classification=kind, line=line))
     result = {}
     for pid, rows in found.items():
         if len(rows) == 1:
@@ -176,3 +191,124 @@ def terminal_outcomes(text, processes):
             result[pid] = dict(classification='unknown', reason='missing or duplicate terminal record',
                                manager_abort_signal_records=abort_sends[pid])
     return result
+
+
+def proc_identity(status, cgroup, pid, observer_pid, container, nonce):
+    """Freeze the live process mapping in the selected VM observer namespace."""
+    assert len(status) <= 32768 and len(cgroup) <= 32768, 'process identity exceeds bound'
+    names = re.findall(r'^Name:\s*(.+)$', status, re.M)
+    spaces = re.findall(r'^NSpid:\s*([0-9 \t]+)$', status, re.M)
+    assert len(names) == len(spaces) == 1, 'missing/duplicate proc identity'
+    nspid = spaces[0].split()
+    assert nspid and all(re.fullmatch(r'[1-9][0-9]*', n) for n in nspid), 'invalid NSpid chain'
+    assert nspid[0] == str(observer_pid) and nspid[-1] == str(pid), 'Podman HPID is not mapped to the owned container PID in this observer namespace'
+    assert owned_cgroup(cgroup, container, nonce), 'process is outside owned fixture'
+    assert re.fullmatch(r'[ -~]{1,15}', names[0]), 'invalid public process comm'
+    return dict(observer_pid=str(observer_pid), nspid=nspid, comm=names[0], owned_fixture=True)
+
+
+def owned_cgroup(value, container, nonce):
+    if not isinstance(value, str) or len(value) > 32768:
+        return False
+    assert re.fullmatch(r'[0-9a-f]{64}', container) and (nonce is None or re.fullmatch(r'[0-9a-f]{32}', nonce)), 'invalid fixture identity'
+    components = value.replace('\n', '/').split('/')
+    owners = [container, 'libpod-'+container, 'libpod-'+container+'.scope']
+    if nonce is not None:
+        owners.append('file-mover-owned-'+nonce)
+    return any(c in owners for c in components)
+
+
+def core_record_query(context):
+    assert type(context['since']) is int and context['since'] > 0, 'invalid armed time'
+    assert re.fullmatch(r'[0-9a-f]{32}', context['boot_id']), 'invalid armed boot'
+    # Finite synthetic fault window, not a protocol/service timeout. Each
+    # deliberate watchdog fault already has a bounded 30-second observation.
+    return ['journalctl', '--no-pager', '--since=@'+str(context['since']),
+            '--until=@'+str(context['since']+300), '--output=json',
+            '--output-fields='+CORE_FIELDS, CORE_MESSAGE, '_BOOT_ID='+context['boot_id']]
+
+
+def match_core_record(text, context, pid, container, nonce, terminal):
+    """Resolve a dead process across namespaces using retained public identity.
+
+    Never retain raw JSON/status, backtraces, environment or core payloads.
+    Timestamp/comm alone cannot distinguish two simultaneous worker aborts.
+    """
+    if len(text) > 1048576 or len(text.splitlines()) > 256:
+        raise ValueError('public coredump inventory exceeds bound')
+    observer = str(context['processes'][str(pid)])
+    expected = context.get('pid_identities', {}).get(str(pid), {}).get('comm') or terminal.get('comm')
+    if not expected or not re.fullmatch(r'[ -~]{1,15}', expected):
+        raise ValueError('missing frozen/terminal public process identity')
+    found = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            def unique_fields(pairs):
+                value = {}
+                for key, item in pairs:
+                    if key in value:
+                        raise ValueError()
+                    value[key] = item
+                return value
+            row = json.loads(line, object_pairs_hook=unique_fields)
+            if not isinstance(row, dict):
+                raise ValueError()
+            def field(name):
+                value = row.get(name, '')
+                if not isinstance(value, str):
+                    raise ValueError()
+                return value
+            if (field('_BOOT_ID') != context['boot_id'] or field('COREDUMP_SIGNAL') != '6'
+                    or field('COREDUMP_UID') != '1000' or field('COREDUMP_GID') != '1000'
+                    or field('COREDUMP_COMM') != expected):
+                continue
+            stamp = field('COREDUMP_TIMESTAMP')
+            if not stamp.isascii() or not stamp.isdigit() or not context['since']*1000000 <= int(stamp) <= (context['since']+300)*1000000:
+                continue
+            collector = field('COREDUMP_PID')
+            if not re.fullmatch(r'[1-9][0-9]*', collector):
+                continue
+            groups = field('COREDUMP_CGROUP')+'\n'+field('COREDUMP_PROC_CGROUP')
+            if not owned_cgroup(groups, container, nonce):
+                continue
+            status = field('COREDUMP_PROC_STATUS')
+            if len(status) > 32768:
+                raise ValueError()
+            spaces = re.findall(r'^NSpid:\s*([0-9 \t]+)$', status, re.M)
+            if len(spaces) != 1:
+                continue
+            chain = spaces[0].split()
+            if (not chain or not all(re.fullmatch(r'[1-9][0-9]*', n) for n in chain)
+                    or chain[-1] != str(pid) or observer not in chain):
+                continue
+            frozen = context.get('pid_identities', {}).get(str(pid), {}).get('nspid')
+            if frozen and chain[-len(frozen):] != frozen:
+                continue
+            found.append(dict(container_pid=str(pid), observer_pid=observer, collector_pid=collector,
+                nspid=chain, comm=expected, timestamp=stamp, signal=6, uid=1000, gid=1000,
+                owned_fixture=True, basis='unique boot/time/owner/comm/NSpid-linked collector record'))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            raise ValueError('invalid public coredump inventory (raw fields withheld)') from None
+    if not found:
+        raise LookupError('no namespace-linked public coredump record; nothing removed')
+    if len(found) != 1:
+        raise ValueError('ambiguous namespace-linked coredump records; nothing removed')
+    return found[0]
+
+
+def audit_coredump(read, context, pid, container, nonce, terminal):
+    query = core_record_query(context)
+    public = read(query)
+    if public.returncode:
+        raise RuntimeError('read-only public coredump inventory query failed')
+    identity = match_core_record(public.stdout, context, pid, container, nonce, terminal)
+    query_info = ['coredumpctl', '--no-pager', query[2], query[3], 'info',
+                  'COREDUMP_PID='+identity['collector_pid'], '_BOOT_ID='+context['boot_id'],
+                  'COREDUMP_TIMESTAMP='+identity['timestamp']]
+    info = read(query_info)
+    if info.returncode:
+        raise LookupError('namespace-linked coredump storage record is unavailable; nothing removed')
+    check = metadata(info.stdout, identity['collector_pid'])
+    return dict(check, identity=identity, queries=[query, query_info])

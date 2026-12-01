@@ -674,6 +674,68 @@ The main process's durable watchdog proof can establish its SIGABRT; it is never
 used to infer a worker's signal merely from KillMode. This also supplies the safe
 cleanup path for a fault that was armed but **provably did not abort**.
 
+### Confirmed WSL namespace/PID resolution (2026-12-01)
+
+The returned read-only probes resolve the earlier ambiguity: both container
+PIDs748/804 have manager terminal records `code=killed,status=6/ABRT` (VM/Podman
+observer IDs561261/561489). These are real SIGABRT terminations; neither can use
+the non-core cleanup exemption. WSL-entry PID17 is root systemd PID1 in its own
+namespace (`NSpid: 17 1`), with journald and systemd-coredump.socket active and
+journal readable. The retained lab manager is separately marked as a container
+and is excluded. The entry view was the wrong journal view; a missing record
+there never established Storage:none.
+
+Use **`--vm-read wsl --vm-systemd-pid 17`** for audit/cleanup and subsequent runs
+in this VM boot. The explicit PID is guarded on every query; re-probe after a VM
+restart rather than assuming PID17 is permanent. No automatic selection risks
+choosing a lab manager. Reachable sockets are only a prerequisite: actual
+storage evidence remains pending until cleanup/audit queries succeed.
+
+PID numbers must not be guessed across namespaces. Future runs freeze each live
+process's public Name/NSpid and owned cgroup in the selected observer view before
+arming a fault. A mismatched Podman HPID/container PID refuses before arming.
+For dead processes in the original report, the audit reads **field-filtered**
+coredump journal metadata inside the selected VM manager namespace and requires
+exactly one record linked by all of:
+
+- the same boot and a bounded five-minute synthetic fault window starting at
+  the armed VM timestamp (not a service/protocol deadline);
+- SIGABRT, UID/GID1000, the frozen or recorded terminal comm;
+- the full owned container ID or exact owned cgroup nonce;
+- retained `COREDUMP_PROC_STATUS` NSpid ending in the container PID and containing
+  the originally recorded Podman observer HPID; a frozen live chain, when
+  available, must also match.
+
+The matching record's **COREDUMP_PID** is then used for coredumpctl, along with
+that exact COREDUMP_TIMESTAMP, boot and time bounds. This accommodates a collector
+PID from a different namespace without applying an offset. Timestamp/comm/signal
+alone never matches two simultaneously aborted workers. Missing namespace/cgroup
+identity or duplicate matches refuses; it does not fall back to a guess. The
+collector namespace PID, original observer PID and container PID are recorded
+separately. `Storage:none` remains mandatory for each matched abort.
+
+Only public identity fields are requested from journalctl; COREDUMP binary,
+MESSAGE/backtrace, argv, environment, maps and open files are excluded. Raw proc
+status and metadata JSON are parsed privately and discarded, not reported or
+included in parser errors. Public identity, namespace chain and sanitized
+storage result are retained. This follows the documented
+[coredump namespace fields](https://www.freedesktop.org/software/systemd/man/latest/systemd-coredump.html)
+and [journal output field filtering](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html).
+
+With the same `$CoreApproval`, rerun cleanup from Windows PowerShell:
+
+```powershell
+python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json' --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --approved-lab-core-collector "$CoreApproval"
+```
+
+It remains read-only until both abort storage outcomes are verified. Only after
+CLEANED and the empty-hierarchy probe succeeds, rerun 228 using the same passed
+gates; add `--vm-systemd-pid 17` to both manager commands above. No Rust changed:
+production `20261201T025510Z-0e73e6d3` and qualification
+`20261201T032601Z-3d21ebd9-nfs-qualification` remain valid. Missing/ambiguous
+collector records still retain everything and require investigation or a user
+choice; no unobservable-collector deviation is approved.
+
 ### Report-bound retained-228 cleanup
 
 Never remove `59fa4f216e78` by prefix or delete the `name=systemd` hierarchy ad

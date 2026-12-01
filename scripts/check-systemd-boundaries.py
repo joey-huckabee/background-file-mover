@@ -194,7 +194,7 @@ def main():
                 raise RuntimeError('VM collector/journald unobservable or inactive; refusing watchdog-enabled lab execution; probe the VM namespace first')
 
     def core_prepare(container_pids):
-        from systemd_core import host_pids, policy, proc_pattern
+        from systemd_core import host_pids, policy, proc_pattern, proc_identity
         current = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
         if current.returncode:
             raise RuntimeError('read-only VM core policy query failed')
@@ -215,6 +215,15 @@ def main():
         context = dict(vm='podman-machine-default', boot_id=boot.stdout.strip().replace('-', ''),
                        since=int(clock.stdout.strip())-1,
                        processes=host_pids(raw(['top', client, 'hpid', 'pid']).stdout, container_pids))
+        context['observer_systemd_pid'] = args.vm_systemd_pid
+        context['pid_identities'] = {}
+        for pid, observer_pid in context['processes'].items():
+            status = vm_read(['cat', '/proc/'+observer_pid+'/status'])
+            cgroup = vm_read(['cat', '/proc/'+observer_pid+'/cgroup'])
+            if status.returncode or cgroup.returncode:
+                raise RuntimeError('live observer PID mapping unavailable; refusing to arm abort')
+            context['pid_identities'][pid] = proc_identity(status.stdout, cgroup.stdout,
+                pid, observer_pid, client, owner)
         # From the moment a crash is armed, an interrupted audit must retain
         # resources too, not just a successfully detected stored core.
         record['retain_core_evidence'] = True
@@ -239,7 +248,7 @@ def main():
         proof = case_result.get('watchdog_abort')
         if proof and proof.get('events', {}).get('exit', {}).get('signal') == 6:
             terminals[proof['pid']] = dict(classification='core audit required', status=6,
-                code='manager main-process proof', basis=proof)
+                code='manager main-process proof', comm=terminals[proof['pid']].get('comm'), basis=proof)
         case_result['core_terminal_outcomes'] = terminals
         confirmed = {}
         for pid, outcome in terminals.items():
@@ -257,25 +266,27 @@ def main():
                             boot_id=context['boot_id'], vm=context['vm'], changed=False,
                             stored_core=None, metadata_only=False)
             checks.append(evidence) # Preserve even an interrupted/failed query.
-            query = ['coredumpctl', '--no-pager', '--since=@' + str(context['since']),
-                     'info', 'COREDUMP_PID=' + vm_pid, '_BOOT_ID=' + context['boot_id']]
-            from systemd_core import vm_read_command
-            evidence['read_only_vm_command'] = vm_read_command(query, record['vm_read_transport'], systemd_pid=args.vm_systemd_pid)
+            from systemd_core import audit_coredump, vm_read_command
             until = time.monotonic()+30
             while True:
-                response = vm_read(query)
-                if response.returncode == 0:
-                    try:
-                        evidence.update(metadata(response.stdout, vm_pid))
-                        confirmed[container_pid] = vm_pid
-                        record['pending_core_audit'] = dict(context, processes=dict(confirmed))
-                    except ValueError:
-                        evidence['verification_error'] = 'coredump metadata could not be verified (raw output withheld)'
+                try:
+                    result = audit_coredump(vm_read, context, container_pid, client, owner, terminal)
+                    evidence.update(result)
+                    evidence['observer_pid'] = vm_pid
+                    evidence['collector_pid'] = result['identity']['collector_pid']
+                    evidence['read_only_vm_commands'] = [vm_read_command(query,
+                        record['vm_read_transport'], systemd_pid=args.vm_systemd_pid) for query in result['queries']]
+                    confirmed[container_pid] = vm_pid # observer PID, not collector PID
+                    record['pending_core_audit'] = dict(context, processes=dict(confirmed))
                     break
-                if time.monotonic() >= until:
-                    evidence['verification_error'] = 'matching VM coredump record absent or inaccessible after bounded wait'
+                except LookupError:
+                    if time.monotonic() >= until:
+                        evidence['verification_error'] = 'namespace-linked VM core record absent after bounded wait; raw fields withheld'
+                        break
+                    time.sleep(.5)
+                except (ValueError, RuntimeError, AssertionError):
+                    evidence['verification_error'] = 'namespace-linked coredump identity/storage could not be verified; raw fields withheld'
                     break
-                time.sleep(.5)
         if any(e.get('stored_core') is not False for e in checks if 'terminal' not in e):
             raise RuntimeError('VM coredump was stored or metadata-only outcome was not verified; evidence retained, nothing deleted')
         record.pop('retain_core_evidence', None)

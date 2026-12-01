@@ -788,6 +788,16 @@ observable collector backend, accepting that limitation or a different proof
 method is a new user decision, **not approved by the existing collector flag**.
 No sysctl/config/ACL change, target-policy approval or qualification is inferred.
 
+The returned read-only probe now confirms the VM backend: WSL-entry PID17 is
+root systemd PID1 in its own namespace, with active journald/coredump socket;
+the lab managers are distinct excluded containers. Both retained processes did
+terminate with SIGABRT. Queries now explicitly enter the reviewed VM namespace
+and resolve each collector PID through a unique public boot/time/owned-cgroup/
+NSpid identity record before requiring Storage:none. Reachability alone is not
+storage qualification. Missing or ambiguous identity/storage remains blocked;
+this is an observer correction, not a privacy-policy waiver. See lab §14 for the
+cleanup command and recorded distinctions between all three PID views.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed

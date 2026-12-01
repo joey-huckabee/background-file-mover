@@ -274,20 +274,23 @@ class Acceptance(unittest.TestCase):
             bootstrap_ownership_attested=True, driver_sha256={'systemd/'+n: v for n, v in digests.items()},
             executed_helper_sha256=digests, core_policy=dict(policy(PATTERN, APPROVAL), vm='podman-machine-default',
                 podman_connection='podman-machine-default-root', vm_boot_id=boot), retain_core_evidence=True,
-            pending_core_audit=dict(vm='podman-machine-default', boot_id=boot, since=123, processes={'41':'9001'}))
+            pending_core_audit=dict(vm='podman-machine-default', boot_id=boot, since=123, processes={'41':'9001'},
+                pid_identities={'41':dict(comm='qualification-d', nspid=['9001','41'])}))
         self.assertEqual(cleanup_identity(report), (container, nonce, image.removeprefix('sha256:')))
         self.assertEqual(cleanup_identity(dict(report, image={'Id': image.removeprefix('sha256:')})),
                          (container, nonce, image.removeprefix('sha256:')))
-        for result in ('unknown', 'stored', 'none', 'non_core'):
+        for result in ('unknown', 'stored', 'none', 'non_core', 'historical'):
             calls = []
             def raw(argv, **kwargs):
                 calls.append(argv)
                 value = ''
                 if argv[0] == 'inspect':
                     value = json.dumps([dict(Id=container, Image=image,
-                        Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+nonce]), State=dict(Running=result == 'non_core'))])
+                        Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+nonce]), State=dict(Running=result in ('non_core', 'historical')))])
                 if argv[0] == 'exec' and result == 'non_core':
                     value = '[ 1.0] host systemd[1]: Child 41 (qualification-debug) died (code=exited, status=0/SUCCESS)\n'
+                if argv[0] == 'exec' and result == 'historical':
+                    value = '[ 1.0] host systemd[1]: Child 41 (qualification-d) died (code=killed, status=6/ABRT)\n'
                 if argv[0] == 'logs':
                     value = 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce+'\n'
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
@@ -298,18 +301,29 @@ class Acceptance(unittest.TestCase):
                     value = boot+'\n'
                 else:
                     self.assertNotEqual(result, 'non_core', 'non-core terminal exit must not demand a coredump record')
-                    value = 'PID: 9001\nSignal: 6 (ABRT)\nStorage: '+('none' if result == 'none' else 'journal')+'\n'
                     if result == 'unknown':
                         return SimpleNamespace(returncode=1, stdout='', stderr='')
+                    if argv[0] == 'journalctl':
+                        value = json.dumps(dict(_BOOT_ID=boot, COREDUMP_PID='60001', COREDUMP_SIGNAL='6',
+                            COREDUMP_UID='1000', COREDUMP_GID='1000', COREDUMP_COMM='qualification-d',
+                            COREDUMP_TIMESTAMP='124000000', COREDUMP_PROC_STATUS='NSpid: 60001 9001 41\n',
+                            COREDUMP_CGROUP='/libpod-'+container+'.scope'))
+                    else:
+                        self.assertIn('COREDUMP_PID=60001', argv)
+                        self.assertNotIn('COREDUMP_PID=9001', argv)
+                        value = 'PID: 60001\nSignal: 6 (ABRT)\nStorage: '+('none' if result in ('none', 'historical') else 'journal')+'\n'
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
             evidence = {}
-            if result in ('none', 'non_core'):
-                cleanup(dict(report, image={'Id': image.removeprefix('sha256:')}), raw, vm, APPROVAL, evidence)
+            if result in ('none', 'non_core', 'historical'):
+                candidate = dict(report, image={'Id': image.removeprefix('sha256:')})
+                if result == 'historical':
+                    candidate['pending_core_audit'] = {k:v for k,v in report['pending_core_audit'].items() if k != 'pid_identities'}
+                cleanup(candidate, raw, vm, APPROVAL, evidence)
                 self.assertTrue(evidence['owned_container_removed'])
                 self.assertIn(['rm', '--force', container], calls)
                 self.assertTrue(any(argv[-1] == nonce and '--privileged' in argv for argv in calls))
             else:
-                with self.assertRaises(AssertionError):
+                with self.assertRaises((AssertionError, ValueError, LookupError, RuntimeError)):
                     cleanup(report, raw, vm, APPROVAL, evidence)
                 self.assertFalse(any(argv[0] in ('rm', 'run') for argv in calls))
         for field, bad in (('container', 'a'*12), ('cgroup_owner_nonce', '../other'), ('bootstrap_ownership_attested', False)):
@@ -366,6 +380,73 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(result['processes']['748']['classification'], 'core audit required')
         self.assertEqual(result['processes']['804']['classification'], 'unknown')
         self.assertNotIn('PRIVATE_ENV_SENTINEL', json.dumps(result))
+
+    def test_live_pid_identity_is_frozen_in_the_selected_observer_namespace(self):
+        from systemd_core import proc_identity
+        status = 'Name:\tqualification-d\nNSpid:\t9001\t41\n'
+        cgroup = '0::/machine.slice/libpod-'+'a'*64+'.scope\n'
+        value = proc_identity(status, cgroup, '41', '9001', 'a'*64, None)
+        self.assertEqual(value['nspid'], ['9001','41'])
+        self.assertEqual(value['comm'], 'qualification-d')
+        for bad_status, bad_group in ((status.replace('9001', '22'), cgroup),
+                                      (status.replace('41', '42'), cgroup),
+                                      (status+status, cgroup), (status, '/other')):
+            with self.assertRaises(AssertionError):
+                proc_identity(bad_status, bad_group, '41', '9001', 'a'*64, None)
+
+    def test_dead_pid_mapping_uses_unique_namespace_chain_and_owned_fixture(self):
+        from systemd_core import match_core_record, core_record_query, audit_coredump
+        container, nonce, boot = 'a'*64, 'b'*32, 'c'*32
+        context = dict(since=123, boot_id=boot, processes={'41':'9001'}) # historical report, no live snapshot
+        terminal = dict(comm='qualification-d')
+        row = dict(_BOOT_ID=boot, COREDUMP_PID='60001', COREDUMP_SIGNAL='6', COREDUMP_UID='1000',
+                   COREDUMP_GID='1000', COREDUMP_COMM='qualification-d', COREDUMP_TIMESTAMP='124000000',
+                   COREDUMP_PROC_STATUS='Name: qualification-d\nNSpid: 60001 9001 41\nPRIVATE_STATUS_SENTINEL',
+                   COREDUMP_CGROUP='/machine.slice/libpod-'+container+'.scope')
+        value = match_core_record(json.dumps(row), context, '41', container, nonce, terminal)
+        self.assertEqual(value['collector_pid'], '60001')
+        self.assertEqual(value['observer_pid'], '9001')
+        second = dict(row, COREDUMP_PID='60002', COREDUMP_PROC_STATUS='NSpid: 60002 9002 42\n')
+        two = json.dumps(row)+'\n'+json.dumps(second)
+        both_context = dict(context, processes={'41':'9001','42':'9002'})
+        self.assertEqual(match_core_record(two, both_context, '41', container, nonce, terminal)['collector_pid'], '60001')
+        self.assertEqual(match_core_record(two, both_context, '42', container, nonce, terminal)['collector_pid'], '60002')
+        self.assertNotIn('PRIVATE_STATUS_SENTINEL', repr(value))
+        # The collector PID itself can be from an outer namespace omitted by
+        # this procfs view; the same journal entry links it to the proven chain.
+        reduced = dict(row, COREDUMP_PROC_STATUS='NSpid: 9001 41\n')
+        self.assertEqual(match_core_record(json.dumps(reduced), context, '41', container, nonce, terminal)['collector_pid'], '60001')
+        # Same time/comm/signal cannot identify either of two same-named workers.
+        for changes in ({'COREDUMP_PROC_STATUS':''}, {'COREDUMP_PROC_STATUS':'NSpid: 60001 9001 42\n'},
+                        {'COREDUMP_PROC_STATUS':'NSpid: 60001 9002 41\n'}, {'COREDUMP_CGROUP':'/other'},
+                        {'COREDUMP_CGROUP':'/libpod-'+container+'extra.scope'}, {'_BOOT_ID':'d'*32},
+                        {'COREDUMP_SIGNAL':'11'}, {'COREDUMP_UID':'0'}, {'COREDUMP_COMM':'other'},
+                        {'COREDUMP_TIMESTAMP':'999999999999999'}):
+            with self.assertRaises(LookupError):
+                match_core_record(json.dumps(dict(row, **changes)), context, '41', container, nonce, terminal)
+        with self.assertRaises(ValueError):
+            match_core_record(json.dumps(row)+'\n'+json.dumps(row), context, '41', container, nonce, terminal)
+        with self.assertRaises(ValueError) as raised:
+            match_core_record('PRIVATE_RAW_SENTINEL', context, '41', container, nonce, terminal)
+        self.assertNotIn('PRIVATE_RAW_SENTINEL', str(raised.exception))
+        queries = []
+        def read(argv):
+            vm_read_command(argv, 'wsl', systemd_pid=17) # every emitted query must pass the fixed allowlist
+            queries.append(argv)
+            if argv[0] == 'journalctl':
+                return SimpleNamespace(returncode=0, stdout=json.dumps(row))
+            return SimpleNamespace(returncode=0, stdout='PID: 60001\nSignal: 6 (ABRT)\nStorage: none\n')
+        result = audit_coredump(read, context, '41', container, nonce, terminal)
+        self.assertFalse(result['stored_core'])
+        self.assertIn('COREDUMP_PID=60001', queries[1])
+        self.assertIn('COREDUMP_TIMESTAMP=124000000', queries[1])
+        self.assertIn('--output-fields=', queries[0][5])
+        for forbidden in ('COREDUMP_ENVIRON', 'COREDUMP_CMDLINE', 'COREDUMP_PROC_MAPS'):
+            self.assertNotIn(forbidden, queries[0][5])
+        with self.assertRaises(ValueError):
+            vm_read_command(['cat', '/proc/9001/environ'], 'wsl', systemd_pid=17)
+        with self.assertRaises(ValueError):
+            vm_read_command([*queries[0][:5], '--output-fields=COREDUMP_ENVIRON', *queries[0][6:]], 'wsl', systemd_pid=17)
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

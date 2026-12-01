@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from systemd_core import CONNECTION, VM, metadata, policy, terminal_outcomes
+from systemd_core import CONNECTION, VM, metadata, policy, terminal_outcomes, audit_coredump
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ('boot-228-approved.sh', 'boot-228-inner.sh', 'enter-228.sh', 'cleanup-228.sh')
@@ -72,12 +72,9 @@ def cleanup(report, raw, vm_read, approved, evidence):
                 evidence['core_audit'].append(dict(container_pid=pid, vm_pid=hpid,
                     audit='not required: proven terminal non-core exit', terminal=terminals[pid]))
                 continue
-            query = ['coredumpctl', '--no-pager', '--since=@'+str(pending['since']), 'info',
-                     'COREDUMP_PID='+hpid, '_BOOT_ID='+pending['boot_id']]
-            response = vm_read(query)
-            assert response.returncode == 0, 'core outcome still unverified; no matching metadata record; nothing removed'
-            check = metadata(response.stdout, hpid) # Never save raw metadata/private details.
-            evidence['core_audit'].append(dict(container_pid=pid, **check))
+            check = audit_coredump(vm_read, pending, pid, container, nonce, terminals[pid])
+            evidence['core_audit'].append(dict(container_pid=pid, observer_pid=hpid,
+                collector_pid=check['identity']['collector_pid'], **check))
             assert check['stored_core'] is False, 'stored core: nothing removed'
     # No sysctls, no PID signalling outside the owned disposable container, no
     # deletion of VM coredump records/files or original report. Force-removal
