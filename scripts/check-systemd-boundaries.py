@@ -17,8 +17,10 @@ CONFIG = json.loads((ROOT / 'scripts/rust-platform.json').read_text())
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('gate', type=Path)
-    parser.add_argument('--qualification-gate', type=Path, required=True)
+    parser.add_argument('gate', type=Path, nargs='?')
+    parser.add_argument('--qualification-gate', type=Path)
+    parser.add_argument('--cleanup', type=Path, metavar='REPORT',
+                        help='Verify core evidence, then remove only the report-owned 228 container and empty nonce subtree')
     parser.add_argument('--connection', default='podman-machine-default-root')
     parser.add_argument('--vm-read', choices=['auto', 'wsl', 'ssh'], default='auto',
                         help='Read-only VM inspection: auto uses wsl.exe on Windows, Podman machine SSH elsewhere')
@@ -32,6 +34,41 @@ def main():
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    if args.cleanup:
+        if (args.gate or args.qualification_gate or args.suite != 'notify' or args.nfs
+                or args.build_modern_fixture or not args.allow_host_cgroup_bootstrap
+                or args.connection != 'podman-machine-default-root'):
+            parser.error('--cleanup needs --suite notify --allow-host-cgroup-bootstrap, the original rootful connection, and no gates/build/NFS')
+        from systemd_cleanup import cleanup
+        from systemd_core import vm_read_command
+        report_path = args.cleanup.resolve()
+        original = json.loads(report_path.read_text(encoding='utf-8'))
+        evidence = dict(status='FAILED', source_report=str(report_path),
+                        source_report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
+                        vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
+        def cleanup_raw(arguments, check=True, timeout=45):
+            response = subprocess.run(['podman', '--connection', args.connection, *arguments],
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+            if check and response.returncode:
+                raise RuntimeError('owned fixture cleanup command failed: '+response.stderr)
+            return response
+        def cleanup_vm(arguments):
+            return subprocess.run(vm_read_command(arguments, evidence['vm_read_transport']),
+                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+        try:
+            cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence)
+            evidence['status'] = 'CLEANED'
+        except Exception as error:
+            evidence['error'] = f'{type(error).__name__}: {error}'
+        result_path = report_path.parent/('cleanup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8]+'.json')
+        with result_path.open('x', encoding='utf-8') as stream:
+            stream.write(json.dumps(evidence, indent=2)+'\n')
+        print(evidence['status']+': '+str(result_path), flush=True)
+        if 'error' in evidence:
+            print(evidence['error'], flush=True)
+        return 0 if evidence['status'] == 'CLEANED' else 1
+    if args.gate is None or args.qualification_gate is None:
+        parser.error('gate and --qualification-gate are required unless --cleanup is used')
     legacy = args.manager == '228'
     if args.approved_lab_core_collector and args.suite != 'notify':
         parser.error('--approved-lab-core-collector is only valid for --suite notify')
@@ -251,7 +288,7 @@ def main():
             record['official_manager_base'] = pin
             record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
         if args.suite == 'notify':
-            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'nfs_fixture_contract.py',
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_cleanup.py', 'nfs_fixture_contract.py',
                      'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
             for name in names:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()

@@ -538,6 +538,77 @@ and substantial temporary disk space for four 10K256 databases and retained
 pre-clear/final copies. It is finite but is not a 60-second CI test. Nothing is
 run in the cloud worker. Keep every failed/interrupted report; do not relabel it.
 
+### First-run harness corrections (2026-12-01; Python/docs only)
+
+The first local runs at `4c4f32b` failed and remain failed evidence:
+228 `systemd-20261201T041541Z-8c617cd3` and modern
+`systemd-20261201T041825Z-b23a0c4f`. Neither is qualification. The core policy
+was recorded correctly. These corrections leave Rust unchanged; the PASSED
+production `20261201T025510Z-0e73e6d3` and qualification
+`20261201T032601Z-3d21ebd9-nfs-qualification` packs remain reusable.
+
+The common **candidate remains WatchdogSec=120**. Critical/boundary crash cases
+explicitly install **8 seconds**, recorded as a fixture override. On 228,
+WatchdogUSec reflects the configured value; the observed 8s, raw start-limit
+300000000 microseconds, zero unlimited startup timeout and capability mask `0`
+are covered by a portable regression. Modern systemd's exported WatchdogUSec
+uses its saved runtime watchdog: initially infinity, then the value saved on
+start (or an explicitly overridden runtime value). Thus infinity before first
+start is expected, not proof that WatchdogSec was ignored. Source references:
+[v262 getter](https://github.com/systemd/systemd/blob/v262/src/core/service.h),
+[initialization/start snapshot](https://github.com/systemd/systemd/blob/v262/src/core/service.c),
+[configuration setter](https://github.com/systemd/systemd/blob/v262/src/core/load-fragment-gperf.gperf.in).
+
+Install now verifies the actual unit bytes and exact WatchdogSec setting, keeps
+the raw inactive/failed properties, and defers only the modern **runtime**
+watchdog comparison. Every observed active/running snapshot must match the
+exact case value (120, 8, or disabled 0), plus the remaining policy. Infinity or
+a wrong finite value at Running fails. Empty modern CapabilityBoundingSet and
+228's `0` both mean no capabilities and are checked per profile; actual process
+CapInh/CapPrm/CapEff must independently be zero. Canonical comparison units are
+never started and do not count as runtime watchdog evidence.
+
+228 may unload a stopped failed unit; reset-failed is now best effort and its
+return/output is recorded. Accepted notify receipts still require exactly the
+same counts, PID, order and STATUS. The harness allows up to five seconds for
+journal visibility, then fails with the action cursor, PID, target-unit journal
+and manager PID-1 journal. This handles capture lag; it does **not** declare the
+first run's missing error STOPPING explained or passed. The accepted 228 debug
+wording matches the parser ([v228 service.c](https://github.com/systemd/systemd/blob/v228/src/core/service.c)).
+The original stop-restart and watchdog-recovery tracebacks/journals are still
+needed to attribute those particular failures.
+
+### Report-bound retained-228 cleanup
+
+Never remove `59fa4f216e78` by prefix or delete the `name=systemd` hierarchy ad
+hoc. The cleanup mode takes the original report's **full container ID**, frozen
+image ID and 32-hex owner nonce. It validates the original executed bootstrap
+helper hashes, current image/container/nonce and exact boot attestation, the VM
+boot and approved core pattern. It rechecks every pending coredump PID before
+any removal. Only `Storage: none` passes; stored, missing, inaccessible or
+unparseable metadata refuses and leaves all owned resources intact. A pending
+audit does not prove an abort occurred; if no coredump record exists, this mode
+also refuses rather than inventing metadata-only evidence. Send that report's
+pending_core_audit and case traceback for a separately reviewed resolution.
+
+With `$CoreApproval` set as above, from Windows PowerShell:
+
+```powershell
+python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json' --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --approved-lab-core-collector "$CoreApproval"
+```
+
+On verified metadata-only outcomes, it saves current boot/unit journal evidence,
+force-removes **only the report-owned disposable container**, then invokes the
+unchanged nonce-scoped cleanup-228.sh from the frozen existing image with the
+already-approved temporary cgroup boundary. The helper removes only empty
+owned descendants and refuses any populated or foreign subtree; it signals or
+moves no VM process. A final read-only probe must show no name=systemd hierarchy.
+No images are pulled, sysctls changed, coredump records/files deleted, or
+original reports rewritten. A new `cleanup-<timestamp>-<nonce>.json` records
+success or the refusal. A helper refusal after container removal remains an
+incomplete cleanup, never a successful recovery. Do not run another 228 fixture
+until this report records CLEANED and the hierarchy probe succeeds.
+
 ### Approved lab collector audit and gate reuse (2026-12-01)
 
 **Decision SD-LAB-CORE-20261201 (user, 2026-12-01).** Scope is only connection

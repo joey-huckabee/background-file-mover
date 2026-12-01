@@ -1,13 +1,14 @@
 """Portable tests only: rendering/evidence parsing and offline synthetic SQL."""
 from contextlib import closing
 import hashlib
+from types import SimpleNamespace
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
-from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE
+from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE, capture_lifecycle
 from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern, vm_read_command
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
@@ -33,7 +34,7 @@ class Acceptance(unittest.TestCase):
         self.assertIn('TimeoutStopSec=8', short)
 
     def test_effective_properties_require_aliases_to_really_work(self):
-        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3',
+        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3', CapabilityBoundingSet='',
                       StartLimitAction='none', LimitCORE='0', KillMode='control-group', SendSIGKILL='no',
                       WatchdogUSec='2min', RestartUSec='5s', TimeoutStopUSec='1min 15s', TimeoutStartUSec='infinity')
         for name in ('StartLimitInterval', 'StartLimitIntervalUSec'):
@@ -71,7 +72,7 @@ class Acceptance(unittest.TestCase):
             lifecycle_receipts(first, 41, failed=True)
 
     def test_228_only_accepts_raw_microseconds_and_zero_start_timeout(self):
-        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3',
+        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3', CapabilityBoundingSet='0',
                       StartLimitAction='none', LimitCORE='0', KillMode='control-group', SendSIGKILL='no',
                       WatchdogUSec='120000000', RestartUSec='5000000', TimeoutStopUSec='75000000',
                       TimeoutStartUSec='0', StartLimitInterval='300000000')
@@ -82,6 +83,41 @@ class Acceptance(unittest.TestCase):
             effective(values)
         with self.assertRaises(AssertionError):
             effective(dict(values, StartLimitInterval='10'), legacy=True)
+
+    def test_modern_watchdog_is_checked_at_running_not_as_an_inactive_timer(self):
+        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3',
+                      CapabilityBoundingSet='', StartLimitAction='none', LimitCORE='0', KillMode='control-group',
+                      SendSIGKILL='no', WatchdogUSec='infinity', RestartUSec='5s', TimeoutStopUSec='1min 15s',
+                      TimeoutStartUSec='infinity', StartLimitIntervalUSec='5min', ActiveState='inactive', SubState='dead')
+        effective(values, modern=True)
+        effective(dict(values, ActiveState='failed', SubState='failed', WatchdogUSec='8s'), modern=True)
+        active = dict(values, ActiveState='active', SubState='running', WatchdogUSec='2min')
+        effective(active, modern=True, running=True)
+        for wrong in ('infinity', '8s', '0s'):
+            with self.assertRaises(AssertionError):
+                effective(dict(active, WatchdogUSec=wrong), modern=True, running=True)
+        with self.assertRaises(AssertionError):
+            effective(dict(values, CapabilityBoundingSet='CAP_CHOWN'), modern=True)
+        with self.assertRaises(AssertionError):
+            effective(dict(values, ActiveState='active'), modern=True)
+
+    def test_228_eight_second_override_matches_observed_properties(self):
+        p = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3',
+                 StartLimitAction='none', LimitCORE='0', KillMode='control-group', SendSIGKILL='no',
+                 CapabilityBoundingSet='0', WatchdogUSec='8s', RestartUSec='5s', TimeoutStopUSec='1min 15s',
+                 TimeoutStartUSec='0', StartLimitInterval='300000000')
+        effective(p, watchdog=8, legacy=True, running=True)
+        with self.assertRaises(AssertionError):
+            effective(p, legacy=True, running=True)
+
+    def test_journal_visibility_wait_preserves_exact_receipt_assertions(self):
+        line = '[ 1.0] host systemd[1]: Got notification message from PID 41 (STOPPING=1, STATUS=Stopping after service failure)'
+        samples = iter(('', line))
+        self.assertEqual(len(capture_lifecycle(lambda: next(samples), 41, ready=False, failed=True)), 1)
+        with self.assertRaises(AssertionError):
+            capture_lifecycle(lambda: line+'\n'+line, 41, ready=False, failed=True, timeout=0)
+        with self.assertRaises(AssertionError):
+            capture_lifecycle(lambda: line, 42, ready=False, failed=True, timeout=0)
 
     def test_startup_phase_times_require_the_action_main_pid_and_both_phases(self):
         text = ('fm.service[41]: file-mover: lab_startup_timing writer_full_validation_us=123\n'
@@ -188,6 +224,53 @@ class Acceptance(unittest.TestCase):
                 vm_read_command(bad, 'wsl')
         with self.assertRaises(ValueError):
             vm_read_command(['uname', '-r'], 'other')
+
+    def test_report_cleanup_audits_before_any_removal_and_keeps_unknown_or_stored_cores(self):
+        from systemd_cleanup import cleanup, cleanup_identity, HELPERS
+        container, nonce, image = 'a'*64, 'b'*32, 'sha256:'+'c'*64
+        boot = 'd'*32
+        digests = {name: hashlib.sha256((ROOT/'scripts/systemd'/name).read_bytes()).hexdigest() for name in HELPERS}
+        report = dict(manager_profile='228', suite='notify', broader_bootstrap_acknowledged=True,
+            nfs_requested=False, container=container, cgroup_owner_nonce=nonce, image={'Id': image},
+            bootstrap_ownership_attested=True, driver_sha256={'systemd/'+n: v for n, v in digests.items()},
+            executed_helper_sha256=digests, core_policy=dict(policy(PATTERN, APPROVAL), vm='podman-machine-default',
+                podman_connection='podman-machine-default-root', vm_boot_id=boot), retain_core_evidence=True,
+            pending_core_audit=dict(vm='podman-machine-default', boot_id=boot, since=123, processes={'41':'9001'}))
+        self.assertEqual(cleanup_identity(report), (container, nonce, image))
+        for result in ('unknown', 'stored', 'none'):
+            calls = []
+            def raw(argv, **kwargs):
+                calls.append(argv)
+                value = ''
+                if argv[0] == 'inspect':
+                    value = json.dumps([dict(Id=container, Image=image,
+                        Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+nonce]), State=dict(Running=False))])
+                if argv[0] == 'logs':
+                    value = 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce+'\n'
+                return SimpleNamespace(returncode=0, stdout=value, stderr='')
+            def vm(argv):
+                if argv[0] == 'od':
+                    value = (PATTERN+'\n').encode().hex()
+                elif argv[0] == 'cat':
+                    value = boot+'\n'
+                else:
+                    value = 'PID: 9001\nSignal: 6 (ABRT)\nStorage: '+('none' if result == 'none' else 'journal')+'\n'
+                    if result == 'unknown':
+                        return SimpleNamespace(returncode=1, stdout='', stderr='')
+                return SimpleNamespace(returncode=0, stdout=value, stderr='')
+            evidence = {}
+            if result == 'none':
+                cleanup(report, raw, vm, APPROVAL, evidence)
+                self.assertTrue(evidence['owned_container_removed'])
+                self.assertIn(['rm', '--force', container], calls)
+                self.assertTrue(any(argv[-1] == nonce and '--privileged' in argv for argv in calls))
+            else:
+                with self.assertRaises(AssertionError):
+                    cleanup(report, raw, vm, APPROVAL, evidence)
+                self.assertFalse(any(argv[0] in ('rm', 'run') for argv in calls))
+        for field, bad in (('container', 'a'*12), ('cgroup_owner_nonce', '../other'), ('bootstrap_ownership_attested', False)):
+            with self.assertRaises(AssertionError):
+                cleanup_identity(dict(report, **{field:bad}))
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

@@ -36,6 +36,8 @@ def require_coverage_complete(report):
 
 def duration(value, legacy=False):
     """Normalize systemctl's human time spans on both manager versions."""
+    if value == '0':
+        return 0
     if value == 'infinity':
         return float('inf')
     if legacy and value.isdigit():
@@ -61,12 +63,24 @@ def render(binary, config, envfile, *, watchdog=120, stop=75, canonical=False):
     return text
 
 
-def effective(p, watchdog=120, stop=75, legacy=False, notify=True):
+def effective(p, watchdog=120, stop=75, legacy=False, notify=True, modern=False, running=False):
     for k, v in {'Type': 'notify' if notify else 'simple', 'NotifyAccess': 'main' if notify else 'none', 'Restart': 'on-failure',
                  'StartLimitBurst': '3', 'StartLimitAction': 'none', 'LimitCORE': '0',
                  'KillMode': 'control-group', 'SendSIGKILL': 'no'}.items():
         assert p.get(k) == v, (k, p)
-    for k, seconds in [('WatchdogUSec', watchdog), ('RestartUSec', 5), ('TimeoutStopUSec', stop)]:
+    assert p.get('CapabilityBoundingSet') == ('0' if legacy else ''), ('CapabilityBoundingSet', p)
+    # v262+ exposes saved/overridden runtime state, initially infinity. The
+    # configured unit text is checked on install; enforce exact runtime value
+    # once Running. Never accept infinity for a running enabled watchdog.
+    if modern and not running:
+        assert p.get('ActiveState') in ('inactive', 'failed'), p
+        # After a previous exit it can also expose that run's saved value,
+        # even when the installed unit was just changed. This is not the
+        # configured-property check and is never accepted as runtime proof.
+        duration(p['WatchdogUSec'])
+    else:
+        assert duration(p['WatchdogUSec'], legacy) == watchdog, ('WatchdogUSec', p)
+    for k, seconds in [('RestartUSec', 5), ('TimeoutStopUSec', stop)]:
         assert duration(p[k], legacy) == seconds, (k, p)
     assert p['TimeoutStartUSec'] == 'infinity' or (legacy and p['TimeoutStartUSec'] == '0'), p
     interval = p.get('StartLimitIntervalUSec') or p.get('StartLimitInterval')
@@ -114,6 +128,19 @@ def lifecycle_receipts(text, pid=None, *, ready=True, stopping=True, failed=Fals
     return events
 
 
+def capture_lifecycle(read, pid=None, *, timeout=5, **expected):
+    """Wait only for journal visibility; exact count/order assertions stay strict."""
+    end = time.monotonic()+timeout
+    while True:
+        text = read()
+        try:
+            return lifecycle_receipts(text, pid, **expected)
+        except AssertionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(.1)
+
+
 def startup_timings(text, pid):
     found = {}
     for line in text.splitlines():
@@ -135,8 +162,14 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
     def ctl(command, check=True):
         return host('systemctl ' + command, check=check, timeout=180)
 
+    expected_settings = {}
+
     def props(unit):
-        return dict(line.split('=', 1) for line in ctl(f'show {unit} --property={PROPERTIES}').stdout.splitlines() if '=' in line)
+        p = dict(line.split('=', 1) for line in ctl(f'show {unit} --property={PROPERTIES}').stdout.splitlines() if '=' in line)
+        if unit in expected_settings and p.get('ActiveState') == 'active' and p.get('SubState') == 'running':
+            effective(p, legacy=legacy, modern=report['manager_profile'] == 'modern',
+                      running=True, **expected_settings[unit])
+        return p
 
     def cursor():
         text = host('journalctl -b -n 1 --show-cursor --no-pager').stdout
@@ -147,6 +180,19 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
     def journal(unit, after=None):
         tail = '' if after is None else ' --after-cursor=' + shlex.quote(after)
         return host(f'journalctl -b --no-pager -o short-monotonic{tail} _SYSTEMD_UNIT={unit} + UNIT={unit} + SYSLOG_IDENTIFIER={unit}', timeout=60).stdout
+
+    def check_lifecycle(c, pid=None, after=None, **expected):
+        try:
+            events = capture_lifecycle(lambda: journal(c.unit, after), pid, **expected)
+            c.result.setdefault('lifecycle_actions', []).append(dict(pid=pid, after_cursor=after,
+                expected=expected, events=events))
+            return events
+        except AssertionError:
+            c.result.setdefault('lifecycle_failures', []).append(dict(pid=pid, after_cursor=after,
+                expected=expected, unit_journal=journal(c.unit, after),
+                manager_journal=host('journalctl -b --no-pager -o short-monotonic _PID=1' +
+                    ('' if after is None else ' --after-cursor='+shlex.quote(after)), check=False).stdout))
+            raise
 
     level = host('systemd-analyze set-log-level debug', check=False)
     if level.returncode:
@@ -176,17 +222,22 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         text = text.replace('StandardError=journal', f'StandardError=journal\nSyslogIdentifier={c.unit}')
         (output/c.unit).write_bytes(text.encode('utf-8'))
         host(f"cat >/etc/systemd/system/{c.unit} <<'UNIT'\n{text}UNIT")
+        assert host(f'cat /etc/systemd/system/{c.unit}').stdout == text, 'installed unit differs'
+        assert re.findall(r'^WatchdogSec=(.*)$', text, re.M) == [str(watchdog)], 'wrong configured watchdog'
+        expected_settings[c.unit] = dict(watchdog=watchdog, stop=stop, notify=notify)
         ctl('daemon-reload')
         verification = host(f'systemd-analyze verify /etc/systemd/system/{c.unit}', check=False)
         c.result['parser'] = dict(exit_code=verification.returncode, stdout=verification.stdout, stderr=verification.stderr)
         assert verification.returncode == 0
         assert not re.search(r'unknown|ignoring.*(startlimit|watchdog)|failed to parse', verification.stderr, re.I), verification.stderr
         p = props(c.unit)
-        effective(p, watchdog, stop, legacy=legacy, notify=notify)
         c.result['effective'] = p
+        c.result['configured_watchdog_seconds'] = watchdog
+        effective(p, watchdog, stop, legacy=legacy, notify=notify, modern=report['manager_profile'] == 'modern')
         c.result.setdefault('property_normalization', []).append(dict(profile=report['manager_profile'],
             raw_start_limit=p.get('StartLimitIntervalUSec') or p.get('StartLimitInterval'),
-            raw_start_timeout=p['TimeoutStartUSec'], legacy_bare_microseconds=legacy))
+            raw_start_timeout=p['TimeoutStartUSec'], legacy_bare_microseconds=legacy,
+            watchdog_runtime_deferred=report['manager_profile'] == 'modern', raw_watchdog=p['WatchdogUSec']))
         if report['manager_profile'] == 'modern':
             other = c.unit.replace('.service', '-canonical.service')
             canonical = render(c.binary, c.config_path, env, canonical=True)
@@ -195,7 +246,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             verify = host(f'systemd-analyze verify /etc/systemd/system/{other}', check=False)
             assert verify.returncode == 0
             comparison = props(other)
-            effective(comparison)
+            effective(comparison, modern=True)
             c.result['canonical_unit_comparison'] = dict(effective=comparison, parser=verify.stderr)
             # Never start the canonical comparison unit.
 
@@ -215,6 +266,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         ctl(f'start --no-block {c.unit}')
         p = wait(c, lambda p: (p['ActiveState'] == 'active' and p['SubState'] == 'running') or p['ActiveState'] == 'failed', budget=1200)
         assert p['ActiveState'] == 'active' and p['MainPID'] != '0', p
+        c.result.setdefault('running_effective_settings', []).append(p)
         execute(f"printf '%s' {p['MainPID']} >{c.marker}", '1000:1000')
         until = time.monotonic()+20
         while True:
@@ -227,8 +279,16 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             time.sleep(.1)
         if c.notify:
             text = journal(c.unit, c.start_cursor)
-            lifecycle_receipts(text, p['MainPID'], stopping=False)
-            metrics = startup_timings(text, p['MainPID'])
+            check_lifecycle(c, p['MainPID'], c.start_cursor, stopping=False)
+            visible_until = time.monotonic()+5
+            while True:
+                try:
+                    metrics = startup_timings(journal(c.unit, c.start_cursor), p['MainPID'])
+                    break
+                except AssertionError:
+                    if time.monotonic() >= visible_until:
+                        raise
+                    time.sleep(.1)
             c.result.setdefault('startup_phase_timings', []).append(dict(pid=p['MainPID'], **metrics))
         else:
             assert not receipts(journal(c.unit, c.start_cursor), p['MainPID'])
@@ -254,8 +314,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         p = wait(c, lambda p: p['MainPID'] == '0')
         assert p['ExecMainStatus'] == '0', p
         if c.notify:
-            lifecycle_receipts(journal(c.unit, action), pid, ready=False)
-            lifecycle_receipts(journal(c.unit), pid)
+            check_lifecycle(c, pid, action, ready=False)
+            check_lifecycle(c, pid)
         else:
             assert not receipts(journal(c.unit, action), pid)
         local = execute(f'{c.binary} --status {c.config_path}', '1000:1000')
@@ -301,9 +361,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         ctl(f'start --no-block {c.unit}')
         p = wait(c, lambda p: p['ExecMainStatus'] == '1')
         ctl(f'stop {c.unit}', check=False)
-        lifecycle_receipts(journal(c.unit, mark), ready=False, failed=True)
+        check_lifecycle(c, after=mark, ready=False, failed=True)
         c.result['failure'] = p
-        ctl(f'reset-failed {c.unit}')
+        reset = ctl(f'reset-failed {c.unit}', check=False)
+        c.result['reset_failed'] = dict(exit_code=reset.returncode, stdout=reset.stdout, stderr=reset.stderr)
         c.result['pre_ready_stops'] = []
         for operator in (False, True):
             execute(f'rm -f {c.rendezvous}/ready {c.rendezvous}/go', '1000:1000')
@@ -330,7 +391,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             execute(f': >{c.rendezvous}/go', '1000:1000')
             p = wait(c, lambda p: p['MainPID'] == '0')
             assert p['ExecMainStatus'] == '0', p
-            lifecycle_receipts(journal(c.unit, mark), old, ready=False)
+            check_lifecycle(c, old, mark, ready=False)
             c.result['pre_ready_stops'].append(dict(operator=operator, pid=old,
                 paused=held, controller=controller, after=no_restart(c)))
 
@@ -343,13 +404,13 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         execute(f'mv {c.base}/state/instance.lock {c.base}/state/instance.lock.saved', '1000:1000')
         failed = wait(c, lambda p: p['MainPID'] == '0' and p['ExecMainStatus'] == '1', budget=30)
         c.result['error_stop'] = failed
-        lifecycle_receipts(journal(c.unit, action), pid, ready=False, failed=True)
-        lifecycle_receipts(journal(c.unit), pid, failed=True)
+        check_lifecycle(c, pid, action, ready=False, failed=True)
+        check_lifecycle(c, pid, failed=True)
         # Preserve the exact original lock object; never unlink/recreate a lock.
         execute(f'mv {c.base}/state/instance.lock.saved {c.base}/state/instance.lock', '1000:1000')
         new = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active')['MainPID']
         c.result['restart_pid'] = new
-        lifecycle_receipts(journal(c.unit, action), new, stopping=False)
+        check_lifecycle(c, new, action, stopping=False)
         c.verify()
         c.result['operator_clean_stop'] = stop(c, operator=True)
         no_restart(c)
@@ -399,7 +460,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         replacement = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active', budget=45)
         restart_timing(c, abort, replacement)
         new = replacement['MainPID']
-        lifecycle_receipts(journal(c.unit, mark), new, stopping=False)
+        check_lifecycle(c, new, mark, stopping=False)
         events = receipt_events(journal(c.unit, mark), pid)
         stale = next(i for i, e in enumerate(events) if 'STATUS=Critical loop progress stale' in e['fields'])
         assert not any('WATCHDOG=1' in e['fields'] for e in events[stale+1:])
@@ -449,7 +510,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         replacement = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active', budget=45)
         restart_timing(c, abort, replacement)
         new = replacement['MainPID']
-        lifecycle_receipts(journal(c.unit), new, stopping=False)
+        check_lifecycle(c, new, stopping=False)
         c.result['old_main_exit'] = c.state(pid)
         c.result['old_worker_exit'] = c.state(worker)
         assert c.state(pid) in ('', 'Z') and c.state(worker) in ('', 'Z')
@@ -712,9 +773,12 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                     own = receipt_events(text, sender_pid)
                                     has_ready = any('READY=1' in e['fields'] for e in own)
                                     failed = any('STATUS=Stopping after service failure' in e['fields'] for e in own)
-                                    lifecycle_receipts(text, sender_pid, ready=has_ready,
-                                                       stopping=sender_pid not in aborted, failed=failed)
-                                (output/(c.unit+'.journal')).write_text(text)
+                                    check_lifecycle(c, sender_pid, ready=has_ready,
+                                                    stopping=sender_pid not in aborted, failed=failed)
+                                text = journal(c.unit)
+                                c.result['notify_receipts'] = receipts(text)
+                                c.result['notify_events'] = receipt_events(text)
+                                (output/(c.unit+'.journal')).write_bytes(text.encode('utf-8'))
                                 c.result['journal_file'] = c.unit+'.journal'
                             c.cleanup()
                         except Exception as error:
