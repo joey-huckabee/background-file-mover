@@ -525,6 +525,20 @@ changed CRLF bytes the gate is refused, never normalized into a false match.
 that is their installed interpreter name. The modern image's `/bin/sh` build
 steps execute in Linux, not PowerShell.
 
+Before its first ordinary Podman call, **both the run and cleanup/retirement
+modes** perform one read-only connection warm-up:
+`podman --connection <connection> info --format {{.Host.Arch}}`, with a separate
+**180-second** budget. The report/new cleanup ledger records
+`connection_warmup` command, status, return code, architecture and duration,
+including failure/timeout duration. Failure stops before container operations.
+The coordinator measured the initial cold Windows call at 59.9 s, then 0.5 s for
+both DEVNULL and inherited-stdin calls; this is a cold-connection allowance,
+not an stdin latency claim. **Normal raw()/cleanup_raw() defaults remain 45 s**
+and all pre-existing explicit call budgets stay unchanged. Non-interactive
+raw/cleanup_raw/popen commands use stdin=DEVNULL; the separate binary
+stdin_exec path still forwards fixture JSON/HTTP bytes unchanged. No service,
+API or watchdog deadline changes, and no new command-line option is needed.
+
 Portable checks can run on Windows without a VM:
 
 ```powershell

@@ -737,6 +737,8 @@ class Acceptance(unittest.TestCase):
             source.write_bytes(contents)
             def cleanup(report,raw,read,approval,evidence,**kwargs):
                 self.assertTrue(kwargs['retire_pre_snapshot'])
+                self.assertEqual(evidence['connection_warmup']['status'],'ready')
+                raw(['version']) # after warm-up: default call budget stays45s
                 evidence['stage']='verification complete before teardown'
                 kwargs['checkpoint']()
                 files=list(Path(folder).glob('cleanup-*.json'))
@@ -746,14 +748,52 @@ class Acceptance(unittest.TestCase):
                 evidence.update(retirement_complete=True,label=LABEL)
             arguments=[str(driver),'--cleanup',str(source),'--retire-pre-snapshot','--suite','notify',
                        '--allow-host-cgroup-bootstrap','--vm-read','wsl','--vm-systemd-pid','17']
-            with patch.object(sys,'argv',arguments),patch('systemd_cleanup.cleanup',side_effect=cleanup),redirect_stdout(io.StringIO()):
+            warm_calls = []
+            def run(command, **kwargs):
+                warm_calls.append((command,kwargs))
+                self.assertEqual(kwargs['stdin'],subprocess.DEVNULL)
+                if len(warm_calls)==1:
+                    self.assertEqual(command[3:], ['info','--format','{{.Host.Arch}}'])
+                    self.assertEqual(kwargs['timeout'],180)
+                else:
+                    self.assertEqual(command[3:],['version'])
+                    self.assertEqual(kwargs['timeout'],45)
+                return SimpleNamespace(returncode=0,stdout='amd64\n',stderr='')
+            with patch.object(sys,'argv',arguments),patch('systemd_cleanup.cleanup',side_effect=cleanup),patch('subprocess.run',side_effect=run),redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),0)
             final=json.loads(next(Path(folder).glob('cleanup-*.json')).read_text())
+            self.assertEqual(len(warm_calls),2)
+            self.assertEqual(final['connection_warmup']['status'],'ready')
+            self.assertEqual(final['connection_warmup']['architecture'],'amd64')
             self.assertEqual(final['status'],'RETIRED')
             self.assertEqual(final['label'],LABEL)
             self.assertFalse(final['acceptance_evidence'])
             self.assertEqual(source.read_bytes(),contents)
             self.assertFalse(list(Path(folder).glob('*.tmp')))
+
+    def test_podman_cold_warmup_has_separate_budget_and_records_success_or_failure(self):
+        import importlib.util, subprocess
+        from unittest.mock import patch
+        spec=importlib.util.spec_from_file_location('warmup_driver',ROOT/'scripts/check-systemd-boundaries.py')
+        module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        for mode in ('ready','timeout','failed','bad_arch'):
+            report={}
+            def run(command,**kwargs):
+                self.assertEqual(command,['podman','--connection','podman-machine-default-root','info','--format','{{.Host.Arch}}'])
+                self.assertEqual(kwargs['timeout'],180)
+                self.assertEqual(kwargs['stdin'],subprocess.DEVNULL)
+                if mode=='timeout': raise subprocess.TimeoutExpired(command,180)
+                return SimpleNamespace(returncode=125 if mode=='failed' else 0,
+                    stdout='PRIVATE_OUTPUT_SENTINEL\nmore' if mode=='bad_arch' else 'amd64\n',stderr='')
+            with patch('subprocess.run',side_effect=run),patch.object(module.time,'monotonic',side_effect=[100.,159.9]):
+                if mode=='ready': module.warm_up_connection('podman-machine-default-root',report)
+                else:
+                    with self.assertRaises(RuntimeError): module.warm_up_connection('podman-machine-default-root',report)
+            warm=report['connection_warmup']
+            self.assertEqual(warm['duration_seconds'],59.9)
+            self.assertEqual(warm['timeout_seconds'],180)
+            self.assertEqual(warm['status'],mode if mode in ('ready','timeout') else 'failed')
+            self.assertNotIn('PRIVATE_OUTPUT_SENTINEL',repr(report))
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

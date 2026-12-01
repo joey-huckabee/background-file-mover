@@ -15,6 +15,35 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'scripts/rust-platform.json').read_text())
 
 
+def warm_up_connection(connection, report):
+    """One read-only cold-connection handshake, outside normal call budgets."""
+    command = ['podman', '--connection', connection, 'info', '--format', '{{.Host.Arch}}']
+    details = dict(command=command, timeout_seconds=180, stdin='DEVNULL', status='started')
+    report['connection_warmup'] = details
+    started = time.monotonic()
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding='utf-8', errors='replace', timeout=180)
+        details['returncode'] = result.returncode
+        if result.returncode:
+            details['status'] = 'failed'
+            raise RuntimeError('Podman connection warm-up info failed')
+        import re
+        architecture = result.stdout.strip()
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,32}', architecture):
+            details['status'] = 'failed'
+            raise RuntimeError('Podman connection warm-up returned no valid architecture')
+        details.update(status='ready', architecture=architecture)
+    except subprocess.TimeoutExpired:
+        details['status'] = 'timeout'
+        raise RuntimeError('Podman connection warm-up exceeded 180 seconds') from None
+    except OSError:
+        details['status'] = 'failed'
+        raise
+    finally:
+        details['duration_seconds'] = round(time.monotonic()-started, 3)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('gate', type=Path, nargs='?')
@@ -61,7 +90,7 @@ def main():
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
         def cleanup_raw(arguments, check=True, timeout=45):
             response = subprocess.run(['podman', '--connection', args.connection, *arguments],
-                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
             if check and response.returncode:
                 raise RuntimeError('owned fixture cleanup command failed: '+response.stderr)
             return response
@@ -88,6 +117,8 @@ def main():
                 if temporary.exists():
                     temporary.unlink() # Only our uniquely named ledger temp, never VM evidence.
         try:
+            checkpoint()
+            warm_up_connection(args.connection, evidence)
             checkpoint()
             cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence,
                     retire_pre_snapshot=args.retire_pre_snapshot, checkpoint=checkpoint)
@@ -161,7 +192,7 @@ def main():
     lab = None
 
     def raw(arguments, check=True, timeout=45):
-        result = subprocess.run(engine + arguments, capture_output=True, text=True,
+        result = subprocess.run(engine + arguments, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 encoding='utf-8', errors='replace', timeout=timeout)
         if check and result.returncode:
             raise RuntimeError(f'{arguments}: {result.stdout}{result.stderr}')
@@ -364,7 +395,7 @@ def main():
         if legacy and arguments[:2] == ['exec', client] and arguments[2] != '/usr/local/libexec/enter-228.sh':
             arguments = prefix() + arguments[2:]
         log = (output / (name + '.log')).open('w', encoding='utf-8')
-        process = subprocess.Popen(engine + arguments, stdout=log, stderr=log)
+        process = subprocess.Popen(engine + arguments, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         tasks.append((process, log))
         return process
 
@@ -377,6 +408,7 @@ def main():
                       'chroot', '--userspec=1000:1000', '/sles', '/bin/sh', '-eu', '-c', script], name)
 
     try:
+        warm_up_connection(args.connection, record)
         record['driver_sha256'] = {name: hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
                                   for name in ['check-systemd-boundaries.py', 'systemd_runtime.py', 'nfs_runtime.py',
                                                'nfs_binding.py', 'nfs_both.py', 'nfs_bootstrap_state.py',
