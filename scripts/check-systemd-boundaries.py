@@ -63,10 +63,14 @@ def main():
     parser.add_argument('--nfs-suite', choices=['stop-death', 'restart'], default='stop-death',
                         help='Select the finite hard-NFS lifecycle matrix; restart has two cases')
     parser.add_argument('--suite', choices=['historical', 'notify'], default='historical')
+    parser.add_argument('--exclude-watchdog-abort', action='store_true',
+                        help='User-approved partial notify matrix: no deliberate SIGABRT/watchdog-abort cases; never PASSED')
     parser.add_argument('--approved-lab-core-collector', metavar='DECISION_ID:SHA256',
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    if args.exclude_watchdog_abort and (args.suite != 'notify' or args.cleanup):
+        parser.error('--exclude-watchdog-abort requires --suite notify and cannot be used for cleanup')
     if args.retire_pre_snapshot and not args.cleanup:
         parser.error('--retire-pre-snapshot requires --cleanup REPORT')
     if args.vm_systemd_pid is not None and (args.vm_systemd_pid <= 0 or args.suite != 'notify'):
@@ -255,6 +259,8 @@ def main():
                 raise RuntimeError('VM collector/journald unobservable or inactive; refusing watchdog-enabled lab execution; probe the VM namespace first')
 
     def core_prepare(container_pids, unit):
+        if args.exclude_watchdog_abort:
+            raise RuntimeError('abort arming forbidden by --exclude-watchdog-abort')
         from systemd_core import host_pids, policy, proc_pattern, proc_identity
         current = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
         if current.returncode:
@@ -375,6 +381,8 @@ def main():
                     record['pending_core_audit'] = dict(context, processes=dict(confirmed))
                     break
                 except LookupError as error:
+                    if hasattr(error, 'diagnostic'):
+                        evidence['kernel_diagnostic'] = error.diagnostic
                     if time.monotonic() >= until:
                         reason = str(error)
                         evidence['verification_error'] = reason if len(reason) <= 240 and all(32 <= ord(c) <= 126 for c in reason) else 'core proof incomplete after bounded wait; raw fields withheld'
@@ -449,7 +457,12 @@ def main():
             from systemd_core import policy, proc_pattern
             pattern = proc_pattern(pattern)
             record['core_policy'] = dict(pattern=pattern, limit_core=0, changed=False)
-            record['core_policy'].update(policy(pattern, args.approved_lab_core_collector))
+            record['exclude_watchdog_abort'] = args.exclude_watchdog_abort
+            if args.exclude_watchdog_abort:
+                record['core_policy'].update(abort_armed=False, approval_required=False,
+                    reason='user decision 2026-12-01: deliberate abort cases excluded; collector storage unverified')
+            else:
+                record['core_policy'].update(policy(pattern, args.approved_lab_core_collector))
             record['core_policy']['vm'] = 'podman-machine-default'
             record['core_policy']['vm_read_transport'] = record['vm_read_transport']
             record['core_policy']['vm_systemd_pid'] = args.vm_systemd_pid
@@ -462,8 +475,10 @@ def main():
             record['core_policy']['vm_kernel'] = kernel.stdout.strip()
             record['core_policy']['kernel_setting_scope'] = 'shared WSL2 kernel, including other WSL distributions; no sysctl changed'
             record['core_policy']['collector_owner'] = 'Podman VM systemd-coredump shared by both manager profiles'
-            record['core_policy']['evidence_label'] = 'lab collector observed; not target core-privacy policy'
-            collector_readiness() # Before creating any watchdog-enabled manager fixture.
+            record['core_policy']['evidence_label'] = ('collector storage unverified; no deliberate abort armed'
+                if args.exclude_watchdog_abort else 'lab collector observed; not target core-privacy policy')
+            if not args.exclude_watchdog_abort:
+                collector_readiness() # Before any deliberately armed abort fixture.
         if legacy:
             base = json.loads(raw(['image', 'inspect', 'localhost/background-file-mover-systemd228']).stdout)[0]
             record['fixture_base_image'] = base
@@ -569,14 +584,12 @@ def main():
                     case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab,
                         **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check} if args.suite == 'notify' else {})))
         if args.suite == 'notify':
-            from systemd_acceptance import KINDS, FAULTS, require_coverage_complete
-            expected = 2*len(KINDS)+2*(len(KINDS)-len(FAULTS))
+            from systemd_acceptance import matrix_status
+            record['status'] = matrix_status(record)
         else:
             expected = (2 if args.nfs_suite == 'restart' else 4) if lab else 10
-        assert len(record['cases']) == expected and all(c['passed'] for c in record['cases'])
-        if args.suite == 'notify':
-            require_coverage_complete(record)
-        record['status'] = 'PASSED'
+            assert len(record['cases']) == expected and all(c['passed'] for c in record['cases'])
+            record['status'] = 'PASSED'
     except Exception as error:
         record.update(error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
     finally:

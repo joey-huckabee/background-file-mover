@@ -490,16 +490,16 @@ $QualificationGate = 'D:\GIT\GIT-GitHub\joey-huckabee\background-file-mover\rust
 $CoreApproval = 'SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9'
 ```
 
-One command for the pinned **228** manager:
+Current user-approved **partial WSL** command for the pinned **228** manager:
 
 ```powershell
-python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --approved-lab-core-collector "$CoreApproval"
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort
 ```
 
-One command for the **modern** manager (first construction of its test fixture):
+Current user-approved **partial WSL** command for the **modern** manager (first construction of its test fixture):
 
 ```powershell
-python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --vm-read wsl --approved-lab-core-collector "$CoreApproval"
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort
 ```
 
 `--vm-read auto` is the default: `wsl` on Windows (`os.name == "nt"`), `ssh`
@@ -750,156 +750,55 @@ production `20261201T025510Z-0e73e6d3` and qualification
 collector records still retain everything and require investigation or a user
 choice; no unobservable-collector deviation is approved.
 
-### Kernel pipe-exec failure proof (2026-12-01; see six-condition amendment)
+### Kernel evidence: diagnostic only (user decision 2026-12-01)
 
-Read-only follow-up found real kernel messages for both SIGABRTs:
-`coredump: 804(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed`
-and the corresponding PID748 message. The configured helper could not be
-executed for these container dumps; the real VM journal/socket being reachable
-does not make that kernel invocation succeed. No collector metadata exists for
-these failures. This is a new **lab evidence method requested by the user**, accepted subject to the six-condition amendment below; it is not a waiver for an unknown outcome and
-not a production-target core policy.
+The user **did not accept** kernel pipe-helper failure as a second proof under
+SD-LAB-CORE-20261201. The previous draft six-condition amendment is withdrawn.
+Collected lines carry **diagnostic only; not an accepted no-core proof (user
+declined 2026-12-01)**. They never pass an acceptance case or strict cleanup.
+Missing collector Storage:none remains unverifiable and fail-closed, even with
+an exact kernel line. No fixed review-acceptance string is added to records.
 
-The PID is the crashing task's namespace-local thread-group ID:
-[Linux v6.12 coredump logging macro](https://github.com/torvalds/linux/blob/v6.12/include/linux/coredump.h)
-uses `task_tgid_vnr(current)`. Thus it is container PID748/804, **not** Podman's
-observer HPID561261/561489. The
-[pipe-failure branch](https://github.com/torvalds/linux/blob/v6.12/fs/coredump.c)
-is reached when `call_usermodehelper_exec(..., UMH_WAIT_EXEC)` fails, before a
-collector can receive/write the core; it does not fall back to a core file.
-The line prints only the helper executable because the formatted argument
-buffer has already been split at NULs. It does **not print the full pattern**.
-The runner therefore binds that exact executable line to the report's approved
-whole-pattern SHA-256 at arming and repeats exact pattern/boot checks before and
-after the audit. It never invents missing arguments in the kernel log.
+The kernel messages use the dying task's container-local PID, not the observer
+HPID. Diagnostic parsing still checks identities/times without manufacturing a
+collector record. The suggestion that other WSL distributions also produce no
+cores is the reviewer's **unverified inference**. The setting is shared by the
+**shared WSL2 kernel**; the harness changes no sysctls or collector configuration.
+VM collector reads use `wsl.exe` and the discovered root systemd namespace via
+`nsenter`, while kernel diagnostics use the WSL entry namespace read-only.
 
-The alternative proof is accepted only when **all** checks pass:
+### Partial matrix on WSL (user decision 2026-12-01)
 
-- An independently confirmed SIGABRT for the owned pending process, with exact
-  namespace-local PID and frozen/terminal comm.
-- Exactly one matching `pipe failed` dmesg line, read through the **VM entry
-  namespace** without nsenter. The log is never cleared, and only this exact
-  executable/message form is emitted by the fixed read-only filter.
-- Independent armed-window time corroboration from the real VM kernel journal:
-  the exact MESSAGE, boot ID, source printk timestamp and journal realtime in
-  the armed window must agree. The journal query is field/grep-filtered to
-  these public kernel error messages.
-- No coredump journal record in that bounded armed window (rechecked after the
-  other evidence), and `/var/lib/systemd/coredump` verified empty or absent in
-  **both** entry and real-systemd views. Directory symlinks, unexpected entries,
-  access/query errors and ambiguous absence refuse; nothing is deleted.
-- The exact approved core_pattern and VM boot remain unchanged.
+Use `--exclude-watchdog-abort`. This explicitly excludes watchdog-recovery,
+crash-claim, crash-publish, crash-publish-receipt, critical-claim and critical-writer
+for both debug/release and production/qualification artifacts. Each is `not_run`
+with reason **user decision 2026-12-01: crash collector unverifiable on shared WSL2
+kernel; deferred to non-WSL target**. No excluded case is credited as passed.
+No core-approval token is needed in this mode; the report records no deliberate
+abort armed. The other 30 executable cases keep their normal strict assertions.
+An attempt to arm an abort in this mode fails before arming.
+Successful completion reports **PARTIAL: watchdog abort unqualified**, never
+PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
+TLS/admin-under-manager coverage gap also remains explicit and unqualified.
+The command exits nonzero for PARTIAL so it cannot be mistaken for a passed gate.
 
-Raw dmesg time must **not** be compared directly with the manager's monotonic
-clock. The supplied values 568593.176688 and 542426.750963 differ by about 26,166 s.
-Kernel printk timestamps are retained by journald as source boottime (and,
-for compatibility, source monotonic) fields; see
-[journald-kmsg.c](https://github.com/systemd/systemd/blob/v258/src/journal/journald-kmsg.c).
-The audit compares the exact source timestamp to the raw dmesg line and uses
-`__REALTIME_TIMESTAMP` for the armed-window check. It neither estimates a clock
-offset from matching PIDs nor associates a later reused local PID by name alone.
-If the matching kernel journal record/source timestamp is absent or outside the
-armed window, retrospective cleanup **still refuses**. Multiple eligible lines
-or records also refuse. The kernel line carries no container ID; the controlled
-lab's independent owned-process SIGABRT and unique time-linked evidence are
-mandatory, and concurrent indistinguishable events cannot be qualified.
+The watchdog remains **NOT qualified** until abort cases pass on a non-WSL
+target with approved observable core privacy. The user intends a forthcoming
+**non-WSL AWS EC2 instance** for official testing. No AWS-specific setup or real
+host installation is authorized by this harness. Retain these partial WSL results
+as partial evidence, not target qualification.
 
-Evidence is labelled exactly **collector not invoked (kernel pipe failure); no
-core stored**, with `evidence_kind=kernel_pipe_failure`, `metadata_only=false`
-and `storage=not applicable: no collector record`. It is **never serialized as
-collector Storage:none**. The exact dmesg line, local/observer PID distinction,
-source/realtime timestamps, selected transport/views, directory checks, pattern
-hash and read-only query arguments are recorded. Cleanup also records its current
-driver hashes without rewriting the original failed report. No core, metadata,
-file, sysctl or journal entry is removed by evidence collection.
-
-This route is used only when the collector inventory is completely empty in
-the armed window. Existing/malformed/ambiguous collector records, stored cores,
-missing kernel/time evidence or changed policy remain fail-closed; the normal
-verified collector Storage:none path remains distinct. The existing lab approval
-token is still required. All target-policy and release limits remain open.
-
-Pull this Python/docs follow-up and rerun the same cleanup command with
-`--vm-read wsl --vm-systemd-pid 17`. If it refuses time corroboration, send the
-new cleanup JSON; do not remove the container ad hoc or substitute an offset.
-The reviewer must review the six-condition implementation and real evidence before complete qualification is claimed.
-
-### SD-LAB-CORE-20261201 amendment: six required conditions
-
-**Decision amendment, user/reviewer 2026-12-01:** the second accepted proof is
-kernel pipe-helper failure, **only** under all six conditions below. This
-supersedes the earlier draft's incomplete main/worker-only coverage and label.
-The first accepted proof remains a real collector record with Storage:none
-when the collector runs. Neither proof observes or approves a target's
-core-privacy policy; that gate stays open.
-
-1. **Identity:** match the dying task's namespace/container PID and the exact
-   comm captured from `/proc/<pid>/comm` immediately before arming. Do not use
-   the Podman HPID in the kernel line. The truncated comm is shared by main
-   and children, so name alone is never identity. Boot ID, arm-time kernel-log
-   baseline and independent armed-window time corroboration remain mandatory.
-2. **Every process:** snapshot the unit's cgroup.procs **and every descendant
-   cgroup.procs**, read each member's proc comm, and repeat membership/file/comm
-   capture before arming. The two captures must agree; every member is mapped
-   and audited. Manager records showing another aborted PID outside the roster
-   fail. Proven non-core exits are accounted explicitly; unknown or missing
-   outcomes do not disappear from the audit.
-3. **Exact text:** exactly one new anchored
-   `coredump: <container-pid>(<captured-comm>): |/usr/lib/systemd/systemd-coredump pipe failed`
-   line per affected member. The read filter now retains **all** coredump
-   messages, so a different message/comm for that PID is a contradiction,
-   not silently filtered away. A missing/ratelimited line, duplicate proof,
-   old PID-less format or contradictory journal message fails. Messages
-   proven to predate arming via the recorded baseline are not new evidence.
-4. **Pattern bytes:** save a fresh byte-for-byte core_pattern read immediately
-   before arming, then read it again after abort and during final audit.
-   Before and after must equal the exact approved bytes. A hash alone or a
-   reconstructed before value is insufficient for the kernel route. The
-   kernel's executable-only log line never substitutes for this check.
-5. **systemd/storage consistency:** the failed main invocation must have
-   ExecMainCode **2 (CLD_KILLED)** and ExecMainStatus6. Code3 (CLD_DUMPED), or
-   a dumped worker terminal record, contradicts pipe failure. Because restart
-   can reset the live properties before polling, the durable main-PID
-   SIGCHLD/main-exit record supplies the exact CLD value, explicitly labelled
-   as derived evidence; it is never a fabricated current systemctl snapshot.
-   There must also be an explicitly successful empty coredumpctl list in the
-   armed window and no coredump journal records. Both core directories remain
-   empty/absent; access errors, files or unrecognized list output fail.
-6. **Exact label:** **collector not invoked (kernel pipe failure); no core or
-   metadata collected**. Record metadata_only=false and a non-applicable
-   collector-storage field. Do not call this metadata-only collector behavior
-   or serialize an invented Storage:none response.
-
-The armed context records the full cgroup roster, each explicit comm source,
-main PID, cgroup source files, observer mapping, before-pattern bytes and kernel
-baseline hashes. Post-abort evidence records the pattern bytes again and the
-main CLD consistency. Cleanup uses the same validation; it does not reconstruct
-missing historical snapshots from the known main/worker pair. **The original
-8c617cd3 report did not capture the complete cgroup roster or each proc comm at
-arming. Its two known aborts and kernel lines alone therefore do not meet these
-six conditions. Strict cleanup refuses unless the original evidence contains
-the required snapshots; no historical exception or forced deletion was added.**
-
-`core_pattern` is a **shared WSL2-kernel setting**, not a per-distribution
-setting. The user reports that crashes in other WSL distributions currently
-produce no cores too. This is an observed property of this lab kernel/helper
-failure, not a guarantee for arbitrary crashes or production. The harness
-must not change, reset or "repair" any sysctl, collector, ACL or configuration.
-The existing token remains limited to the disposable VM and synthetic notify
-suite. Method acceptance is conditional on these checks; implementation and
-real-manager evidence still require review.
-
-The same PowerShell commands apply. Run strict cleanup first:
+Windows PowerShell (the existing frozen manager images and passed gates):
 
 ```powershell
-python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json' --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --approved-lab-core-collector "$CoreApproval"
+$ProductionGate = 'rust/validation/20261201T025510Z-0e73e6d3'
+$QualificationGate = 'rust/validation/20261201T032601Z-3d21ebd9-nfs-qualification'
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort
 ```
 
-A refusal for missing cgroup/proc-comm snapshots is expected for that historical
-report; leave the container/hierarchy untouched and forward the cleanup JSON.
-Starting another 228 fixture still requires successful, separately justified
-cleanup of the retained one. New runs use the same passed gate paths and the
-same manager commands with `--vm-systemd-pid 17`; no Rust inputs changed.
+These commands preserve the 180-second connection warm-up and ordinary 45-second
+call defaults. No Rust inputs changed, so the same passed gates remain reusable.
 
 ### Report-bound retained-228 cleanup
 
@@ -911,8 +810,7 @@ boot and approved core pattern. It classifies every armed/pending PID from manag
 armed time window before any removal. A proven non-core terminal exit, without
 an earlier manager ABRT record, is recorded as **audit not required**, never as
 Storage:none. Every actual/possible core termination still requires verified collector
-`Storage: none` or the separately labelled, fully checked kernel pipe-failure
-proof above. Stored, ambiguous or unverified outcomes leave all resources intact.
+`Storage: none`. Kernel pipe-failure lines are diagnostic only and cannot authorize strict cleanup. Stored, ambiguous or unverified outcomes leave all resources intact.
 
 With `$CoreApproval` set as above, from Windows PowerShell:
 
@@ -953,14 +851,16 @@ Reports record the decision ID, exact pattern hash, observed VM kernel and boot
 ID in core_policy, labelled **lab collector observed; not target core-privacy policy**,
 plus `core_policy.changed=false` and
 `core_policy.approval={scope: "disposable Podman lab VM only", approved_by: "user", date: "2026-12-01", collector: <observed pattern>}`.
-The runner is scoped to connection `podman-machine-default-root`; it uses
-`podman machine ssh podman-machine-default sudo -n` for existing administrative
-**read-only** access. It never mounts the VM journal/core store into the fixture
+The runner is scoped to connection `podman-machine-default-root`; on Windows it
+uses `wsl.exe -d podman-machine-default -u root` and `nsenter --target 17`
+for **read-only** access to the real systemd namespace on this shared WSL2 kernel. It never mounts the VM journal/core store into the fixture
 or adds container privileges for the audit. Missing SSH/read access is an
 unverified audit, never evidence of no stored core.
 
-Before each watchdog crash, `podman top` maps the two exact owned container
-PIDs (main and paused worker) to **VM PIDs** because `%P` is the outer PID. The
+Before each deliberate watchdog crash (excluded in the current partial matrix),
+the runner captures all unit/descendant cgroup members and their proc comm, and
+`podman top` maps them to observer PIDs. Collector identity is resolved in the
+real VM systemd namespace; observer and collector PIDs need not be equal. The
 runner rechecks the unchanged VM pattern and captures the VM boot ID/time bound.
 After SIGABRT it queries the VM's `coredumpctl info` for each mapped PID and boot,
 waiting at most 30 seconds for metadata. Reports retain only PID, signal,
@@ -974,11 +874,12 @@ cleanup in that case. Normal fixture cleanup resumes only after every crash
 audit is positively metadata-only. It never invokes coredumpctl dump/debug/remove
 or changes collector/sysctl policy.
 
-For independent read-only inspection, substitute the `vm_pid` and `boot_id`
-recorded under `cases[].vm_coredump_checks[]` (not the container PID):
+For independent read-only inspection, substitute the verified `collector_pid`
+and `boot_id` recorded under `cases[].vm_coredump_checks[]` (not the container
+or observer PID), using the discovered namespace target (17 in this VM):
 
 ```sh
-podman machine ssh podman-machine-default sudo -n env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat coredumpctl --no-pager info COREDUMP_PID=VM_PID _BOOT_ID=VM_BOOT_ID
+wsl.exe -d podman-machine-default -u root -- nsenter --target 17 --mount --pid --root --wd -- env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat coredumpctl --no-pager info COREDUMP_PID=COLLECTOR_PID _BOOT_ID=VM_BOOT_ID
 ```
 
 The report also retains the exact command's arguments and time bound. Handle
@@ -1272,3 +1173,11 @@ original state/certificates and wait for actual exit; no adoption or stale-lock
 repair follows from a timeout. CTL-011 and CTL-012 stay Open pending evidence
 review. The runner restores/releases owned faults and uses existing nonce-only
 cgroup cleanup; it never silently resets controllers or broadens the bootstrap.
+
+### Historical retirement completed (coordinator, 2026-12-01)
+
+At ae47998 the coordinator recorded RETIRED in
+`cleanup-20261201T115137Z-c8f473e9.json`; container59fa4f216e78 is gone.
+Its label is **pre-snapshot fixture retired; NOT acceptance evidence**. This
+resource-only retirement does not validate the withdrawn kernel proof and is
+not a precedent for strict cleanup or any new abort case.

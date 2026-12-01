@@ -28,6 +28,42 @@ def complete_arm(context):
 
 
 class Acceptance(unittest.TestCase):
+    def test_partial_matrix_never_constructs_or_arms_an_abort_case(self):
+        from systemd_acceptance import exercise, ABORT_KINDS, ABORT_EXCLUSION_REASON, KINDS, FAULTS
+        report = dict(cases=[], manager_profile='228', exclude_watchdog_abort=True,
+                      driver_sha256={'bundle/file-mover.service.in': 'synthetic'})
+        constructed = []
+        def unavailable_case(profile, point, **kwargs):
+            constructed.append((profile, point, kwargs))
+            raise RuntimeError('synthetic ordinary case failure, before external effects')
+        def host(*args, **kwargs):
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        def forbidden(*args, **kwargs):
+            self.fail('partial matrix attempted an external effect/abort')
+        with tempfile.TemporaryDirectory() as folder:
+            exercise(unavailable_case, host, forbidden, forbidden, forbidden, Path(folder),
+                     'fixture', report, core_prepare=forbidden, core_check=forbidden)
+        self.assertEqual(len(constructed), 30)
+        self.assertEqual(len(report['cases']), 30)
+        self.assertTrue(all(not c.get('passed', False) for c in report['cases']))
+        skipped = [r for r in report['not_run'] if r.get('status') == 'not_run']
+        self.assertEqual(len(skipped), 24)
+        self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS))
+        self.assertTrue(all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped))
+        self.assertEqual({(r['case'], r['profile'], r['production']) for r in skipped},
+                         {(k,p,b) for k in ABORT_KINDS for p in ('debug','release') for b in (False,True)})
+        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS)+2*len(set(KINDS)-set(FAULTS)),30)
+        from systemd_acceptance import matrix_status
+        with self.assertRaises(AssertionError):
+            matrix_status(report) # ordinary failures never become a successful partial matrix
+        for row in report['cases']:
+            row['passed'] = True
+        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort unqualified')
+        self.assertFalse(report['acceptance_evidence'])
+        report['cases'].append(dict(case='critical-writer', profile='debug', production=False, passed=True))
+        with self.assertRaises(AssertionError):
+            matrix_status(report) # abort case cannot sneak into a successful partial report
+
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
         self.assertIn('[Service]\nType=notify', unit)
@@ -546,12 +582,16 @@ class Acceptance(unittest.TestCase):
                     code = 1 if mode == 'unreadable' else 0
                 return SimpleNamespace(returncode=code, stdout=out)
             if mode == 'ok':
-                value = audit_coredump(read, context, '41', 'c'*64, 'd'*32, terminal,
-                                      kernel_approval=APPROVAL, pattern_at_arm=PATTERN_SHA256)
-                self.assertFalse(value['stored_core'])
+                with self.assertRaises(LookupError) as refusal:
+                    audit_coredump(read, context, '41', 'c'*64, 'd'*32, terminal,
+                                   kernel_approval=APPROVAL, pattern_at_arm=PATTERN_SHA256)
+                value = refusal.exception.diagnostic
+                self.assertIsNone(value['stored_core'])
+                self.assertFalse(value['accepted_no_core_proof'])
                 self.assertFalse(value['metadata_only'])
                 self.assertEqual(value['evidence_kind'], 'kernel_pipe_failure')
-                self.assertEqual(value['label'], 'collector not invoked (kernel pipe failure); no core or metadata collected')
+                self.assertEqual(value['label'], 'diagnostic only; not an accepted no-core proof (user declined 2026-12-01)')
+                self.assertNotIn('review_status', value)
                 self.assertEqual(value['kernel_evidence']['line'], line)
                 entry = [cmd for argv, cmd in calls if argv in ([KERNEL_READ], [ENTRY_STORE_READ])]
                 self.assertTrue(entry)

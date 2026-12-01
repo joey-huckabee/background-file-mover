@@ -322,12 +322,17 @@ def audit_coredump(read, context, pid, container, nonce, terminal, kernel_approv
     try:
         identity = match_core_record(public.stdout, context, pid, container, nonce, terminal)
     except LookupError:
-        if public.stdout.strip() or kernel_approval is None:
-            raise
-        from systemd_kernel_core import audit
-        result = audit(read, context, pid, terminal, kernel_approval, pattern_at_arm)
-        result['queries'].insert(0, query)
-        return result
+        # Kernel pipe-failure messages are diagnostics, never no-core proof.
+        # Preserve optional diagnostics on the exception for reports; strict
+        # cleanup and acceptance must still refuse without collector evidence.
+        error = LookupError('collector storage unverifiable; kernel evidence is diagnostic only (user declined 2026-12-01)')
+        if not public.stdout.strip() and kernel_approval is not None:
+            from systemd_kernel_core import audit
+            try:
+                error.diagnostic = audit(read, context, pid, terminal, kernel_approval, pattern_at_arm)
+            except (LookupError, ValueError, RuntimeError, AssertionError):
+                pass
+        raise error
     query_info = ['coredumpctl', '--no-pager', query[2], query[3], 'info',
                   'COREDUMP_PID='+identity['collector_pid'], '_BOOT_ID='+context['boot_id'],
                   'COREDUMP_TIMESTAMP='+identity['timestamp']]

@@ -1,6 +1,6 @@
-"""Synthetic lab-only no-core proof from a failed kernel pipe-helper exec.
+"""Synthetic lab-only diagnostics from a failed kernel pipe-helper exec.
 
-This is distinct from collector Storage:none. No command writes or clears the
+User declined this as a no-core proof on 2026-12-01. No command writes or clears the
 kernel log, starts a collector, changes a sysctl or removes a file.
 """
 import json
@@ -190,12 +190,13 @@ def audit(read, context, pid, terminal, approved, pattern_at_arm):
         raise ValueError('coredumpctl absence is not established; proof refused')
     check_policy()
     return dict(evidence_kind='kernel_pipe_failure',
-        label='collector not invoked (kernel pipe failure); no core or metadata collected',
-        storage='not applicable: no collector record', stored_core=False, metadata_only=False, signal=6,
+        label='diagnostic only; not an accepted no-core proof (user declined 2026-12-01)',
+        accepted_no_core_proof=False,
+        storage='unverifiable: no collector record', stored_core=None, metadata_only=False, signal=6,
         identity=dict(container_pid=str(pid), observer_pid=str(context['processes'][str(pid)]), collector_pid=None),
         kernel_evidence=proof, core_directories=directories, collector_records='none in armed window',
         pattern_before_hex=context['pattern_before_hex'], pattern_after_hex=after_pattern_hex,
         approved_pattern_sha256=PATTERN_SHA256, pattern_in_kernel_line='executable only; arguments are not printed',
         kernel_read_view='VM entry namespace; no nsenter',
         time_corroboration_view='selected real VM systemd kernel journal',
-        changed=False, review_status='reviewer accepted method subject to six mandatory conditions; implementation validation pending', queries=queries)
+        changed=False, queries=queries)

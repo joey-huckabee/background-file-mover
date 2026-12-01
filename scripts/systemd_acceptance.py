@@ -23,6 +23,16 @@ KINDS = ('pre-ready', 'stop-restart', 'watchdog-recovery', 'crash-claim', 'crash
          'load', 'transfer-compare', 'incomplete-stop', 'large-history')
 FAULTS = {'pre-ready', 'watchdog-recovery', 'crash-claim', 'crash-publish', 'crash-publish-receipt',
           'critical-claim', 'critical-writer', 'live-child', 'incomplete-stop'}
+ABORT_KINDS = frozenset({'watchdog-recovery', 'crash-claim', 'crash-publish',
+                         'crash-publish-receipt', 'critical-claim', 'critical-writer'})
+ABORT_EXCLUSION_REASON = ('user decision 2026-12-01: crash collector unverifiable on shared WSL2 kernel; '
+                          'deferred to non-WSL target')
+
+
+def excluded_abort(kind, exclude):
+    return exclude and kind in ABORT_KINDS
+
+
 PENDING_COVERAGE = [
     dict(id='SD-GAP-TLS-ADMIN-SUITES', status='unapproved gap',
          reason='Existing Rust TLS/admin suites own/start their daemons; no adapter targets an externally managed unit with NotifyAccess=main. Requires a reviewed fixture lifecycle adapter. History HTTPS checks are not the full suites.'),
@@ -32,6 +42,26 @@ PENDING_COVERAGE = [
 def require_coverage_complete(report):
     if report.get('unapproved_coverage_gaps'):
         raise RuntimeError('mandatory acceptance gaps remain unapproved; see unapproved_coverage_gaps; no qualification claimed')
+
+
+def matrix_status(report):
+    excluded = ABORT_KINDS if report.get('exclude_watchdog_abort') else set()
+    kinds = set(KINDS) - excluded
+    expected = {(kind, profile, production) for production in (False, True)
+                for profile in ('debug', 'release') for kind in kinds
+                if not (production and kind in FAULTS)}
+    actual = [(c['case'], c['profile'], c['production']) for c in report['cases']]
+    assert len(actual) == len(expected) and set(actual) == expected, 'matrix case coverage differs'
+    assert all(c['passed'] for c in report['cases']), 'ordinary matrix case failed'
+    if excluded:
+        skipped = [r for r in report.get('not_run', []) if r.get('status') == 'not_run']
+        wanted = {(k,p,b) for k in excluded for p in ('debug','release') for b in (False,True)}
+        assert len(skipped) == len(wanted) and {(r['case'],r['profile'],r['production']) for r in skipped} == wanted
+        assert all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped)
+        report['acceptance_evidence'] = False
+        return 'PARTIAL: watchdog abort unqualified'
+    require_coverage_complete(report)
+    return 'PASSED'
 
 
 def duration(value, legacy=False):
@@ -784,6 +814,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
     for production in (False, True):
         for profile in ('debug', 'release'):
             for kind in KINDS:
+                if excluded_abort(kind, report.get('exclude_watchdog_abort', False)):
+                    report.setdefault('not_run', []).append(dict(case=kind, profile=profile,
+                        production=production, status='not_run', reason=ABORT_EXCLUSION_REASON))
+                    continue
                 if production and kind in FAULTS:
                     report.setdefault('not_run', []).append(dict(case=kind, profile=profile, production=True,
                         reason='fault requires qualification artifact; exercised in both qualification profiles, never count production no-op as PASS'))
@@ -824,6 +858,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                 ctl(f'stop {c.unit}', check=False)
                                 c.result['final_manager'] = props(c.unit)
                                 text = journal(c.unit)
+                                if report.get('exclude_watchdog_abort') and re.search(
+                                        r'status=6/ABRT\b', text):
+                                    report['retain_core_evidence'] = True
+                                    c.result['unexpected_abort_journal'] = text
+                                    raise RuntimeError('unexpected SIGABRT in partial matrix; core outcome unverified; preserve owned fixture')
                                 c.result['notify_receipts'] = receipts(text)
                                 c.result['notify_events'] = receipt_events(text)
                                 aborted = {e['container_pid'] for e in c.result.get('vm_coredump_checks', []) if e.get('signal') == 6}
