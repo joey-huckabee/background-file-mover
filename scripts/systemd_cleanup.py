@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from systemd_core import CONNECTION, VM, metadata, policy
+from systemd_core import CONNECTION, VM, metadata, policy, terminal_outcomes
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ('boot-228-approved.sh', 'boot-228-inner.sh', 'enter-228.sh', 'cleanup-228.sh')
@@ -52,15 +52,26 @@ def cleanup(report, raw, vm_read, approved, evidence):
     logs = captured_logs.stdout+captured_logs.stderr
     assert 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce in logs.splitlines(), 'live bootstrap attestation absent'
     evidence['boot_logs'] = logs
-    pending = report.get('pending_core_audit')
+    pending = report.get('armed_core_audit') or report.get('pending_core_audit')
     if report.get('retain_core_evidence'):
         assert pending, 'retention has no verifiable pending core audit; nothing removed'
         assert pending['vm'] == VM and pending['boot_id'] == p['vm_boot_id'], 'pending core VM differs'
         assert isinstance(pending['since'], int) and pending['since'] > 0, 'invalid core audit window'
         assert pending['processes'], 'missing pending process set'
         evidence['core_audit'] = []
+        terminals = terminal_outcomes('', pending['processes'])
+        if actual['State']['Running']:
+            scoped = raw(['exec', container, '/usr/local/libexec/enter-228.sh',
+                'journalctl', '-b', '--no-pager', '-o', 'short-monotonic', '_PID=1',
+                '--since=@'+str(pending['since'])]).stdout
+            terminals = terminal_outcomes(scoped, pending['processes'])
+        evidence['core_terminal_outcomes'] = terminals
         for pid, hpid in pending['processes'].items():
             assert re.fullmatch(r'[1-9][0-9]*', pid) and re.fullmatch(r'[1-9][0-9]*', hpid), 'invalid owned PID'
+            if terminals[pid]['classification'] == 'terminal non-core exit':
+                evidence['core_audit'].append(dict(container_pid=pid, vm_pid=hpid,
+                    audit='not required: proven terminal non-core exit', terminal=terminals[pid]))
+                continue
             query = ['coredumpctl', '--no-pager', '--since=@'+str(pending['since']), 'info',
                      'COREDUMP_PID='+hpid, '_BOOT_ID='+pending['boot_id']]
             response = vm_read(query)

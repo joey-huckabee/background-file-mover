@@ -24,6 +24,8 @@ def main():
     parser.add_argument('--connection', default='podman-machine-default-root')
     parser.add_argument('--vm-read', choices=['auto', 'wsl', 'ssh'], default='auto',
                         help='Read-only VM inspection: auto uses wsl.exe on Windows, Podman machine SSH elsewhere')
+    parser.add_argument('--vm-systemd-pid', type=int,
+                        help='Explicit non-container VM systemd PID from the read-only probe; enter its mount/PID/root view for collector reads')
     parser.add_argument('--manager', choices=['252', '228', 'modern'], default='252')
     parser.add_argument('--allow-host-cgroup-bootstrap', action='store_true')
     parser.add_argument('--nfs', action='store_true', help='Enable qualification-only actual hard-NFS/systemd cases')
@@ -34,6 +36,8 @@ def main():
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    if args.vm_systemd_pid is not None and (args.vm_systemd_pid <= 0 or args.suite != 'notify'):
+        parser.error('--vm-systemd-pid must be positive and is only valid for --suite notify')
     if args.cleanup:
         if (args.gate or args.qualification_gate or args.suite != 'notify' or args.nfs
                 or args.build_modern_fixture or not args.allow_host_cgroup_bootstrap
@@ -45,6 +49,7 @@ def main():
         original = json.loads(report_path.read_text(encoding='utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
                         source_report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
+                        vm_systemd_pid=args.vm_systemd_pid,
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
         def cleanup_raw(arguments, check=True, timeout=45):
             response = subprocess.run(['podman', '--connection', args.connection, *arguments],
@@ -53,7 +58,7 @@ def main():
                 raise RuntimeError('owned fixture cleanup command failed: '+response.stderr)
             return response
         def cleanup_vm(arguments):
-            return subprocess.run(vm_read_command(arguments, evidence['vm_read_transport']),
+            return subprocess.run(vm_read_command(arguments, evidence['vm_read_transport'], systemd_pid=args.vm_systemd_pid),
                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
         try:
             cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence)
@@ -113,6 +118,7 @@ def main():
     record['suite'] = args.suite
     record['vm_read_transport'] = ('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read
     record['controller_platform'] = os.name
+    record['vm_systemd_pid'] = args.vm_systemd_pid
     record['qualification_basis'] = 'pinned-profile-only; acceptance pending until all mandatory records pass'
     record['broader_bootstrap_acknowledged'] = args.allow_host_cgroup_bootstrap
     record['nfs_requested'] = args.nfs
@@ -172,9 +178,20 @@ def main():
         # Fixed read-only queries only. Windows WSL needs no SSH config/ACL
         # changes; neither transport grants extra container capabilities.
         from systemd_core import vm_read_command
-        command = vm_read_command(arguments, record['vm_read_transport'])
+        command = vm_read_command(arguments, record['vm_read_transport'], systemd_pid=args.vm_systemd_pid)
         return subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
                               errors='replace', timeout=30)
+
+    def collector_readiness():
+        collector = {}
+        for query in (['test', '-S', '/run/systemd/journal/socket'],
+                      ['systemctl', 'is-active', 'systemd-journald.service'],
+                      ['systemctl', 'is-active', 'systemd-coredump.socket']):
+            response = vm_read(query)
+            collector[' '.join(query)] = dict(exit_code=response.returncode, stdout=response.stdout, stderr=response.stderr)
+            record['core_collector_readiness'] = collector
+            if response.returncode or (query[0] == 'systemctl' and response.stdout.strip() != 'active'):
+                raise RuntimeError('VM collector/journald unobservable or inactive; refusing watchdog-enabled lab execution; probe the VM namespace first')
 
     def core_prepare(container_pids):
         from systemd_core import host_pids, policy, proc_pattern
@@ -194,15 +211,16 @@ def main():
         clock = vm_read(['date', '+%s'])
         if clock.returncode or not clock.stdout.strip().isdigit():
             raise RuntimeError('read-only VM clock query failed')
+        collector_readiness()
         context = dict(vm='podman-machine-default', boot_id=boot.stdout.strip().replace('-', ''),
                        since=int(clock.stdout.strip())-1,
                        processes=host_pids(raw(['top', client, 'hpid', 'pid']).stdout, container_pids))
         # From the moment a crash is armed, an interrupted audit must retain
         # resources too, not just a successfully detected stored core.
         record['retain_core_evidence'] = True
-        record['pending_core_audit'] = context
+        record['armed_core_audit'] = context
         record['retained_resources'] = dict(container=client, vm=context['vm'],
-            processes=context['processes'], reason='watchdog crash audit pending; no cleanup until metadata-only outcome is verified')
+            processes=context['processes'], reason='watchdog fault armed, outcome not yet classified; this is not evidence of SIGABRT')
         return context
 
     def core_check(context, case_result):
@@ -213,7 +231,28 @@ def main():
         record['retain_core_evidence'] = True
         record['retained_resources'] = dict(container=client, vm=context['vm'], processes=context['processes'],
             reason='stored core or unverified core privacy; nothing removed; inspect recorded read-only command')
+        from systemd_core import terminal_outcomes
+        terminal_text = host('journalctl -b --no-pager -o short-monotonic _PID=1 --since=@'+str(context['since'])).stdout
+        terminals = terminal_outcomes(terminal_text, context['processes'])
+        # A main-PID proof may be available even if a manager's global SIGCHLD
+        # record was not retained. Never infer a worker signal from KillMode.
+        proof = case_result.get('watchdog_abort')
+        if proof and proof.get('events', {}).get('exit', {}).get('signal') == 6:
+            terminals[proof['pid']] = dict(classification='core audit required', status=6,
+                code='manager main-process proof', basis=proof)
+        case_result['core_terminal_outcomes'] = terminals
+        confirmed = {}
+        for pid, outcome in terminals.items():
+            if outcome['classification'] == 'core audit required' and outcome.get('status') == 6:
+                confirmed[pid] = context['processes'][pid]
+        if confirmed:
+            record['pending_core_audit'] = dict(context, processes=dict(confirmed))
         for container_pid, vm_pid in context['processes'].items():
+            terminal = terminals[container_pid]
+            if terminal['classification'] == 'terminal non-core exit':
+                checks.append(dict(container_pid=container_pid, vm_pid=vm_pid,
+                    audit='not required: proven terminal non-core exit', terminal=terminal))
+                continue
             evidence = dict(container_pid=container_pid, vm_pid=vm_pid,
                             boot_id=context['boot_id'], vm=context['vm'], changed=False,
                             stored_core=None, metadata_only=False)
@@ -221,13 +260,15 @@ def main():
             query = ['coredumpctl', '--no-pager', '--since=@' + str(context['since']),
                      'info', 'COREDUMP_PID=' + vm_pid, '_BOOT_ID=' + context['boot_id']]
             from systemd_core import vm_read_command
-            evidence['read_only_vm_command'] = vm_read_command(query, record['vm_read_transport'])
+            evidence['read_only_vm_command'] = vm_read_command(query, record['vm_read_transport'], systemd_pid=args.vm_systemd_pid)
             until = time.monotonic()+30
             while True:
                 response = vm_read(query)
                 if response.returncode == 0:
                     try:
                         evidence.update(metadata(response.stdout, vm_pid))
+                        confirmed[container_pid] = vm_pid
+                        record['pending_core_audit'] = dict(context, processes=dict(confirmed))
                     except ValueError:
                         evidence['verification_error'] = 'coredump metadata could not be verified (raw output withheld)'
                     break
@@ -235,11 +276,12 @@ def main():
                     evidence['verification_error'] = 'matching VM coredump record absent or inaccessible after bounded wait'
                     break
                 time.sleep(.5)
-        if any(e['stored_core'] is not False for e in checks):
+        if any(e.get('stored_core') is not False for e in checks if 'terminal' not in e):
             raise RuntimeError('VM coredump was stored or metadata-only outcome was not verified; evidence retained, nothing deleted')
         record.pop('retain_core_evidence', None)
         record.pop('retained_resources', None)
         record.pop('pending_core_audit', None)
+        record.pop('armed_core_audit', None)
 
     def popen(arguments, name):
         if legacy and arguments[:2] == ['exec', client] and arguments[2] != '/usr/local/libexec/enter-228.sh':
@@ -288,7 +330,7 @@ def main():
             record['official_manager_base'] = pin
             record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
         if args.suite == 'notify':
-            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_cleanup.py', 'nfs_fixture_contract.py',
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
                      'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
             for name in names:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
@@ -301,6 +343,7 @@ def main():
             record['core_policy'].update(policy(pattern, args.approved_lab_core_collector))
             record['core_policy']['vm'] = 'podman-machine-default'
             record['core_policy']['vm_read_transport'] = record['vm_read_transport']
+            record['core_policy']['vm_systemd_pid'] = args.vm_systemd_pid
             record['core_policy']['podman_connection'] = args.connection
             boot = vm_read(['cat', '/proc/sys/kernel/random/boot_id'])
             kernel = vm_read(['uname', '-r'])
@@ -310,6 +353,7 @@ def main():
             record['core_policy']['vm_kernel'] = kernel.stdout.strip()
             record['core_policy']['collector_owner'] = 'Podman VM systemd-coredump shared by both manager profiles'
             record['core_policy']['evidence_label'] = 'lab collector observed; not target core-privacy policy'
+            collector_readiness() # Before creating any watchdog-enabled manager fixture.
         if legacy:
             base = json.loads(raw(['image', 'inspect', 'localhost/background-file-mover-systemd228']).stdout)[0]
             record['fixture_base_image'] = base

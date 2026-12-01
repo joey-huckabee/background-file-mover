@@ -826,7 +826,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                 text = journal(c.unit)
                                 c.result['notify_receipts'] = receipts(text)
                                 c.result['notify_events'] = receipt_events(text)
-                                aborted = {e['container_pid'] for e in c.result.get('vm_coredump_checks', [])}
+                                aborted = {e['container_pid'] for e in c.result.get('vm_coredump_checks', []) if e.get('signal') == 6}
                                 for sender_pid in {e['pid'] for e in c.result['notify_events']}:
                                     own = receipt_events(text, sender_pid)
                                     has_ready = any('READY=1' in e['fields'] for e in own)

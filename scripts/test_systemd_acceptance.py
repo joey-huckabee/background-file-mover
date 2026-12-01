@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE, capture_lifecycle, watchdog_outcome
-from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern, vm_read_command
+from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern, vm_read_command, terminal_outcomes
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -278,14 +278,16 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(cleanup_identity(report), (container, nonce, image.removeprefix('sha256:')))
         self.assertEqual(cleanup_identity(dict(report, image={'Id': image.removeprefix('sha256:')})),
                          (container, nonce, image.removeprefix('sha256:')))
-        for result in ('unknown', 'stored', 'none'):
+        for result in ('unknown', 'stored', 'none', 'non_core'):
             calls = []
             def raw(argv, **kwargs):
                 calls.append(argv)
                 value = ''
                 if argv[0] == 'inspect':
                     value = json.dumps([dict(Id=container, Image=image,
-                        Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+nonce]), State=dict(Running=False))])
+                        Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+nonce]), State=dict(Running=result == 'non_core'))])
+                if argv[0] == 'exec' and result == 'non_core':
+                    value = '[ 1.0] host systemd[1]: Child 41 (qualification-debug) died (code=exited, status=0/SUCCESS)\n'
                 if argv[0] == 'logs':
                     value = 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce+'\n'
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
@@ -295,12 +297,13 @@ class Acceptance(unittest.TestCase):
                 elif argv[0] == 'cat':
                     value = boot+'\n'
                 else:
+                    self.assertNotEqual(result, 'non_core', 'non-core terminal exit must not demand a coredump record')
                     value = 'PID: 9001\nSignal: 6 (ABRT)\nStorage: '+('none' if result == 'none' else 'journal')+'\n'
                     if result == 'unknown':
                         return SimpleNamespace(returncode=1, stdout='', stderr='')
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
             evidence = {}
-            if result == 'none':
+            if result in ('none', 'non_core'):
                 cleanup(dict(report, image={'Id': image.removeprefix('sha256:')}), raw, vm, APPROVAL, evidence)
                 self.assertTrue(evidence['owned_container_removed'])
                 self.assertIn(['rm', '--force', container], calls)
@@ -312,6 +315,57 @@ class Acceptance(unittest.TestCase):
         for field, bad in (('container', 'a'*12), ('cgroup_owner_nonce', '../other'), ('bootstrap_ownership_attested', False)):
             with self.assertRaises(AssertionError):
                 cleanup_identity(dict(report, **{field:bad}))
+
+    def test_terminal_records_separate_arming_unknown_abort_and_non_core_exit(self):
+        def row(pid, code, status):
+            return f'[ 1.0] host systemd[1]: Child {pid} (qualification-debug) died (code={code}, status={status}/LABEL)\n'
+        records = terminal_outcomes(row(748, 'dumped', 6)+row(804, 'killed', 9), {'748':'561261', '804':'561489'})
+        self.assertEqual(records['748']['classification'], 'core audit required')
+        self.assertEqual(records['804']['classification'], 'terminal non-core exit')
+        sent = '[ 0.9] host systemd[1]: fm.service: Killing process 804 (qualification-debug) with signal SIGABRT.\n'
+        ambiguous = terminal_outcomes(sent+row(804, 'killed', 9), ['804'])
+        self.assertEqual(ambiguous['804']['classification'], 'core audit required')
+        # exit(6) is not death by signal6. An absent or duplicate record is not
+        # evidence of a clean exit; other unit/PID records cannot satisfy it.
+        self.assertEqual(terminal_outcomes(row(748, 'exited', 6), ['748'])['748']['classification'], 'terminal non-core exit')
+        for text in ('', row(999, 'exited', 0), row(748, 'exited', 0)*2,
+                     row(748, 'killed', 999), row(748, 'exited', 999)):
+            self.assertEqual(terminal_outcomes(text, ['748'])['748']['classification'], 'unknown')
+        self.assertEqual(terminal_outcomes(row(748, 'killed', 6), ['748'])['748']['classification'], 'core audit required')
+
+    def test_vm_namespace_entry_is_explicit_guarded_and_still_read_only(self):
+        args = vm_read_command(['systemctl', 'is-active', 'systemd-journald.service'], 'wsl', systemd_pid=123)
+        self.assertEqual(args[:7], ['wsl.exe', '-d', 'podman-machine-default', '-u', 'root', '--exec', 'sh'])
+        self.assertEqual(args[7], '-c')
+        guard = args[8]
+        for check in ('NSpid', 'Uid', '.containerenv', '.dockerenv', 'file-mover-owned', 'nsenter', '--mount --pid --root --wd'):
+            self.assertIn(check, guard)
+        self.assertEqual(args[9:11], ['vm-read-namespace', '123'])
+        import subprocess, shutil
+        if shutil.which('sh'):
+            self.assertEqual(subprocess.run(['sh', '-n'], input=guard.encode(), capture_output=True).returncode, 0)
+        for bad in (0, -1, '123;touch /tmp/unowned', True):
+            with self.assertRaises(AssertionError):
+                vm_read_command(['uname', '-r'], 'wsl', systemd_pid=bad)
+        with self.assertRaises(ValueError):
+            vm_read_command(['sysctl', '-w', 'kernel.core_pattern=core'], 'wsl', systemd_pid=123)
+
+    def test_read_only_probe_shell_and_offline_report_diagnosis(self):
+        import importlib.util
+        import subprocess
+        spec = importlib.util.spec_from_file_location('vm_probe', ROOT/'scripts/probe-systemd-vm.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        import shutil
+        if shutil.which('sh'):
+            self.assertEqual(subprocess.run(['sh', '-n'], input=module.PROBE.encode(), capture_output=True).returncode, 0)
+        report = dict(pending_core_audit=dict(vm='podman-machine-default', boot_id='a'*32, since=123,
+            processes={'748':'561261', '804':'561489'}),
+            final_journal='[ 1.0] host systemd[1]: Child 748 (qualification-debug) died (code=dumped, status=6/ABRT)\nPRIVATE_ENV_SENTINEL')
+        result = module.diagnose(report)
+        self.assertEqual(result['processes']['748']['classification'], 'core audit required')
+        self.assertEqual(result['processes']['804']['classification'], 'unknown')
+        self.assertNotIn('PRIVATE_ENV_SENTINEL', json.dumps(result))
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

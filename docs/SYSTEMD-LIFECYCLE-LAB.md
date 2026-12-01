@@ -605,18 +605,87 @@ failure result. A portable regression includes a completed old abort followed
 by a healthy replacement, plus wrong-PID/unit, wrong signal/limit and missing or
 duplicate evidence refusals. No service or Rust change; existing gates remain valid.
 
+### WSL collector namespace and armed-outcome diagnosis (2026-12-01)
+
+The WSL entry view reported PID1 `init(podman-machine)`, an unreachable systemd
+bus and no coredump records. That view **cannot currently verify Storage:none**.
+It does not establish whether the collector ran, nor whether another VM manager
+namespace has its journal. The kernel executes a piped core helper in its
+initial namespaces, not those of the crashing lab service
+([Linux core(5)](https://man7.org/linux/man-pages/man5/core.5.html)). Entering a
+lab manager's namespace would therefore be misleading; neither 228 nor modern
+is accepted as the VM collector backend simply because its journald works.
+Even finding a non-container manager/journal does not prove the helper used it:
+only matching boot/PID/time metadata can complete the abort audit.
+
+First run these **read-only** probes from Windows PowerShell:
+
+```powershell
+python scripts/probe-systemd-vm.py --report 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json'
+python scripts/probe-systemd-vm.py
+```
+
+The first reads only the existing report and extracts global manager SIGCHLD
+records for container PIDs748/804 mapped to VM561261/561489. It prints each
+actual terminal code/status or **unknown**, plus any recorded manager ABRT
+signal. It does not dump the original report or credentials. The report's
+pending flag, those PIDs being gone, and replacement PID981 being healthy are
+**not themselves evidence of SIGABRT**. The old report marked pending before
+arming the reactor, so that flag was overclaiming the stage, not proving an
+abort. No old evidence is rewritten.
+
+The second probe scans procfs for systemd/journald, prints PID/mount namespace
+IDs and NSpid/UID, notes container markers and checks the entry-view collector
+executable/socket. It enters only root, non-container systemd PID1 candidates
+with **mount/PID/root/cwd** selection to read their PID1, journald/coredump-socket
+status, socket presence and journal readability. It never starts a service,
+generates a core, sends a notification or changes mounts, sysctls, ACLs or
+configuration. The ASCII script goes through binary stdin, avoiding PowerShell
+newline/quoting conversion. Output is bounded; no process argv/environment or
+actual journal messages are collected by the namespace probe.
+
+If the probe identifies the VM's non-container manager, add
+`--vm-systemd-pid <reported-host-pid>` to the existing runner/cleanup commands.
+Each query rechecks systemd, root UID, NSpid1 and absence of libpod/container
+markers, then uses `nsenter --mount --pid --root --wd` for the same fixed
+read-only commands. The selected PID and transport are recorded. There is no
+automatic choice of a candidate or fallback to a lab container. Selecting the
+correct collector namespace requires reviewing the probe result first.
+
+Before creating any watchdog-enabled fixture, and again before arming a fault,
+the runner now requires a reachable journald socket and active VM journald and
+coredump socket. A failed check records **collector unobservable/inactive** and
+refuses the lab before generating another deliberate abort. If no usable
+collector/journal backend exists in this VM, Storage:none cannot be verified.
+**User choice remains required:** accept an explicitly unobservable-collector
+lab deviation, or approve a separately reviewed verification method. Neither is
+implemented or accepted here; the existing fail-closed policy remains.
+
+New reports distinguish `armed_core_audit` (fault prepared; no signal proven)
+from `pending_core_audit` (actual core termination/metadata confirmed). Arming
+still retains resources until the outcome is classified, so an exception cannot
+silently discard possible evidence. After actual process exit, the runner reads
+global manager records in the armed boot/time window. A terminal normal exit or
+non-core terminating signal, with no preceding manager ABRT record, needs no
+coredump record. ABRT/dumped exits still need matching metadata with Storage:none.
+Unknown, duplicate, missing or contradictory records remain blocked. In
+particular, ABRT sent before a later SIGKILL is not treated as proof of no core.
+The main process's durable watchdog proof can establish its SIGABRT; it is never
+used to infer a worker's signal merely from KillMode. This also supplies the safe
+cleanup path for a fault that was armed but **provably did not abort**.
+
 ### Report-bound retained-228 cleanup
 
 Never remove `59fa4f216e78` by prefix or delete the `name=systemd` hierarchy ad
 hoc. The cleanup mode takes the original report's **full container ID**, frozen
 image ID and 32-hex owner nonce. It validates the original executed bootstrap
 helper hashes, current image/container/nonce and exact boot attestation, the VM
-boot and approved core pattern. It rechecks every pending coredump PID before
-any removal. Only `Storage: none` passes; stored, missing, inaccessible or
-unparseable metadata refuses and leaves all owned resources intact. A pending
-audit does not prove an abort occurred; if no coredump record exists, this mode
-also refuses rather than inventing metadata-only evidence. Send that report's
-pending_core_audit and case traceback for a separately reviewed resolution.
+boot and approved core pattern. It classifies every armed/pending PID from manager terminal records in the
+armed time window before any removal. A proven non-core terminal exit, without
+an earlier manager ABRT record, is recorded as **audit not required**, never as
+Storage:none. Every actual/possible core termination still requires verified
+`Storage: none`; stored, missing, inaccessible or unparseable metadata and unknown
+process outcomes refuse and leave all owned resources intact.
 
 With `$CoreApproval` set as above, from Windows PowerShell:
 
@@ -624,7 +693,7 @@ With `$CoreApproval` set as above, from Windows PowerShell:
 python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json' --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --approved-lab-core-collector "$CoreApproval"
 ```
 
-On verified metadata-only outcomes, it saves current boot/unit journal evidence,
+On verified metadata-only or proven non-core outcomes, it saves current boot/unit journal evidence,
 force-removes **only the report-owned disposable container**, then invokes the
 unchanged nonce-scoped cleanup-228.sh from the frozen existing image with the
 already-approved temporary cgroup boundary. The helper removes only empty

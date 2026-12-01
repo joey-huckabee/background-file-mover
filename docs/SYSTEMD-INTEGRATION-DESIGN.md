@@ -775,6 +775,19 @@ target policy is approved. The image built against live Rawhide repositories
 cannot be reproduced identically from the Containerfile alone; only its frozen
 image ID and recorded package NEVRAs identify the observed manager profile.
 
+### WSL collector observability blocker (2026-12-01)
+
+The first WSL root entry view has init, not systemd, as PID1 and cannot reach
+journald/coredump records. The read-only namespace/report probe and explicit
+non-container VM manager namespace selection are documented in lab §14. No
+collector is assumed observable merely from an empty record set or a functioning
+lab manager's journal. Armed and confirmed core-termination states are now
+separate; only proven non-core terminal exits bypass a coredump query. Actual or
+unknown core outcomes retain the strict Storage:none rule. If the VM has no
+observable collector backend, accepting that limitation or a different proof
+method is a new user decision, **not approved by the existing collector flag**.
+No sysctl/config/ACL change, target-policy approval or qualification is inferred.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
