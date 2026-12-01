@@ -103,11 +103,19 @@ def parse_http(raw):
 def exercise(c, host, execute, output, client, *, install, ctl, props, start, stop,
              journal, receipts, copy, stdin_exec):
     def closed():
+        execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
         value = json.loads(execute(f'{c.binary} --status {c.config_path}', '1000:1000').stdout)
         assert value['phase'] == 'NoActiveOwner', 'offline fixture preparation requires confirmed closed ownership'
     closed()
+    def copy_database(arguments):
+        closed()
+        for value in arguments[1:]:
+            if not value.startswith(client+':'):
+                path = Path(value)
+                assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'offline DB sidecars present'
+        copy(arguments)
     local = output/(c.label+'-history.sqlite')
-    copy(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
+    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
     assert not local.is_symlink()
     c.result['dataset'] = populate(local, c.config)
     with local.open('rb') as stream:
@@ -115,13 +123,15 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     pristine = output/(c.label+'-pristine.sqlite')
     # Keep a validated pre-clear copy; this file never becomes a running database.
     import shutil
+    for path in (local, pristine):
+        assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'sidecars before pristine copy'
     shutil.copyfile(local, pristine)
-    copy(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
     execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
     # Corrupted-final-job control: same private state, no payload effects.
     with closing(sqlite3.connect(local)) as db, db:
         db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
-    copy(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
     execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
     install(c)
     ctl(f'start --no-block {c.unit}')
@@ -133,7 +143,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     closed()
     assert not any('READY=1' in r for r in receipts(journal(c.unit)))
     c.result['corrupt_final_job_refused_without_ready'] = True
-    copy(['cp', str(pristine), client+':'+c.base+'/state/jobs.sqlite'])
+    copy_database(['cp', str(pristine), client+':'+c.base+'/state/jobs.sqlite'])
     execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
     ctl(f'reset-failed {c.unit}')
     # Only fixture-owned account/key material; values never enter argv/reports.
@@ -155,6 +165,17 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     c.config = public
     began = time.monotonic()
     pid = start(c)
+    start_properties = props(c.unit)
+    restart_key = 'ExecMainStartTimestampMonotonic'
+    assert int(start_properties[restart_key]) > 0
+    c.result['history_restart_observation'] = dict(initial=start_properties,
+        native_NRestarts_supported='NRestarts' in start_properties,
+        fallback='unchanged main PID and exact main start timestamp; v228 has no NRestarts DBus property')
+    def same_owner():
+        now = props(c.unit)
+        assert now['MainPID'] == pid and now[restart_key] == start_properties[restart_key] and now['Result'] == start_properties['Result'], (start_properties, now)
+        if 'NRestarts' in start_properties:
+            assert now['NRestarts'] == start_properties['NRestarts'], (start_properties, now)
     c.result['startup_validation_and_readers_seconds'] = time.monotonic()-began
     cookie, csrf = None, None
     witnesses = []
@@ -212,7 +233,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                 assert result['cleared_count'] == len(ids), 'online clear skipped history'
                 cleared += result['cleared_count']
                 latencies.append(time.monotonic()-began)
-                assert props(c.unit)['MainPID'] == pid
+                same_owner()
             # Bracket completion with another fresh writer-side scope lookup.
             request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True)
         finally:
@@ -221,18 +242,18 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     cookie, csrf = None, None
     bound = checkpoint_gap_bound(witnesses)
     assert bound < 60, 'writer checkpoint interval upper bound reached freshness'
-    lines = receipts(journal(c.unit))
+    lines = receipts(journal(c.unit), pid)
     assert not any('Critical loop progress stale' in r for r in lines)
     # Include at least three full default-profile heartbeats even if clear ran
     # quickly. Never count startup (before READY) as a live-watchdog interval.
     until = time.monotonic()+125
-    while sum('WATCHDOG=1' in r for r in receipts(journal(c.unit))) < 3:
+    while sum('WATCHDOG=1' in r for r in receipts(journal(c.unit), pid)) < 3:
         assert time.monotonic()<until, 'history watchdog did not remain armed'
-        assert props(c.unit)['MainPID'] == pid
+        same_owner()
         time.sleep(1)
     stop(c)
     final = output/(c.label+'-cleared.sqlite')
-    copy(['cp', client+':'+c.base+'/state/jobs.sqlite', str(final)])
+    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(final)])
     with closing(sqlite3.connect(final)) as db:
         assert all(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0 for table in ('jobs', 'files', 'claims'))
     c.result.update(online_cleared_count=cleared, online_batch_seconds=latencies,

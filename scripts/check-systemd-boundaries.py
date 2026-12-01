@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--nfs-suite', choices=['stop-death', 'restart'], default='stop-death',
                         help='Select the finite hard-NFS lifecycle matrix; restart has two cases')
     parser.add_argument('--suite', choices=['historical', 'notify'], default='historical')
-    parser.add_argument('--approved-lab-core-collector', choices=['systemd-coredump'],
+    parser.add_argument('--approved-lab-core-collector', metavar='DECISION_ID:SHA256',
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
@@ -132,12 +132,14 @@ def main():
                               errors='replace', timeout=30)
 
     def core_prepare(container_pids):
-        from systemd_core import host_pids, policy
-        current = vm_read(['cat', '/proc/sys/kernel/core_pattern'])
+        from systemd_core import host_pids, policy, proc_pattern
+        current = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
         if current.returncode:
             raise RuntimeError('read-only VM core policy query failed')
-        actual = current.stdout.strip()
-        policy(actual, args.approved_lab_core_collector)
+        actual = proc_pattern(current.stdout)
+        checked_policy = policy(actual, args.approved_lab_core_collector)
+        if checked_policy.get('pattern_sha256') != record['core_policy'].get('pattern_sha256'):
+            raise RuntimeError('VM core pattern approval hash changed; no abort permitted')
         if actual != record['core_policy']['pattern']:
             raise RuntimeError('VM core policy changed since preflight; no abort permitted')
         boot = vm_read(['cat', '/proc/sys/kernel/random/boot_id'])
@@ -246,12 +248,20 @@ def main():
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
         if args.suite == 'notify':
             pattern = raw(['run', '--rm', '--network=none', '--cap-drop=all', '--cgroupns=private',
-                           image, '/bin/cat', '/proc/sys/kernel/core_pattern']).stdout.strip()
-            from systemd_core import policy
+                           image, '/usr/bin/od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern']).stdout
+            from systemd_core import policy, proc_pattern
+            pattern = proc_pattern(pattern)
             record['core_policy'] = dict(pattern=pattern, limit_core=0, changed=False)
             record['core_policy'].update(policy(pattern, args.approved_lab_core_collector))
             record['core_policy']['vm'] = 'podman-machine-default'
-            record['core_policy']['evidence_label'] = 'lab approval only; no production target core-privacy qualification'
+            boot = vm_read(['cat', '/proc/sys/kernel/random/boot_id'])
+            kernel = vm_read(['uname', '-r'])
+            if boot.returncode or kernel.returncode:
+                raise RuntimeError('VM collector kernel/boot identity unavailable')
+            record['core_policy']['vm_boot_id'] = boot.stdout.strip().replace('-', '')
+            record['core_policy']['vm_kernel'] = kernel.stdout.strip()
+            record['core_policy']['collector_owner'] = 'Podman VM systemd-coredump shared by both manager profiles'
+            record['core_policy']['evidence_label'] = 'lab collector observed; not target core-privacy policy'
         if legacy:
             base = json.loads(raw(['image', 'inspect', 'localhost/background-file-mover-systemd228']).stdout)[0]
             record['fixture_base_image'] = base
@@ -356,8 +366,14 @@ def main():
                     output, client, hashes, record['cases'],
                     case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab,
                         **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check} if args.suite == 'notify' else {})))
-        expected = 24 if args.suite == 'notify' else (2 if args.nfs_suite == 'restart' else 4) if lab else 10
+        if args.suite == 'notify':
+            from systemd_acceptance import KINDS, FAULTS, require_coverage_complete
+            expected = 2*len(KINDS)+2*(len(KINDS)-len(FAULTS))
+        else:
+            expected = (2 if args.nfs_suite == 'restart' else 4) if lab else 10
         assert len(record['cases']) == expected and all(c['passed'] for c in record['cases'])
+        if args.suite == 'notify':
+            require_coverage_complete(record)
         record['status'] = 'PASSED'
     except Exception as error:
         record.update(error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())

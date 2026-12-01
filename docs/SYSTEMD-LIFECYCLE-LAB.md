@@ -473,10 +473,9 @@ it. Without an explicit collector approval flag, a piped `core_pattern` still
 fails preflight: LimitCORE=0 alone cannot enforce collector privacy. **User
 approval 2026-12-01 applies only to the disposable rootful Podman lab VM**
 `podman-machine-default`, not any real host or production target. The flag
-`--approved-lab-core-collector systemd-coredump` accepts only a pattern starting
-exactly `|/usr/lib/systemd/systemd-coredump ` with a standalone `%c` argument,
-so that the collector receives RLIMIT_CORE. Other piped collectors and patterns
-without that argument still refuse. No core_pattern or other sysctl is modified.
+`--approved-lab-core-collector SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9` is bound to decision `SD-LAB-CORE-20261201` and the SHA-256 of the **entire exact
+pattern**, not an executable-prefix allowance. Any changed byte (including
+argument order or whitespace), other collector or missing/changed token refuses. No core_pattern or other sysctl is modified.
 
 From the WSL repository root, set paths to the two existing gate directories:
 
@@ -488,27 +487,42 @@ QualificationGate=rust/validation/REPLACE_WITH_PASSED_QUALIFICATION_GATE
 One command for the pinned **228** manager:
 
 ```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --approved-lab-core-collector systemd-coredump
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --approved-lab-core-collector SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9
 ```
 
 One command for the **modern** manager (first construction of its test fixture):
 
 ```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --approved-lab-core-collector systemd-coredump
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --approved-lab-core-collector SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9
 ```
 
 Omit `--build-modern-fixture` on subsequent runs to reuse the frozen image. This
 flag builds **only a manager test image**, may download official RPMs/image
-layers, and never compiles Rust. Allow roughly 30–60 minutes per complete matrix
+layers, and never compiles Rust. Allow roughly 60–120 minutes per complete matrix
 and substantial temporary disk space for four 10K256 databases and retained
 pre-clear/final copies. It is finite but is not a 60-second CI test. Nothing is
 run in the cloud worker. Keep every failed/interrupted report; do not relabel it.
 
 ### Approved lab collector audit and gate reuse (2026-12-01)
 
-The approved VM pattern is
+**Decision SD-LAB-CORE-20261201 (user, 2026-12-01).** Scope is only connection
+`podman-machine-default-root` to the disposable `podman-machine-default` VM,
+only `--suite notify` and its synthetic fixtures, and only this exact pattern:
 `|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F`.
-Reports record `core_policy.changed=false` and
+Its SHA-256 (UTF-8 bytes, no trailing newline) is
+`d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9`. Metadata may remain in the VM journal.
+There is no approval to change any host sysctl or collector, nor any approval of
+production/real-target policy. The explicit CLI token is `decision-id:hash`.
+Both managers use the **VM's** systemd-coredump, not the collector of the manager
+under test. The kernel ignores RLIMIT_CORE for pipe helpers (apart from its
+special recursion value); `%c=0` lets the collector decide not to store the core,
+not prevent the helper from receiving the stream. Metadata can still include
+environment, command line, maps, cwd, open-file paths, mounts and cgroups. This
+exposure is synthetic here and is part of the lab-only approval; it is not a
+claim that those fields are redacted in the VM journal.
+Reports record the decision ID, exact pattern hash, observed VM kernel and boot
+ID in core_policy, labelled **lab collector observed; not target core-privacy policy**,
+plus `core_policy.changed=false` and
 `core_policy.approval={scope: "disposable Podman lab VM only", approved_by: "user", date: "2026-12-01", collector: <observed pattern>}`.
 The runner is scoped to connection `podman-machine-default-root`; it uses
 `podman machine ssh podman-machine-default sudo -n` for existing administrative
@@ -545,16 +559,17 @@ and [collector behavior](https://www.freedesktop.org/software/systemd/man/latest
 Lab approval and a metadata-only result **do not qualify a production target**;
 each target still needs its own core-privacy approval before enabling watchdog.
 
-The coordinator's passed gates at `cd18a95` may be reused:
-production `rust/validation/20261130T235026Z-fffe8022` and qualification
-`rust/validation/20261201T002202Z-5b0221e0-nfs-qualification`.
-The runner compares the gate's `source.tar.gz` file set/bytes against `rust/`
-(excluding target/validation), platform configuration and executable hashes.
-Python/docs changes are **not** folded into that gate source archive check;
-the updated scripts, including systemd_core.py, are hashed separately into each
-lab report. No Rust or platform-pin change is made by this collector follow-up.
-The gate reports must still pass the actual runtime provenance check; changed
-Rust/pins/artifacts would require fresh evidence as usual.
+**Fresh gates required for the current review follow-up.** The collector-only
+commit e4f2d58 did not change Rust and could reuse the passed `cd18a95` gates
+`20261130T235026Z-fffe8022` / `20261201T002202Z-5b0221e0-nfs-qualification`.
+Those remain authentic historical reports, but this review fix adds a
+qualification-only post-publication/pre-receipt pause and opt-in startup phase
+timing, changing Rust source. The runner **will reject those old gates** for the
+current checkout. Run fresh production and nfs-qualification gates first and set
+ProductionGate/QualificationGate to their actual PASSED output paths. The source
+comparison covers Rust bytes, platform configuration and executable hashes;
+scripts/docs are hashed separately into each lab report. No report or hash check
+is rewritten or bypassed to accept an old binary.
 
 ### Exact new modern fixture
 
@@ -571,8 +586,8 @@ runtime both refuse a manager version below 262. The actual full version and
 systemd RPM NEVRA remain pending the local build/run.
 
 The SLES application root keeps the existing approved digest. RPM resolution
-occurs only at fixture construction, so this is not a reproducible-package-build
-claim. Freeze/reuse the resulting local image, and retain its content-addressed
+occurs only at fixture construction, so the fixture **cannot be rebuilt identically from this Containerfile alone**.
+The frozen image ID and exact NEVRAs, not rebuildability, are the evidence. Freeze/reuse the resulting local image, and retain its content-addressed
 image ID, layer IDs, complete RPM inventory, official base label and observed
 manager version. The runner executes the **immutable derived image ID**, not its
 mutable local tag. Qualification labels apply only to that retained exact
@@ -584,21 +599,21 @@ historical Debian 252 image is neither the modern target nor modern evidence.
 
 ### Matrix and required evidence
 
-The same eight case kinds run in debug and release qualification artifacts on
-**each** manager. Production debug/release also run stop/restart, rate-limit,
-load and history cases; the four injected-fault kinds are recorded separately
+The same fifteen case kinds run in debug and release qualification artifacts on
+**each** manager. Production debug/release also run stop/restart, rate-limit, long-window,
+load, fixed-work comparison and history cases; the nine injected-fault kinds are recorded separately
 as NOT_RUN for production, never credited as successful production no-ops.
-A complete successful report therefore has **24 executed case records**, plus
-eight declared production fault omissions, per manager.
+A fully executed matrix therefore has **42 executed case records**, plus
+eighteen declared production fault omissions, per manager.
 
 | Case | Required observation / fixture control | 228 | Modern |
 |---|---|---|---|
-| Pre-READY failure and stop | Bad startup exits 1; exactly one failure STOPPING receipt, no READY. Existing enrollment_read pause proves stop-before-READY, clean exit 0 and no later READY. | PENDING | PENDING |
-| STOPPING/restart policy | Move only the owned fixture's original instance.lock name, causing a real guard-invalid error stop/1; restore the same object before restart. Capture STOPPING, replacement PID and preserved data. Clean stop/0 stays stopped beyond RestartSec. Never do this on real state. | PENDING | PENDING |
-| Watchdog abort/reconciliation | Pause an in-flight copy in qualification mode, SIGSTOP the exact coordinator, observe Result=watchdog and SIGABRT/6, resume only that owned stopped PID if needed for its pending abort, require old main/child exit before replacement and original-state attempt-2 recovery. **WatchdogSec=8 is an explicit disposable fixture override**, not the default profile or an API timeout. PR 2 independently exercises frozen component probes. | PENDING | PENDING |
-| Frozen child, live supervisor | Existing copy pause plus SIGSTOP only the child for 150 s under the **120/30/60** profile; continued WATCHDOG receipts, degraded STATUS, same live main, release/CONT and commit. Not a hard-NFS outage. | PENDING | PENDING |
-| Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. | PENDING | PENDING |
-| Load | Six simultaneous paced completed-job replayers plus status/health polls for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. This manager lab is separate from the Rust sustained late-file test. | PENDING | PENDING |
+| Pre-READY failure and stop | Bad startup exits 1 with exactly one failure STOPPING. Existing enrollment_read pause must stay activating with no READY; both manager signal and private operator --stop then exit 0 with one clean STOPPING and no restart beyond RestartSec. | PENDING | PENDING |
+| STOPPING/restart policy | Move only the owned fixture's original instance.lock name, causing a real guard-invalid error stop/1; restore the same object before restart. Capture STOPPING, replacement PID and preserved data. Both Running operator --stop and manager signal stop exit 0 and stay stopped. Failure STOPPING/STATUS and per-PID READY-before-STOPPING ordering are required. The paired incomplete-stop case verifies unchanged first deadline. Never do this on real state. | PENDING | PENDING |
+| Watchdog abort/reconciliation | Pause an in-flight copy in qualification mode, independently arm the qualification reactor pause while the child remains paused, require stale STATUS from the live notifier, no later heartbeats, Result=watchdog and SIGABRT/6, then require old main/child exit before replacement and original-state attempt-2 recovery. **WatchdogSec=8 is an explicit disposable fixture override**, not the default profile or an API timeout. Separate critical-claim and critical-writer cases use the real armed parent-loop hooks with the notifier still running: stale STATUS must be received, feeding must stop, then the manager aborts/restarts. Both record restart-eligible auto-restart transition and replacement start timestamps and require the 5-s delay (10-ms bookkeeping tolerance). Claim-apply, pre-publication and post-publication/pre-receipt boundaries are separate recovery cases. The last requires the final file to exist with its expected hash while SQL remains PublishIntent, then reconciles attempt 1 after abort. | PENDING | PENDING |
+| Frozen child, live supervisor | Existing copy pause plus SIGSTOP only the child for 150 s under the **120/30/60** profile; continued WATCHDOG receipts, degraded STATUS, same live main, then stop while the child is still frozen, issue a start contender, record its actual manager result, and require old-process exit before any changed ownership epoch. Release only after that observation. Not a hard-NFS outage. | PENDING | PENDING |
+| Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. A separate long-window case keeps a healthy service for 301 seconds, then permits three new starts without reload/reset-failed, proving the old successful start aged out. | PENDING | PENDING |
+| Load | Six simultaneous paced senders make up to four new transfers each, then replay; status/health polls continue for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. All accepted new jobs must commit with unique IDs; the separate fixed-work off/on comparison transfers three MiB per mode and is descriptive, not a statistical performance bound. The full TLS/admin suites remain an explicit unapproved gap, distinct from history HTTPS checks. | PENDING | PENDING |
 | Incomplete stop | Qualification shutdown_drain with app wait 2/fixture manager timeout 8: ShutdownIncomplete/2, old PID/epoch survives, restart cannot change it; release and confirm actual exit. Original application deadline is never reset. | PENDING | PENDING |
 | SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. | PENDING | PENDING |
 
@@ -612,6 +627,64 @@ old [Service] StartLimit names really yield 300 s/3; the modern-only canonical
 Readiness must be a manager READY receipt plus service health, not Type=simple
 active state or a console line. Failed setup, missing receipts, incomplete
 cleanup or any failed case prevents PASSED.
+
+### Review fixes, and unapproved coverage blockers
+
+Receipt checks now use a cursor captured before each start/stop/error action and
+filter the resulting messages by that action's MainPID. Full per-PID lifetimes
+require exactly one READY before exactly one STOPPING, with the correct clean or
+failure STATUS; aborted processes require READY and no graceful STOPPING. A prior
+PID cannot satisfy a later action. Every captured field is checked against
+READY=1, STOPPING=1, WATCHDOG=1 and the executable's fixed secret-safe STATUS
+values. Unknown fields, trigger/extension fields, duplicate fields, reordered
+lifecycle messages and heartbeats after STOPPING fail.
+
+For **228 only**, bare duration integers are interpreted as microseconds and a
+start-timeout value of `0` means unlimited; modern parsing retains strict suffixed
+durations/infinity. Reports keep the raw values and the applied normalization.
+The [228 service DBus table](https://github.com/systemd/systemd/blob/v228/src/core/dbus-service.c)
+has no NRestarts property: history therefore additionally
+requires unchanged exact ExecMainStartTimestampMonotonic, PID and Result. Where
+NRestarts exists it must remain unchanged too. Absence is recorded, not silently
+interpreted as a zero counter.
+
+The remaining full-suite adapter is **not implemented, waived or an approved deviation**. The
+runner reports them under `unapproved_coverage_gaps` and cannot return PASSED
+while they remain. Local runs may collect partial evidence, but not qualification.
+The coordinator must take this remaining gap to the user before claiming complete acceptance:
+
+| Gap ID | Concrete missing facility | Required next work |
+|---|---|---|
+| SD-GAP-TLS-ADMIN-SUITES | Current Rust TLS/admin suites create/start their own services and do not target an externally managed daemon. Running their test process as the unit main would not establish NotifyAccess=main for the child mover. | Reviewed fixture lifecycle adapter to use the manager for each real test service, followed by full suites against both managers. History HTTPS sign-in/clear and real-transfer load are only partial coverage. |
+
+The boundary cases use a second, explicitly selected **qualification-only**
+`FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS`, independent of the payload child's
+existing pause directory. It is precreated private/local and armed only after
+READY and the child rendezvous. The real reactor then blocks in that existing
+validated pause mechanism, while the std notifier stays live, emits stale STATUS
+and withholds pings. Both go markers are released on ordinary failure cleanup;
+core-evidence retention still prevents cleanup on stored/unknown dumps. No
+coordinator SIGSTOP substitutes for component progress in the revised matrix.
+Production contains no reactor-pause selector or filesystem wait.
+
+The other two review gaps now have concrete checks. A new qualification-only
+`publish_receipt` pause is after the successful payload publication and binding
+checks, before the receipt is written; production contains no such pause. The
+harness checks SQL PublishIntent against the already-published file, aborts and
+requires same-attempt reconciliation. Opt-in `FILE_MOVER_LAB_STARTUP_TIMINGS=1`
+under an active notifier emits exactly two fixed startup diagnostics with public
+microsecond durations: writer_full_validation (Store::open full validation) and
+reader_pool_open (the whole guarded reader-pool startup, including context,
+threads and smoke checks). Each is parsed from the current main PID's journal;
+there is no invented internal breakdown. These timing lines exist in both build
+modes, only in the explicitly selected lab, and are stripped from helpers, as is the parent reactor-rendezvous selector. They
+change no checks, permissions, custody or deadlines and emit no credentials.
+A pure Rust formatter regression and strict Python parser regression are added.
+
+These additions change Rust and require fresh gates. The full TLS/admin fixture
+adapter remains an unapproved blocker. There is no flag to suppress it or relabel
+a partial run as qualified; the coordinator must take this gap to the user or
+commission the missing fixture work before complete acceptance can pass.
 
 ### History fixture, authentication and freshness proof
 
@@ -647,9 +720,9 @@ pulses can only reduce the actual maximum gap. The first confirmation precedes
 the first clear, and a final fresh confirmation follows completion, bracketing
 the whole online-clear window. The report retains every interval and the maximum
 upper bound. Additional stale STATUS, watchdog expiry, skipped clear or failed
-display read still fails. Startup validation/reader readiness duration is recorded
-as a combined external duration; it is not an invented breakdown of internal
-phases. No before-READY 60-second startup deadline is introduced.
+display read still fails. Startup has a combined external duration plus the separately measured
+writer-full-validation and reader-pool-open diagnostics described above; timing
+includes the named operations, not an invented finer breakdown. No before-READY 60-second startup deadline is introduced.
 
 ### Evidence and current limits
 

@@ -747,6 +747,34 @@ critical-loop freshness still apply. The four PR 2 watchdog API regressions
 are confirmed executed in debug/release nfs-qualification artifacts; they are
 not real-manager acceptance. CTL-011 and CTL-012 stay Open.
 
+### PR 3 review blockers (unapproved; 2026-12-01)
+
+The harness adds action/PID-scoped receipts, live-notifier critical-loop hangs,
+claim/copy/pre-publication interruption, restart-delay measurements, frozen-child
+stop/contender observation, real new-transfer pressure, off/on fixed work and the
+long-lived start-window check. It also adds an independently armed qualification reactor pause for live-notifier
+watchdog tests at the claim/copy/publication boundaries, a qualification-only pause after
+publication but before its receipt, with a real-manager reconciliation case, and
+opt-in fixed secret-safe startup diagnostics separately measuring full writer
+validation and reader-pool opening. These small Rust additions require fresh
+SLES gates; old cd18a95 gates cannot qualify them. No normal non-lab output or
+runtime effect/custody/deadline policy changes.
+
+Full TLS/admin suites under managed fixture lifecycles still need the missing
+adapter identified in lab §14. This remains an explicit unapproved gap and blocks
+PASSED; history HTTPS and transfer load are not substituted for those suites.
+No requirement or acceptance criterion is waived by this documentation.
+
+The exact lab collector decision is SD-LAB-CORE-20261201 (user, 2026-12-01), with
+its whole-pattern hash and fixed rootful VM connection recorded in lab §14. Both
+manager fixtures share the VM collector. The kernel still sends a pipe helper
+the core stream despite RLIMIT_CORE=0; `%c=0` and observed Storage:none address
+storage, not journal metadata exposure. Synthetic environment/cmdline/maps and
+other metadata may remain in the VM journal under this approval; no production
+target policy is approved. The image built against live Rawhide repositories
+cannot be reproduced identically from the Containerfile alone; only its frozen
+image ID and recorded package NEVRAs identify the observed manager profile.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
@@ -768,7 +796,7 @@ may revise the assumptions later.
 | Startup timeout | **Assumed answer:** Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
 | Auxiliary notifier drain | **Assumed answer:** At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
 | Abort/core privacy | **Assumed answer:** Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
-| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector systemd-coredump, exact executable prefix plus %c argument, unchanged sysctls; verify VM PID coredump metadata after each abort. | Require Storage: none; stored/unknown core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
+| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged sysctls; verify VM PID coredump metadata after each abort. | Require Storage: none; stored/unknown core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
 
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup

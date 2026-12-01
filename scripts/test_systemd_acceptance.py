@@ -6,8 +6,8 @@ import sqlite3
 import tempfile
 import unittest
 
-from systemd_acceptance import duration, effective, receipts, render
-from systemd_core import host_pids, metadata, policy
+from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE
+from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +49,53 @@ class Acceptance(unittest.TestCase):
         journal = 'Ready on localhost\nactive (running)\nGot notification message from PID 42 (WATCHDOG=1)\n'
         self.assertEqual(receipts(journal), ['Got notification message from PID 42 (WATCHDOG=1)'])
 
+    def test_receipts_are_scoped_by_pid_and_validate_exact_order_and_wire_subset(self):
+        def line(pid, fields, modern=False):
+            text = ': '+fields if modern else ' ('+fields+')'
+            return f'[ 12.345] fm.service: Got notification message from PID {pid}'+text+'\n'
+        first = line(41, 'READY=1, STATUS=Ready')+line(41, 'STOPPING=1, STATUS=Stopping')
+        second = line(42, 'READY=1, STATUS=Ready', modern=True)
+        lifecycle_receipts(first, 41)
+        with self.assertRaises(AssertionError):
+            lifecycle_receipts(first+second, 42) # Earlier PID's stop cannot satisfy this.
+        self.assertEqual(receipt_events(first)[0]['manager_monotonic_seconds'], 12.345)
+        for bad in (line(41, 'STOPPING=1, STATUS=Stopping')+line(41, 'READY=1, STATUS=Ready'),
+                    first+line(41, 'STOPPING=1, STATUS=Stopping'),
+                    first+line(41, 'WATCHDOG=1'), line(41, 'MAINPID=41'),
+                    line(41, 'WATCHDOG=trigger'), line(41, 'WATCHDOG_USEC=120000000'),
+                    line(41, 'READY=1, READY=1')):
+            with self.assertRaises(AssertionError):
+                lifecycle_receipts(bad, 41)
+        with self.assertRaises(AssertionError):
+            lifecycle_receipts(first, 41, failed=True)
+
+    def test_228_only_accepts_raw_microseconds_and_zero_start_timeout(self):
+        values = dict(Type='notify', NotifyAccess='main', Restart='on-failure', StartLimitBurst='3',
+                      StartLimitAction='none', LimitCORE='0', KillMode='control-group', SendSIGKILL='no',
+                      WatchdogUSec='120000000', RestartUSec='5000000', TimeoutStopUSec='75000000',
+                      TimeoutStartUSec='0', StartLimitInterval='300000000')
+        effective(values, legacy=True)
+        self.assertEqual(duration('300000000', legacy=True), 300)
+        self.assertEqual(values['StartLimitInterval'], '300000000')
+        with self.assertRaises(AssertionError):
+            effective(values)
+        with self.assertRaises(AssertionError):
+            effective(dict(values, StartLimitInterval='10'), legacy=True)
+
+    def test_startup_phase_times_require_the_action_main_pid_and_both_phases(self):
+        text = ('fm.service[41]: file-mover: lab_startup_timing writer_full_validation_us=123\n'
+                'fm.service[41]: file-mover: lab_startup_timing reader_pool_open_us=456\n')
+        self.assertEqual(startup_timings(text, 41), {'writer_full_validation': .000123, 'reader_pool_open': .000456})
+        for bad, pid in ((text, 42), (text.splitlines()[0], 41), (text+text, 41)):
+            with self.assertRaises(AssertionError):
+                startup_timings(bad, pid)
+
+    def test_unapproved_suite_gap_blocks_qualification_even_with_passing_cases(self):
+        self.assertEqual([gap['id'] for gap in PENDING_COVERAGE], ['SD-GAP-TLS-ADMIN-SUITES'])
+        with self.assertRaises(RuntimeError):
+            require_coverage_complete({'cases': [{'passed': True}], 'unapproved_coverage_gaps': PENDING_COVERAGE})
+        require_coverage_complete({'unapproved_coverage_gaps': []})
+
     def test_identity_framing_matches_all_retained_golden_vectors(self):
         vectors = json.loads((ROOT/'docs/api/request-identity-v1.candidate.vectors.json').read_text())['vectors']
         for vector in vectors:
@@ -84,7 +131,7 @@ class Acceptance(unittest.TestCase):
         pattern = '|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
         with self.assertRaises(ValueError):
             policy(pattern)
-        value = policy(pattern, 'systemd-coredump')
+        value = policy(pattern, APPROVAL)
         self.assertFalse(value['changed'])
         self.assertEqual(value['approval'], dict(scope='disposable Podman lab VM only',
             approved_by='user', date='2026-12-01', collector=pattern))
@@ -94,8 +141,27 @@ class Acceptance(unittest.TestCase):
                     '|/usr/lib/systemd/systemd-coredump %%c',
                     '|/usr/lib/systemd/systemd-coredump %c\nother'):
             with self.assertRaises(ValueError):
-                policy(bad, 'systemd-coredump')
+                policy(bad, APPROVAL)
         self.assertNotIn('approval', policy('core'))
+        self.assertEqual(value['decision_id'], DECISION)
+        self.assertEqual(value['pattern_sha256'], PATTERN_SHA256)
+        for changed in (PATTERN+' ', PATTERN.replace('%F', '%f'), 'core'):
+            with self.assertRaises(ValueError):
+                policy(changed, APPROVAL)
+        for bad_token in ('systemd-coredump', DECISION+':wrong', 'other:'+PATTERN_SHA256):
+            with self.assertRaises(ValueError):
+                policy(PATTERN, bad_token)
+
+    def test_core_pattern_bytes_preserve_whitespace_and_exact_hash(self):
+        self.assertEqual(proc_pattern((PATTERN+'\n').encode().hex()), PATTERN)
+        for changed in (PATTERN+' ', PATTERN+'\r', ' '+PATTERN):
+            decoded = proc_pattern((changed+'\n').encode().hex())
+            self.assertEqual(decoded, changed)
+            with self.assertRaises(ValueError):
+                policy(decoded, APPROVAL)
+        for invalid in ('not hex', '00ff0a', '616263'):
+            with self.assertRaises(ValueError):
+                proc_pattern(invalid)
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

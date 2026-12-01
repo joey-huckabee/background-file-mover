@@ -147,6 +147,20 @@ impl Lifecycle {
         }
         Notifications { _guard: guard }
     }
+    pub(crate) fn startup_timing(
+        &self,
+        phase: crate::systemd_notify::StartupPhase,
+        elapsed: Duration,
+    ) {
+        // No output in normal service/CLI use. This read-only lab switch
+        // changes no validation, admission, timeout or custody behavior.
+        let enabled = self.state.lock().expect("lifecycle state").notify.is_some()
+            && std::env::var_os("FILE_MOVER_LAB_STARTUP_TIMINGS").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
+        if enabled {
+            eprintln!("{}", crate::systemd_notify::startup_timing_line(phase, elapsed));
+        }
+    }
     pub(crate) fn configure_progress(&self, config: &crate::Config) -> Result<()> {
         let notify = self.state.lock().expect("lifecycle state").notify.clone();
         if let Some(notify) = notify

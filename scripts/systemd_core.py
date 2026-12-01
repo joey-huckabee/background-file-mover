@@ -1,22 +1,44 @@
 """Read-only, lab-VM-only crash collector policy and sanitized metadata parsing."""
 import re
+import hashlib
 
 VM = 'podman-machine-default'
 CONNECTION = 'podman-machine-default-root'
-PREFIX = '|/usr/lib/systemd/systemd-coredump '
+PATTERN = '|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
+DECISION = 'SD-LAB-CORE-20261201'
+PATTERN_SHA256 = hashlib.sha256(PATTERN.encode()).hexdigest()
+APPROVAL = DECISION + ':' + PATTERN_SHA256
+
+
+def proc_pattern(hex_text):
+    # od's ASCII hex avoids subprocess universal-newline normalization changing
+    # policy bytes. Remove exactly the procfs framing newline, never whitespace.
+    if len(hex_text) > 32768:
+        raise ValueError('core pattern byte read exceeds bound')
+    try:
+        raw = bytes.fromhex(hex_text)
+        if not raw.endswith(b'\n'):
+            raise ValueError('missing procfs pattern newline')
+        return raw[:-1].decode('utf-8')
+    except (ValueError, UnicodeError):
+        raise ValueError('invalid procfs core pattern byte read') from None
 
 
 def policy(pattern, approved=None):
     if not pattern or len(pattern) > 4096 or any(c in pattern for c in '\n\r\0'):
         raise ValueError('invalid core collector pattern')
     result = dict(pattern=pattern, limit_core=0, changed=False)
+    if approved is not None and (approved != APPROVAL or pattern != PATTERN):
+        raise ValueError('live pattern hash or approval token differs from the recorded lab decision')
     if pattern.startswith('|'):
-        if approved != 'systemd-coredump':
-            raise ValueError('piped core collector requires explicit lab-only approval')
-        if not pattern.startswith(PREFIX) or '%c' not in pattern[len(PREFIX):].split():
-            raise ValueError('collector is outside the approved systemd-coredump/RLIMIT_CORE pattern')
+        if approved != APPROVAL:
+            raise ValueError('piped collector requires the exact recorded lab decision/hash approval')
+        if pattern != PATTERN or hashlib.sha256(pattern.encode()).hexdigest() != PATTERN_SHA256:
+            raise ValueError('live collector pattern differs from the exact approved pattern hash')
         result['approval'] = dict(scope='disposable Podman lab VM only', approved_by='user',
                                   date='2026-12-01', collector=pattern)
+        result.update(decision_id=DECISION, pattern_sha256=PATTERN_SHA256,
+                      evidence_label='lab collector observed; not target core-privacy policy')
     return result
 
 
