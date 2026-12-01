@@ -30,9 +30,12 @@ def cleanup_identity(report):
     return container, nonce, image
 
 
-def cleanup(report, raw, vm_read, approved, evidence):
+def cleanup(report, raw, vm_read, approved, evidence, *, retire_pre_snapshot=False, checkpoint=None):
     """Verify pending core audits before removing anything; preserve old report."""
     container, nonce, image = cleanup_identity(report)
+    if retire_pre_snapshot:
+        from systemd_retirement import eligibility
+        eligibility(report) # Reject new/post-snapshot reports before any VM query.
     p = report['core_policy']
     assert p['vm'] == VM and p['podman_connection'] == CONNECTION, 'wrong VM connection'
     policy(p['pattern'], approved)
@@ -53,7 +56,10 @@ def cleanup(report, raw, vm_read, approved, evidence):
     assert 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce in logs.splitlines(), 'live bootstrap attestation absent'
     evidence['boot_logs'] = logs
     pending = report.get('armed_core_audit') or report.get('pending_core_audit')
-    if report.get('retain_core_evidence'):
+    if retire_pre_snapshot:
+        from systemd_retirement import verify
+        verify(report, vm_read, approved, evidence)
+    elif report.get('retain_core_evidence'):
         assert pending, 'retention has no verifiable pending core audit; nothing removed'
         assert pending['vm'] == VM and pending['boot_id'] == p['vm_boot_id'], 'pending core VM differs'
         assert isinstance(pending['since'], int) and pending['since'] > 0, 'invalid core audit window'
@@ -93,8 +99,15 @@ def cleanup(report, raw, vm_read, approved, evidence):
     if actual['State']['Running']:
         evidence['journal'] = raw(['exec', container, '/usr/local/libexec/enter-228.sh',
             'journalctl', '-b', '--no-pager', '-o', 'short-monotonic']).stdout
+    evidence['stage'] = 'verified; owned teardown pending'
+    evidence['status'] = 'RETIREMENT_VERIFIED_PENDING_TEARDOWN' if retire_pre_snapshot else 'CLEANUP_VERIFIED_PENDING_TEARDOWN'
+    if checkpoint:
+        checkpoint() # Durable new JSON before the first destructive action.
     raw(['rm', '--force', container], timeout=60)
     evidence['owned_container_removed'] = True
+    evidence['stage'] = 'owned container removed; empty-cgroup release pending'
+    if checkpoint:
+        checkpoint()
     result = raw(['run', '--rm', '--pull=never', '--network=none', '--privileged', '--cgroupns=host',
                   image, '/usr/local/libexec/cleanup-228.sh', nonce], check=False, timeout=60)
     evidence['owned_cgroup_cleanup'] = dict(exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr)
@@ -103,3 +116,9 @@ def cleanup(report, raw, vm_read, approved, evidence):
                  image, '/bin/cat', '/proc/self/cgroup'])
     evidence['post_cleanup_cgroups'] = probe.stdout
     assert 'name=systemd' not in probe.stdout, 'legacy hierarchy remains; no broader cleanup attempted'
+
+    evidence['stage'] = 'owned teardown and hierarchy-release verified'
+    if retire_pre_snapshot:
+        from systemd_retirement import LABEL
+        evidence['retirement_complete'] = True
+        evidence['label'] = LABEL

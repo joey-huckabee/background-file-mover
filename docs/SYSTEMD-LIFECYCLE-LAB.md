@@ -916,7 +916,7 @@ No images are pulled, sysctls changed, coredump records/files deleted, or
 original reports rewritten. A new `cleanup-<timestamp>-<nonce>.json` records
 success or the refusal. A helper refusal after container removal remains an
 incomplete cleanup, never a successful recovery. Do not run another 228 fixture
-until this report records CLEANED and the hierarchy probe succeeds.
+until cleanup records CLEANED or explicit pre-snapshot RETIRED and the hierarchy probe succeeds.
 
 ### Approved lab collector audit and gate reuse (2026-12-01)
 
@@ -1135,6 +1135,65 @@ These additions change Rust and require fresh gates. The full TLS/admin fixture
 adapter remains an unapproved blocker. There is no flag to suppress it or relabel
 a partial run as qualified; the coordinator must take this gap to the user or
 commission the missing fixture work before complete acceptance can pass.
+
+### Explicit pre-snapshot retirement (user-authorized 2026-12-01)
+
+The user separately authorizes **resource retirement, not acceptance**, for
+retained reports produced before the arm-time snapshot feature. Use
+`--cleanup <report> --retire-pre-snapshot`; the flag is invalid without cleanup
+and never enables an acceptance run or changes the six-condition proof. It
+supports a bounded allowlist of recorded driver SHA-256 values from published
+pre-snapshot revisions 4c4f32b4 through 0938a66b. A missing roster alone is not
+sufficient: a post-feature/unknown driver hash, any roster field anywhere in the
+report (even null), a non-failed report or absent retained audit refuses.
+
+The normal report/container/image/owner-nonce/helper-hash/boot checks remain.
+The separate verifier reads the **original report's global manager journal**,
+requires unambiguous killed/status6 terminal records, and includes every such
+reported PID, not just the original main/worker map. Dumped, unknown or unresolved
+abort outcomes refuse. It reads the current kernel log without clearing it and
+requires exactly one anchored approved-executable pipe-failure line for each
+reported PID+terminal comm. Missing/duplicate/colliding local-PID lines or any
+conflicting text for a reported PID refuse. This uses historical terminal comm,
+**not an invented arm-time proc capture**.
+
+It then requires no coredumpctl **or coredump journal** record for the same boot
+**since the original `since` timestamp, without a future cutoff**, and empty or
+verified-absent `/var/lib/systemd/coredump` in both entry and real-systemd views.
+Query/access errors or files refuse. Exact approved core_pattern bytes and boot
+ID are reread before and after verification. Kernel timestamps and all read-only
+commands are recorded, but they are not converted into missing arm-time timing,
+roster or proc-comm evidence. This verifies the remaining observable evidence
+only; it does not prove full historical cgroup coverage or qualify the old run.
+
+The new cleanup JSON says exactly **pre-snapshot fixture retired; NOT acceptance
+evidence; arm-time roster unavailable**, with acceptance_evidence=false. It
+records original report SHA-256, recognized old driver revision, current cleanup
+source hashes, actual container/image/nonce, each reported abort and exact kernel
+line, collector absence checks, both directories, pattern/boot before/after and
+the teardown results. The old report is read-only and stays FAILED. An atomic,
+flushed checkpoint of the new JSON is saved **before container removal**; a
+second records container removal before the unchanged nonce-owned empty-cgroup
+helper runs. A partial teardown remains FAILED/incomplete, never RETIRED.
+
+From Windows PowerShell with the existing CoreApproval:
+
+```powershell
+python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T041541Z-8c617cd3/report.json' --retire-pre-snapshot --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --approved-lab-core-collector "$CoreApproval"
+```
+
+On complete owned-container teardown **and** successful hierarchy-release probe,
+the result is **RETIRED**, exit 0, with the explicit non-acceptance label. That
+resource result permits a new 228 attempt; it does not alter any old case verdict
+or turn the original run into evidence. On any verification mismatch, no owned
+resource is removed; retain everything and forward the new cleanup JSON. Only
+the already-approved nonce-owned 228 teardown is used. No VM core/journal record,
+core file, sysctl, collector, ACL or configuration is changed or deleted.
+
+The shared WSL2-kernel setting and target-policy limits are unchanged. This
+explicit historical housekeeping authorization does **not** add a third accepted
+core-privacy proof or waive snapshots for new reports. Reviewer checking and
+new real-manager qualification remain separate.
 
 ### History fixture, authentication and freshness proof
 

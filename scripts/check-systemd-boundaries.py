@@ -21,6 +21,8 @@ def main():
     parser.add_argument('--qualification-gate', type=Path)
     parser.add_argument('--cleanup', type=Path, metavar='REPORT',
                         help='Verify core evidence, then remove only the report-owned 228 container and empty nonce subtree')
+    parser.add_argument('--retire-pre-snapshot', action='store_true',
+                        help='Explicitly retire a recognized pre-snapshot failed fixture; NOT acceptance evidence; requires --cleanup')
     parser.add_argument('--connection', default='podman-machine-default-root')
     parser.add_argument('--vm-read', choices=['auto', 'wsl', 'ssh'], default='auto',
                         help='Read-only VM inspection: auto uses wsl.exe on Windows, Podman machine SSH elsewhere')
@@ -36,6 +38,8 @@ def main():
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    if args.retire_pre_snapshot and not args.cleanup:
+        parser.error('--retire-pre-snapshot requires --cleanup REPORT')
     if args.vm_systemd_pid is not None and (args.vm_systemd_pid <= 0 or args.suite != 'notify'):
         parser.error('--vm-systemd-pid must be positive and is only valid for --suite notify')
     if args.cleanup:
@@ -46,11 +50,13 @@ def main():
         from systemd_cleanup import cleanup
         from systemd_core import vm_read_command
         report_path = args.cleanup.resolve()
-        original = json.loads(report_path.read_text(encoding='utf-8'))
+        source_bytes = report_path.read_bytes()
+        original = json.loads(source_bytes.decode('utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
                         driver_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
-                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py')},
-                        source_report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
+                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py','systemd_retirement.py')},
+                        source_report_sha256=hashlib.sha256(source_bytes).hexdigest(),
+                        retirement_requested=args.retire_pre_snapshot, acceptance_evidence=False,
                         vm_systemd_pid=args.vm_systemd_pid,
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
         def cleanup_raw(arguments, check=True, timeout=45):
@@ -60,20 +66,42 @@ def main():
                 raise RuntimeError('owned fixture cleanup command failed: '+response.stderr)
             return response
         def cleanup_vm(arguments):
-            return subprocess.run(vm_read_command(arguments, evidence['vm_read_transport'], systemd_pid=args.vm_systemd_pid),
+            command = vm_read_command(arguments, evidence['vm_read_transport'], systemd_pid=args.vm_systemd_pid)
+            evidence.setdefault('read_only_vm_commands', []).append(command)
+            return subprocess.run(command,
                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
-        try:
-            cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence)
-            evidence['status'] = 'CLEANED'
-        except Exception as error:
-            evidence['error'] = f'{type(error).__name__}: {error}'
         result_path = report_path.parent/('cleanup-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8]+'.json')
-        with result_path.open('x', encoding='utf-8') as stream:
-            stream.write(json.dumps(evidence, indent=2)+'\n')
+        # Reserve exactly one new ledger. Later checkpoints atomically replace
+        # only this owned file; the source report is never opened for writing.
+        with result_path.open('x', encoding='utf-8'):
+            pass
+        def checkpoint():
+            assert hashlib.sha256(report_path.read_bytes()).hexdigest() == evidence['source_report_sha256'], 'original report changed during cleanup; refusing further actions'
+            temporary = result_path.with_name(result_path.name+'.'+uuid.uuid4().hex+'.tmp')
+            try:
+                with temporary.open('x', encoding='utf-8') as stream:
+                    stream.write(json.dumps(evidence, indent=2)+'\n')
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, result_path)
+            finally:
+                if temporary.exists():
+                    temporary.unlink() # Only our uniquely named ledger temp, never VM evidence.
+        try:
+            checkpoint()
+            cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence,
+                    retire_pre_snapshot=args.retire_pre_snapshot, checkpoint=checkpoint)
+            evidence['status'] = 'RETIRED' if args.retire_pre_snapshot else 'CLEANED'
+        except Exception as error:
+            evidence['status'] = 'FAILED'
+            evidence['error'] = f'{type(error).__name__}: {error}'
+        checkpoint()
         print(evidence['status']+': '+str(result_path), flush=True)
         if 'error' in evidence:
             print(evidence['error'], flush=True)
-        return 0 if evidence['status'] == 'CLEANED' else 1
+        if evidence['status'] == 'RETIRED':
+            print(evidence['label'], flush=True)
+        return 0 if evidence['status'] in ('CLEANED','RETIRED') else 1
     if args.gate is None or args.qualification_gate is None:
         parser.error('gate and --qualification-gate are required unless --cleanup is used')
     legacy = args.manager == '228'

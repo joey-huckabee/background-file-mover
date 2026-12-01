@@ -831,8 +831,24 @@ The setting belongs to the **shared WSL2 kernel**; the user observes that crashe
 in other WSL distributions also produce no cores today. The harness changes no
 sysctl, collector or configuration. Original report8c617cd3 lacks the required
 arm-time full-cgroup/proc-comm snapshots, so strict cleanup must refuse absent
-that evidence; it cannot manufacture those fields retrospectively. This is not
-an authorization for a historical cleanup exception or target deployment.
+that evidence; it cannot manufacture those fields retrospectively. This acceptance-proof amendment does not itself authorize historical retirement;
+that separate resource-only authorization is recorded below. Target deployment remains unapproved.
+
+### Explicit legacy fixture retirement (2026-12-01)
+
+The user authorizes a separate `--cleanup REPORT --retire-pre-snapshot` path for
+known published pre-snapshot failed reports without any arm-time roster field.
+It rechecks the owned container/image/nonce and unchanged approved pattern/boot,
+every SIGABRT PID/comm reported in the old manager journal against exact unique
+kernel pipe-failure lines, no collector records since that report's timestamp,
+and no core files in either VM view. It checkpoints a new cleanup ledger before
+normal owned 228 teardown; the original report stays failed and untouched.
+The result is explicitly **pre-snapshot fixture retired; NOT acceptance evidence;
+arm-time roster unavailable**. Unknown/post-feature sources, any roster field,
+identity mismatch or unverified remaining evidence refuse. This is historical
+resource housekeeping, not a new acceptance proof, a waiver for current runs or
+observed target core-privacy policy. See lab §14 for the command and complete
+record/checkpoint behavior; shared WSL2 sysctls remain unchanged.
 
 ## Decisions (assumed 2026-11-30; user may revise)
 

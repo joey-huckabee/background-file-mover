@@ -636,6 +636,125 @@ class Acceptance(unittest.TestCase):
             audit(lambda query: self.fail('no VM query allowed without a byte snapshot'),
                   dict(context,pattern_before_hex='00'), '41',terminal,APPROVAL,PATTERN_SHA256)
 
+    def test_pre_snapshot_retirement_is_explicit_verified_and_never_acceptance(self):
+        from systemd_cleanup import cleanup, HELPERS
+        from systemd_retirement import LABEL, PRE_SNAPSHOT
+        import copy
+        container, nonce, image, boot = 'a'*64, 'b'*32, 'c'*64, 'd'*32
+        digests = {name:hashlib.sha256((ROOT/'scripts/systemd'/name).read_bytes()).hexdigest() for name in HELPERS}
+        original = dict(status='FAILED', manager_profile='228', suite='notify', broader_bootstrap_acknowledged=True,
+            nfs_requested=False, container=container, cgroup_owner_nonce=nonce, image={'Id':image},
+            bootstrap_ownership_attested=True, executed_helper_sha256=digests,
+            driver_sha256=dict({'systemd/'+n:v for n,v in digests.items()}, **{'check-systemd-boundaries.py':next(iter(PRE_SNAPSHOT))}),
+            core_policy=dict(policy(PATTERN,APPROVAL),vm='podman-machine-default',
+                podman_connection='podman-machine-default-root',vm_boot_id=boot),retain_core_evidence=True,
+            pending_core_audit=dict(vm='podman-machine-default',boot_id=boot,since=123,processes={'748':'561261','804':'561489'}),
+            final_journal='\n'.join('[ 1.0] host systemd[1]: Child '+pid+' (qualification-d) died (code=killed, status=6/ABRT)' for pid in ('748','804')))
+        for mode in ('ok','post_driver','roster','missing','duplicate','wrong_comm','record','journal_record','files','pattern','boot','identity','extra_reported','after_pattern','helper_failure'):
+            report = copy.deepcopy(original)
+            if mode == 'post_driver': report['driver_sha256']['check-systemd-boundaries.py'] = '0'*64
+            if mode == 'roster': report['cases'] = [dict(cgroup_at_arm=None)]
+            if mode == 'extra_reported': report['final_journal'] += '\n[ 2.0] host systemd[1]: Child 999 (qualification-d) died (code=killed, status=6/ABRT)'
+            before = copy.deepcopy(report)
+            events, reads, checkpoints = [], [], []
+            evidence = {}
+            counts = {'pattern':0}
+            def raw(argv, **kwargs):
+                events.append(argv)
+                value, code = '', 0
+                if argv[0] == 'inspect':
+                    value = json.dumps([dict(Id=container,Image=image,Config=dict(Env=['FILE_MOVER_CGROUP_OWNER='+('0'*32 if mode=='identity' else nonce)]),State=dict(Running=True))])
+                if argv[0] == 'logs': value = 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce+'\n'
+                if argv[0] == 'exec': value = report['final_journal']
+                if argv[0] == 'rm':
+                    self.assertTrue(checkpoints)
+                    self.assertTrue(checkpoints[-1]['retirement_verification']['verified'])
+                    self.assertFalse(checkpoints[-1]['acceptance_evidence'])
+                    self.assertEqual(report,before)
+                if argv[0] == 'run' and '/usr/local/libexec/cleanup-228.sh' in argv:
+                    self.assertEqual(argv[-1],nonce)
+                    code = 1 if mode == 'helper_failure' else 0
+                return SimpleNamespace(returncode=code,stdout=value,stderr='')
+            def read(argv):
+                vm_read_command(argv,'wsl',systemd_pid=17)
+                reads.append(argv)
+                value, code, error = '',0,''
+                if argv[0] == 'od':
+                    counts['pattern'] += 1
+                    changed = mode == 'pattern' or (mode == 'after_pattern' and counts['pattern'] >= 3)
+                    value = (('changed' if changed else PATTERN)+'\n').encode().hex()
+                elif argv[0] == 'cat': value = ('0'*32 if mode=='boot' else boot)+'\n'
+                elif argv[0] == 'coredumpctl':
+                    self.assertFalse(any(arg.startswith('--until') for arg in argv))
+                    value = 'record exists' if mode=='record' else ''
+                    error = '' if mode=='record' else 'No coredumps found.'
+                    code = 0 if mode=='record' else 1
+                elif argv == ['mover-kernel-pipe-failures']:
+                    lines = ['[568593.176688] coredump: '+pid+'(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed' for pid in ('748','804')]
+                    if mode=='missing': lines.pop()
+                    if mode=='duplicate': lines.append(lines[0])
+                    if mode=='wrong_comm': lines[0] = lines[0].replace('qualification-d','other')
+                    value = '\n'.join(lines)
+                elif argv[0] == 'journalctl':
+                    value = '{}' if mode=='journal_record' else ''
+                elif argv[0].startswith('mover-'):
+                    value = 'empty'
+                    code = 79 if mode=='files' else 0
+                return SimpleNamespace(returncode=code,stdout=value,stderr=error)
+            def checkpoint(): checkpoints.append(copy.deepcopy(evidence))
+            if mode == 'ok':
+                cleanup(report,raw,read,APPROVAL,evidence,retire_pre_snapshot=True,checkpoint=checkpoint)
+                self.assertEqual(evidence['label'],LABEL)
+                self.assertTrue(evidence['retirement_complete'])
+                self.assertFalse(evidence['acceptance_evidence'])
+                self.assertEqual(len(evidence['retirement_verification']['kernel']),2)
+                self.assertIn(['rm','--force',container],events)
+                self.assertTrue(checkpoints[1]['owned_container_removed'])
+            else:
+                with self.assertRaises((AssertionError,ValueError,LookupError,RuntimeError)):
+                    cleanup(report,raw,read,APPROVAL,evidence,retire_pre_snapshot=True,checkpoint=checkpoint)
+                if mode != 'helper_failure':
+                    self.assertFalse(any(argv[0] in ('rm','run') for argv in events))
+                else:
+                    self.assertTrue(evidence['owned_container_removed'])
+                    self.assertFalse(evidence['retirement_complete'])
+            self.assertEqual(report,before) # old report object and all verdicts stay untouched
+
+    def test_retirement_requires_cleanup_and_checkpoints_a_new_ledger(self):
+        import importlib.util, subprocess, sys, copy, io
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from systemd_retirement import LABEL
+        driver = ROOT/'scripts/check-systemd-boundaries.py'
+        invalid = subprocess.run([sys.executable,str(driver),'--retire-pre-snapshot'],capture_output=True,text=True)
+        self.assertEqual(invalid.returncode,2)
+        self.assertIn('requires --cleanup',invalid.stderr)
+        spec = importlib.util.spec_from_file_location('cleanup_driver',driver)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)/'report.json'
+            contents = b'{"status":"FAILED"}\n'
+            source.write_bytes(contents)
+            def cleanup(report,raw,read,approval,evidence,**kwargs):
+                self.assertTrue(kwargs['retire_pre_snapshot'])
+                evidence['stage']='verification complete before teardown'
+                kwargs['checkpoint']()
+                files=list(Path(folder).glob('cleanup-*.json'))
+                self.assertEqual(len(files),1)
+                self.assertEqual(json.loads(files[0].read_text())['stage'],evidence['stage'])
+                self.assertEqual(source.read_bytes(),contents)
+                evidence.update(retirement_complete=True,label=LABEL)
+            arguments=[str(driver),'--cleanup',str(source),'--retire-pre-snapshot','--suite','notify',
+                       '--allow-host-cgroup-bootstrap','--vm-read','wsl','--vm-systemd-pid','17']
+            with patch.object(sys,'argv',arguments),patch('systemd_cleanup.cleanup',side_effect=cleanup),redirect_stdout(io.StringIO()):
+                self.assertEqual(module.main(),0)
+            final=json.loads(next(Path(folder).glob('cleanup-*.json')).read_text())
+            self.assertEqual(final['status'],'RETIRED')
+            self.assertEqual(final['label'],LABEL)
+            self.assertFalse(final['acceptance_evidence'])
+            self.assertEqual(source.read_bytes(),contents)
+            self.assertFalse(list(Path(folder).glob('*.tmp')))
+
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),
                          {'41': '9001', '42': '9002'})
