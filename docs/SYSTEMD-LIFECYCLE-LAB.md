@@ -736,6 +736,81 @@ production `20261201T025510Z-0e73e6d3` and qualification
 collector records still retain everything and require investigation or a user
 choice; no unobservable-collector deviation is approved.
 
+### Kernel pipe-exec failure proof (user-directed 2026-12-01; review pending)
+
+Read-only follow-up found real kernel messages for both SIGABRTs:
+`coredump: 804(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed`
+and the corresponding PID748 message. The configured helper could not be
+executed for these container dumps; the real VM journal/socket being reachable
+does not make that kernel invocation succeed. No collector metadata exists for
+these failures. This is a new **lab evidence method requested by the user**, with
+independent review still pending; it is not a waiver for an unknown outcome and
+not a production-target core policy.
+
+The PID is the crashing task's namespace-local thread-group ID:
+[Linux v6.12 coredump logging macro](https://github.com/torvalds/linux/blob/v6.12/include/linux/coredump.h)
+uses `task_tgid_vnr(current)`. Thus it is container PID748/804, **not** Podman's
+observer HPID561261/561489. The
+[pipe-failure branch](https://github.com/torvalds/linux/blob/v6.12/fs/coredump.c)
+is reached when `call_usermodehelper_exec(..., UMH_WAIT_EXEC)` fails, before a
+collector can receive/write the core; it does not fall back to a core file.
+The line prints only the helper executable because the formatted argument
+buffer has already been split at NULs. It does **not print the full pattern**.
+The runner therefore binds that exact executable line to the report's approved
+whole-pattern SHA-256 at arming and repeats exact pattern/boot checks before and
+after the audit. It never invents missing arguments in the kernel log.
+
+The alternative proof is accepted only when **all** checks pass:
+
+- An independently confirmed SIGABRT for the owned pending process, with exact
+  namespace-local PID and frozen/terminal comm.
+- Exactly one matching `pipe failed` dmesg line, read through the **VM entry
+  namespace** without nsenter. The log is never cleared, and only this exact
+  executable/message form is emitted by the fixed read-only filter.
+- Independent armed-window time corroboration from the real VM kernel journal:
+  the exact MESSAGE, boot ID, source printk timestamp and journal realtime in
+  the armed window must agree. The journal query is field/grep-filtered to
+  these public kernel error messages.
+- No coredump journal record in that bounded armed window (rechecked after the
+  other evidence), and `/var/lib/systemd/coredump` verified empty or absent in
+  **both** entry and real-systemd views. Directory symlinks, unexpected entries,
+  access/query errors and ambiguous absence refuse; nothing is deleted.
+- The exact approved core_pattern and VM boot remain unchanged.
+
+Raw dmesg time must **not** be compared directly with the manager's monotonic
+clock. The supplied values 568593.176688 and 542426.750963 differ by about 26,166 s.
+Kernel printk timestamps are retained by journald as source boottime (and,
+for compatibility, source monotonic) fields; see
+[journald-kmsg.c](https://github.com/systemd/systemd/blob/v258/src/journal/journald-kmsg.c).
+The audit compares the exact source timestamp to the raw dmesg line and uses
+`__REALTIME_TIMESTAMP` for the armed-window check. It neither estimates a clock
+offset from matching PIDs nor associates a later reused local PID by name alone.
+If the matching kernel journal record/source timestamp is absent or outside the
+armed window, retrospective cleanup **still refuses**. Multiple eligible lines
+or records also refuse. The kernel line carries no container ID; the controlled
+lab's independent owned-process SIGABRT and unique time-linked evidence are
+mandatory, and concurrent indistinguishable events cannot be qualified.
+
+Evidence is labelled exactly **collector not invoked (kernel pipe failure); no
+core stored**, with `evidence_kind=kernel_pipe_failure`, `metadata_only=false`
+and `storage=not applicable: no collector record`. It is **never serialized as
+collector Storage:none**. The exact dmesg line, local/observer PID distinction,
+source/realtime timestamps, selected transport/views, directory checks, pattern
+hash and read-only query arguments are recorded. Cleanup also records its current
+driver hashes without rewriting the original failed report. No core, metadata,
+file, sysctl or journal entry is removed by evidence collection.
+
+This route is used only when the collector inventory is completely empty in
+the armed window. Existing/malformed/ambiguous collector records, stored cores,
+missing kernel/time evidence or changed policy remain fail-closed; the normal
+verified collector Storage:none path remains distinct. The existing lab approval
+token is still required. All target-policy and release limits remain open.
+
+Pull this Python/docs follow-up and rerun the same cleanup command with
+`--vm-read wsl --vm-systemd-pid 17`. If it refuses time corroboration, send the
+new cleanup JSON; do not remove the container ad hoc or substitute an offset.
+The reviewer must review this new method before complete qualification is claimed.
+
 ### Report-bound retained-228 cleanup
 
 Never remove `59fa4f216e78` by prefix or delete the `name=systemd` hierarchy ad
@@ -745,9 +820,9 @@ helper hashes, current image/container/nonce and exact boot attestation, the VM
 boot and approved core pattern. It classifies every armed/pending PID from manager terminal records in the
 armed time window before any removal. A proven non-core terminal exit, without
 an earlier manager ABRT record, is recorded as **audit not required**, never as
-Storage:none. Every actual/possible core termination still requires verified
-`Storage: none`; stored, missing, inaccessible or unparseable metadata and unknown
-process outcomes refuse and leave all owned resources intact.
+Storage:none. Every actual/possible core termination still requires verified collector
+`Storage: none` or the separately labelled, fully checked kernel pipe-failure
+proof above. Stored, ambiguous or unverified outcomes leave all resources intact.
 
 With `$CoreApproval` set as above, from Windows PowerShell:
 

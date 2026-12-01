@@ -448,6 +448,99 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(ValueError):
             vm_read_command([*queries[0][:5], '--output-fields=COREDUMP_ENVIRON', *queries[0][6:]], 'wsl', systemd_pid=17)
 
+    def test_kernel_pipe_failure_uses_local_pid_and_independent_armed_time(self):
+        from systemd_kernel_core import match_failure
+        context = dict(since=1796098660, boot_id='a'*32, processes={'804':'561489'})
+        terminal = dict(status=6, comm='qualification-d', classification='core audit required')
+        message = 'coredump: 804(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed'
+        line = '[568593.176688] '+message
+        row = dict(MESSAGE=message, _BOOT_ID='a'*32, __REALTIME_TIMESTAMP='1796098666750000',
+                   _SOURCE_BOOTTIME_TIMESTAMP='568593176688', _SOURCE_MONOTONIC_TIMESTAMP='568593176688')
+        result = match_failure(line, json.dumps(row), context, '804', terminal)
+        self.assertEqual(result['kernel_pid'], '804')
+        self.assertEqual(result['line'], line)
+        # Raw printk boottime differs from the manager's monotonic timestamp;
+        # no estimated offset or current wall-clock conversion is used.
+        for changes in ({'MESSAGE':message.replace('804(', '561489(')}, {'_BOOT_ID':'b'*32},
+                        {'__REALTIME_TIMESTAMP':'1796099000000000'},
+                        {'_SOURCE_BOOTTIME_TIMESTAMP':'568593176689'},
+                        {'_SOURCE_MONOTONIC_TIMESTAMP':'542426750963'}):
+            with self.assertRaises(LookupError):
+                match_failure(line, json.dumps(dict(row, **changes)), context, '804', terminal)
+        for wrong in (line.replace('804(', '561489('), line+' extra',
+                      line.replace('systemd-coredump pipe', 'systemd-coredump-other pipe'),
+                      line.replace(' pipe failed', ' %P %u %c pipe failed'), line+'\n'+line):
+            with self.assertRaises(LookupError):
+                match_failure(wrong, json.dumps(row), context, '804', terminal)
+        with self.assertRaises(LookupError):
+            match_failure(line, json.dumps(row)+'\n'+json.dumps(row), context, '804', terminal)
+        with self.assertRaises(ValueError):
+            match_failure(line, json.dumps(row), context, '804', dict(terminal, status=9))
+
+    def test_kernel_no_core_path_requires_every_check_and_keeps_a_distinct_label(self):
+        from systemd_core import audit_coredump
+        from systemd_kernel_core import KERNEL_READ, STORE_READ, ENTRY_STORE_READ
+        context = dict(since=123, boot_id='a'*32, processes={'41':'9001'})
+        terminal = dict(status=6, comm='qualification-d', classification='core audit required')
+        message = 'coredump: 41(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed'
+        line = '[568593.176688] '+message
+        row = dict(MESSAGE=message, _BOOT_ID='a'*32, __REALTIME_TIMESTAMP='124000000',
+                   _SOURCE_BOOTTIME_TIMESTAMP='568593176688')
+        for mode in ('ok', 'kernel_absent', 'files', 'late_record', 'pattern_change', 'unreadable', 'foreign_record'):
+            counts = {'core':0, 'pattern':0}
+            calls = []
+            def read(argv):
+                command = vm_read_command(argv, 'wsl', systemd_pid=17)
+                calls.append((argv, command))
+                code, out = 0, ''
+                if argv[0] == 'od':
+                    counts['pattern'] += 1
+                    out = ((PATTERN if mode != 'pattern_change' or counts['pattern'] == 1 else 'changed')+'\n').encode().hex()
+                elif argv[0] == 'cat':
+                    out = context['boot_id']+'\n'
+                elif argv == [KERNEL_READ]:
+                    out = line
+                elif argv in ([STORE_READ], [ENTRY_STORE_READ]):
+                    out = 'empty\n'
+                    code = 79 if mode == 'files' else 0
+                elif argv[0] == 'journalctl' and argv[6] == '_TRANSPORT=kernel':
+                    out = '' if mode == 'kernel_absent' else json.dumps(row)
+                else:
+                    counts['core'] += 1
+                    out = 'record appeared' if mode == 'late_record' and counts['core'] > 1 else ''
+                    if mode == 'foreign_record':
+                        out = json.dumps(dict(_BOOT_ID='b'*32))
+                    code = 1 if mode == 'unreadable' else 0
+                return SimpleNamespace(returncode=code, stdout=out)
+            if mode == 'ok':
+                value = audit_coredump(read, context, '41', 'c'*64, 'd'*32, terminal,
+                                      kernel_approval=APPROVAL, pattern_at_arm=PATTERN_SHA256)
+                self.assertFalse(value['stored_core'])
+                self.assertFalse(value['metadata_only'])
+                self.assertEqual(value['evidence_kind'], 'kernel_pipe_failure')
+                self.assertEqual(value['label'], 'collector not invoked (kernel pipe failure); no core stored')
+                self.assertEqual(value['kernel_evidence']['line'], line)
+                entry = [cmd for argv, cmd in calls if argv in ([KERNEL_READ], [ENTRY_STORE_READ])]
+                self.assertTrue(entry)
+                self.assertTrue(all(not any('nsenter' in arg for arg in cmd) for cmd in entry))
+                selected = [cmd for argv, cmd in calls if argv == [STORE_READ]]
+                self.assertTrue(any('nsenter' in arg for arg in selected[0]))
+            else:
+                with self.assertRaises((LookupError, ValueError, RuntimeError)):
+                    audit_coredump(read, context, '41', 'c'*64, 'd'*32, terminal,
+                                   kernel_approval=APPROVAL, pattern_at_arm=PATTERN_SHA256)
+        with self.assertRaises(LookupError):
+            audit_coredump(lambda argv: SimpleNamespace(returncode=0, stdout=''),
+                          context, '41', 'c'*64, 'd'*32, terminal) # no implicit kernel fallback authorization
+        for forbidden in (['dmesg', '-c'], [KERNEL_READ, 'other'], ['rm','/var/lib/systemd/coredump']):
+            with self.assertRaises(ValueError):
+                vm_read_command(forbidden, 'wsl', systemd_pid=17)
+        import subprocess, shutil
+        if shutil.which('sh'):
+            from systemd_kernel_core import KERNEL_SCRIPT, STORE_SCRIPT
+            for script in (KERNEL_SCRIPT, STORE_SCRIPT):
+                self.assertEqual(subprocess.run(['sh','-n'], input=script.encode(), capture_output=True).returncode, 0)
+
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),
                          {'41': '9001', '42': '9002'})

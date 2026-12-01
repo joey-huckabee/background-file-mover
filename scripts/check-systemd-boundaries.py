@@ -48,6 +48,8 @@ def main():
         report_path = args.cleanup.resolve()
         original = json.loads(report_path.read_text(encoding='utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
+                        driver_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
+                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py')},
                         source_report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
                         vm_systemd_pid=args.vm_systemd_pid,
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
@@ -270,7 +272,9 @@ def main():
             until = time.monotonic()+30
             while True:
                 try:
-                    result = audit_coredump(vm_read, context, container_pid, client, owner, terminal)
+                    result = audit_coredump(vm_read, context, container_pid, client, owner, terminal,
+                        kernel_approval=args.approved_lab_core_collector,
+                        pattern_at_arm=record['core_policy'].get('pattern_sha256'))
                     evidence.update(result)
                     evidence['observer_pid'] = vm_pid
                     evidence['collector_pid'] = result['identity']['collector_pid']
@@ -341,7 +345,7 @@ def main():
             record['official_manager_base'] = pin
             record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
         if args.suite == 'notify':
-            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_kernel_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
                      'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
             for name in names:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()

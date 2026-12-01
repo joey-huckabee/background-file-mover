@@ -72,7 +72,8 @@ def cleanup(report, raw, vm_read, approved, evidence):
                 evidence['core_audit'].append(dict(container_pid=pid, vm_pid=hpid,
                     audit='not required: proven terminal non-core exit', terminal=terminals[pid]))
                 continue
-            check = audit_coredump(vm_read, pending, pid, container, nonce, terminals[pid])
+            check = audit_coredump(vm_read, pending, pid, container, nonce, terminals[pid],
+                kernel_approval=approved, pattern_at_arm=p.get('pattern_sha256'))
             evidence['core_audit'].append(dict(container_pid=pid, observer_pid=hpid,
                 collector_pid=check['identity']['collector_pid'], **check))
             assert check['stored_core'] is False, 'stored core: nothing removed'

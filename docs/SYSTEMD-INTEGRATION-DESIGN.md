@@ -798,6 +798,20 @@ storage qualification. Missing or ambiguous identity/storage remains blocked;
 this is an observer correction, not a privacy-policy waiver. See lab §14 for the
 cleanup command and recorded distinctions between all three PID views.
 
+### User-directed kernel no-core proof (2026-12-01; review pending)
+
+The kernel reported that the approved pipe helper failed to execute for the two
+container SIGABRTs. The lab adds a distinct kernel-pipe-failure evidence method,
+not fabricated collector Storage:none: exact namespace-local PID/comm failure
+line, independently linked source timestamp and armed-window realtime, no
+collector records, empty/absent core directories in both VM views, and unchanged
+full-pattern hash/boot. Missing/ambiguous proof remains blocked. The executable
+only (not full arguments) is printed by this kernel failure branch; exact pattern
+checks bind the line to the approved policy. Source references, field definitions,
+clock-domain handling and cleanup commands are in lab §14. Independent review of
+this new method is pending; no real-target policy, sysctl change or release is
+approved by it.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
@@ -819,7 +833,7 @@ may revise the assumptions later.
 | Startup timeout | **Assumed answer:** Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
 | Auxiliary notifier drain | **Assumed answer:** At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
 | Abort/core privacy | **Assumed answer:** Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
-| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged sysctls; verify VM PID coredump metadata after each abort. | Require Storage: none; stored/unknown core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
+| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged sysctls; verify VM PID coredump metadata after each abort. | Require collector Storage: none or the separately labelled kernel pipe-failure proof above (new method review pending); stored/unverified core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
 
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup

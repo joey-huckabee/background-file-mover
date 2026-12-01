@@ -42,14 +42,20 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
         and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[7]))
     proc_read = (len(arguments) == 2 and arguments[0] == 'cat'
         and re.fullmatch(r'/proc/[1-9][0-9]*/(?:status|cgroup)', arguments[1]))
-    if arguments not in fixed and not (coredump or bounded_info or public_records or proc_read):
+    from systemd_kernel_core import command as kernel_command, KERNEL_FIELDS, KERNEL_GREP
+    special, entry_only = kernel_command(arguments)
+    kernel_records = (len(arguments) == 9 and arguments[:2] == ['journalctl', '--no-pager']
+        and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
+        and arguments[4:7] == ['--output=json', '--output-fields='+KERNEL_FIELDS, '_TRANSPORT=kernel']
+        and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[7]) and arguments[8] == '--grep='+KERNEL_GREP)
+    if arguments not in fixed and not (coredump or bounded_info or public_records or proc_read or kernel_records or special):
         raise ValueError('VM query is outside the fixed read-only lab commands')
     platform = os.name if platform is None else platform
     if transport == 'auto':
         transport = 'wsl' if platform == 'nt' else 'ssh'
     environment = ['env', 'LC_ALL=C', 'SYSTEMD_COLORS=0', 'SYSTEMD_PAGER=cat']
-    payload = [*environment, *arguments]
-    if systemd_pid is not None:
+    payload = [*environment, *(special if special is not None else arguments)]
+    if systemd_pid is not None and not entry_only:
         assert type(systemd_pid) is int and systemd_pid > 0, 'positive VM systemd PID required'
         # Fixed read-only guard. Reject lab/other container managers; choosing
         # one of those could misattribute collector evidence to the test target.
@@ -298,12 +304,20 @@ def match_core_record(text, context, pid, container, nonce, terminal):
     return found[0]
 
 
-def audit_coredump(read, context, pid, container, nonce, terminal):
+def audit_coredump(read, context, pid, container, nonce, terminal, kernel_approval=None, pattern_at_arm=None):
     query = core_record_query(context)
     public = read(query)
     if public.returncode:
         raise RuntimeError('read-only public coredump inventory query failed')
-    identity = match_core_record(public.stdout, context, pid, container, nonce, terminal)
+    try:
+        identity = match_core_record(public.stdout, context, pid, container, nonce, terminal)
+    except LookupError:
+        if public.stdout.strip() or kernel_approval is None:
+            raise
+        from systemd_kernel_core import audit
+        result = audit(read, context, pid, terminal, kernel_approval, pattern_at_arm)
+        result['queries'].insert(0, query)
+        return result
     query_info = ['coredumpctl', '--no-pager', query[2], query[3], 'info',
                   'COREDUMP_PID='+identity['collector_pid'], '_BOOT_ID='+context['boot_id'],
                   'COREDUMP_TIMESTAMP='+identity['timestamp']]
