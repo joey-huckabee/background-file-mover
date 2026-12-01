@@ -770,12 +770,12 @@ VM collector reads use `wsl.exe` and the discovered root systemd namespace via
 ### Partial matrix on WSL (user decision 2026-12-01)
 
 Use `--exclude-watchdog-abort`. This explicitly excludes watchdog-recovery,
-crash-claim, crash-publish, crash-publish-receipt, critical-claim and critical-writer
-for both debug/release and production/qualification artifacts. Each is `not_run`
+crash-claim, crash-publish, crash-publish-receipt, critical-claim, critical-writer
+and incomplete-stop (stop-timeout abort-capable) for both debug/release and production/qualification artifacts. Each is `not_run`
 with reason **user decision 2026-12-01: crash collector unverifiable on shared WSL2
 kernel; deferred to non-WSL target**. No excluded case is credited as passed.
 No core-approval token is needed in this mode; the report records no deliberate
-abort armed. The other 30 executable cases keep their normal strict assertions.
+abort armed. The other 28 executable cases keep their normal strict assertions.
 An attempt to arm an abort in this mode fails before arming.
 Successful completion reports **PARTIAL: watchdog abort unqualified**, never
 PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
@@ -1234,3 +1234,35 @@ occurs immediately after the original exit is observed, before journal queries,
 and preserves the same guard inode. RestartSec and all notification assertions
 remain unchanged. The modern unexpected-abort journal has not yet been supplied;
 its retained fixture is still unverified.
+
+### Modern stop-timeout abort confirmed (2026-12-01)
+
+The supplied `fm-notify-7.service` journal confirms a **real** SIGABRT in modern
+report `systemd-20261201T131823Z-61f1753a`: PID2934 sent clean STOPPING at
+573325.749021; the manager's stop-sigterm timeout expired at 573333.994944;
+it explicitly sent SIGABRT and recorded killed/status6 with Result=timeout.
+This was the eight-second stop-timeout test, not heartbeat expiry or a spurious
+regex/cursor match. Retention was correct.
+
+The previous abort-exclusion list was incomplete. Partial mode now also skips
+**incomplete-stop** on both managers, because this deliberate timeout can abort
+under inherited modern policy. All seven abort-capable kinds receive the exact
+user-decision not_run reason in every profile/artifact mode (28 records); the
+remaining executable matrix has 28 cases. Previously observed 228 passes are
+retained as historical results, not used to run this potentially aborting case
+in partial mode. No timeout/failure-mode override is silently installed.
+
+The v262 [stop-sigterm timer handler](https://github.com/systemd/systemd/blob/v262/src/core/service.c)
+selects this abort path when TimeoutStopFailureMode is abort; SendSIGKILL=no
+does not prevent that earlier abort. The supplied log establishes the selected
+path, but not which distro configuration/drop-in supplied it. New reports capture
+TimeoutStartFailureMode, TimeoutStopFailureMode, TimeoutAbortUSec, WatchdogSignal
+and FinalKillSignal, plus `systemctl cat` including effective drop-ins. These
+fields are observations, not assertions that 228 supports modern directives.
+
+Container1e902042b9b3 therefore remains retained with an unverified core outcome.
+No abort was deliberately armed, but an actual abort occurred. With no accepted
+Storage:none proof, strict cleanup cannot remove it. The old pre-snapshot
+retirement authorization is 228/report-specific and does not apply to this modern
+report. Any resource-only retirement exception requires a separate explicit user
+decision; it must not become acceptance evidence or relax future strict cleanup.

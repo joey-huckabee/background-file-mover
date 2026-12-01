@@ -43,16 +43,17 @@ class Acceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exercise(unavailable_case, host, forbidden, forbidden, forbidden, Path(folder),
                      'fixture', report, core_prepare=forbidden, core_check=forbidden)
-        self.assertEqual(len(constructed), 30)
-        self.assertEqual(len(report['cases']), 30)
+        self.assertEqual(len(constructed), 28)
+        self.assertEqual(len(report['cases']), 28)
         self.assertTrue(all(not c.get('passed', False) for c in report['cases']))
         skipped = [r for r in report['not_run'] if r.get('status') == 'not_run']
-        self.assertEqual(len(skipped), 24)
+        self.assertEqual(len(skipped), 28)
         self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS))
+        self.assertIn('incomplete-stop', ABORT_KINDS) # stop timeout caused a real SIGABRT on modern
         self.assertTrue(all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped))
         self.assertEqual({(r['case'], r['profile'], r['production']) for r in skipped},
                          {(k,p,b) for k in ABORT_KINDS for p in ('debug','release') for b in (False,True)})
-        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS)+2*len(set(KINDS)-set(FAULTS)),30)
+        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS)+2*len(set(KINDS)-set(FAULTS)),28)
         from systemd_acceptance import matrix_status
         with self.assertRaises(AssertionError):
             matrix_status(report) # ordinary failures never become a successful partial matrix

@@ -14,7 +14,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 PROPERTIES = ('Type,NotifyAccess,WatchdogUSec,WatchdogTimestampMonotonic,Restart,RestartUSec,'
               'StartLimitInterval,StartLimitIntervalUSec,StartLimitBurst,StartLimitAction,'
-              'TimeoutStartUSec,TimeoutStopUSec,LimitCORE,KillMode,SendSIGKILL,'
+              'TimeoutStartUSec,TimeoutStopUSec,TimeoutStartFailureMode,TimeoutStopFailureMode,TimeoutAbortUSec,'
+              'WatchdogSignal,FinalKillSignal,LimitCORE,KillMode,SendSIGKILL,'
               'ActiveState,SubState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts,StatusText,'
               'User,Group,RootDirectory,CapabilityBoundingSet,NoNewPrivileges,UMask,'
               'StateChangeTimestampMonotonic,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic')
@@ -24,7 +25,7 @@ KINDS = ('pre-ready', 'stop-restart', 'watchdog-recovery', 'crash-claim', 'crash
 FAULTS = {'pre-ready', 'watchdog-recovery', 'crash-claim', 'crash-publish', 'crash-publish-receipt',
           'critical-claim', 'critical-writer', 'live-child', 'incomplete-stop'}
 ABORT_KINDS = frozenset({'watchdog-recovery', 'crash-claim', 'crash-publish',
-                         'crash-publish-receipt', 'critical-claim', 'critical-writer'})
+                         'crash-publish-receipt', 'critical-claim', 'critical-writer', 'incomplete-stop'})
 ABORT_EXCLUSION_REASON = ('user decision 2026-12-01: crash collector unverifiable on shared WSL2 kernel; '
                           'deferred to non-WSL target')
 
@@ -320,6 +321,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         assert re.findall(r'^WatchdogSec=(.*)$', text, re.M) == [str(watchdog)], 'wrong configured watchdog'
         expected_settings[c.unit] = dict(watchdog=watchdog, stop=stop, notify=notify)
         ctl('daemon-reload')
+        c.result['effective_unit_definition'] = ctl(f'cat {c.unit}').stdout
         verification = host(f'systemd-analyze verify /etc/systemd/system/{c.unit}', check=False)
         c.result['parser'] = dict(exit_code=verification.returncode, stdout=verification.stdout, stderr=verification.stderr)
         assert verification.returncode == 0

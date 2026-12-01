@@ -867,3 +867,16 @@ may revise the assumptions later.
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup
 change is a separate user question; stop rather than silently expanding scope.
+
+### Partial WSL matrix correction: stop-timeout abort (2026-12-01)
+
+Modern report61f1753a confirms PID2934 was killed by SIGABRT after its eight-second
+stop timeout, with Result=timeout. This was not heartbeat expiry. The partial
+exclusion therefore includes incomplete-stop as well as the six watchdog/recovery
+abort kinds, on both managers; all remain not_run, never passed. Remaining tests
+retain their assertions and the result cannot be PASSED. The common candidate's
+SendSIGKILL=no does not override a modern inherited TimeoutStopFailureMode=abort.
+The harness now captures effective failure modes and unit/drop-in definitions;
+no modern-only directive is added to the common candidate. The retained modern
+fixture cannot be strictly cleaned without accepted collector evidence; the
+previous 228-only resource-retirement exception grants no permission here.
