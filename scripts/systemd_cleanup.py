@@ -9,13 +9,19 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ('boot-228-approved.sh', 'boot-228-inner.sh', 'enter-228.sh', 'cleanup-228.sh')
 
 
+def image_id(value):
+    """Podman inspect may return the same immutable ID with or without prefix."""
+    assert isinstance(value, str) and re.fullmatch(r'(?:sha256:)?[0-9a-f]{64}', value), 'immutable image ID required'
+    return value.removeprefix('sha256:')
+
+
 def cleanup_identity(report):
     assert report['manager_profile'] == '228' and report['suite'] == 'notify', 'only 228 notify reports are supported'
     assert report['broader_bootstrap_acknowledged'] is True and not report['nfs_requested'], 'wrong fixture boundary'
     container, nonce, image = report['container'], report['cgroup_owner_nonce'], report['image']['Id']
     assert re.fullmatch(r'[0-9a-f]{64}', container), 'full owned container ID required'
     assert re.fullmatch(r'[0-9a-f]{32}', nonce), 'invalid owner nonce'
-    assert re.fullmatch(r'sha256:[0-9a-f]{64}', image), 'immutable image ID required'
+    image = image_id(image)
     assert report['bootstrap_ownership_attested'] is True, 'missing original bootstrap attestation'
     for name in HELPERS:
         digest = hashlib.sha256((ROOT/'scripts/systemd'/name).read_bytes()).hexdigest()
@@ -39,7 +45,7 @@ def cleanup(report, raw, vm_read, approved, evidence):
     assert boot.returncode == 0 and boot.stdout.strip().replace('-', '') == p['vm_boot_id'], 'VM boot identity changed'
     import json
     actual = json.loads(raw(['inspect', container]).stdout)[0]
-    assert actual['Id'] == container and actual['Image'] == image, 'container identity differs from report'
+    assert actual['Id'] == container and image_id(actual['Image']) == image, 'container identity differs from report'
     assert 'FILE_MOVER_CGROUP_OWNER='+nonce in actual['Config']['Env'], 'container nonce differs'
     evidence['container_before'] = actual
     captured_logs = raw(['logs', container])

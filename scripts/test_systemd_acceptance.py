@@ -225,6 +225,16 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(ValueError):
             vm_read_command(['uname', '-r'], 'other')
 
+    def test_immutable_image_ids_accept_only_complete_prefixed_or_bare_sha256(self):
+        from systemd_cleanup import image_id
+        digest = '963fb250282f2f6c2d4d645c340373478d498db0f4620d65798fc783b2f89d5b'
+        self.assertEqual(image_id(digest), digest)
+        self.assertEqual(image_id('sha256:'+digest), digest)
+        for invalid in (digest[:12], 'sha256:'+digest[:12], 'sha512:'+digest,
+                        'tag:latest', digest+' ', 'sha256:sha256:'+digest, None):
+            with self.assertRaises(AssertionError):
+                image_id(invalid)
+
     def test_report_cleanup_audits_before_any_removal_and_keeps_unknown_or_stored_cores(self):
         from systemd_cleanup import cleanup, cleanup_identity, HELPERS
         container, nonce, image = 'a'*64, 'b'*32, 'sha256:'+'c'*64
@@ -236,7 +246,9 @@ class Acceptance(unittest.TestCase):
             executed_helper_sha256=digests, core_policy=dict(policy(PATTERN, APPROVAL), vm='podman-machine-default',
                 podman_connection='podman-machine-default-root', vm_boot_id=boot), retain_core_evidence=True,
             pending_core_audit=dict(vm='podman-machine-default', boot_id=boot, since=123, processes={'41':'9001'}))
-        self.assertEqual(cleanup_identity(report), (container, nonce, image))
+        self.assertEqual(cleanup_identity(report), (container, nonce, image.removeprefix('sha256:')))
+        self.assertEqual(cleanup_identity(dict(report, image={'Id': image.removeprefix('sha256:')})),
+                         (container, nonce, image.removeprefix('sha256:')))
         for result in ('unknown', 'stored', 'none'):
             calls = []
             def raw(argv, **kwargs):
@@ -260,7 +272,7 @@ class Acceptance(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
             evidence = {}
             if result == 'none':
-                cleanup(report, raw, vm, APPROVAL, evidence)
+                cleanup(dict(report, image={'Id': image.removeprefix('sha256:')}), raw, vm, APPROVAL, evidence)
                 self.assertTrue(evidence['owned_container_removed'])
                 self.assertIn(['rm', '--force', container], calls)
                 self.assertTrue(any(argv[-1] == nonce and '--privileged' in argv for argv in calls))
