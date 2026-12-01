@@ -158,7 +158,10 @@ impl Lifecycle {
             && std::env::var_os("FILE_MOVER_LAB_STARTUP_TIMINGS").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         if enabled {
-            eprintln!("{}", crate::systemd_notify::startup_timing_line(phase, elapsed));
+            eprintln!(
+                "{}",
+                crate::systemd_notify::startup_timing_line(phase, elapsed)
+            );
         }
     }
     pub(crate) fn configure_progress(&self, config: &crate::Config) -> Result<()> {

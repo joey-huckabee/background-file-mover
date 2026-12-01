@@ -27,7 +27,10 @@ pub(crate) fn startup_timing_line(phase: StartupPhase, elapsed: Duration) -> Str
         StartupPhase::WriterValidation => "writer_full_validation",
         StartupPhase::ReadPool => "reader_pool_open",
     };
-    format!("file-mover: lab_startup_timing {phase}_us={}", elapsed.as_micros())
+    format!(
+        "file-mover: lab_startup_timing {phase}_us={}",
+        elapsed.as_micros()
+    )
 }
 const STARTING: u8 = 0;
 const READY: u8 = 1;
