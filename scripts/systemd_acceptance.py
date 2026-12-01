@@ -49,7 +49,7 @@ def duration(value, legacy=False):
 
 
 def render(binary, config, envfile, *, watchdog=120, stop=75, canonical=False):
-    text = (ROOT/'scripts/bundle/file-mover.service.in').read_text()
+    text = (ROOT/'scripts/bundle/file-mover.service.in').read_text(encoding='utf-8')
     text = text.replace('@SERVICE_USER@', 'mover').replace('@SERVICE_GROUP@', 'mover')
     text = text.replace('ExecStart=@INSTALL_ROOT@/bin/file-mover @CONFIG_PATH@', f'ExecStart={binary} {config}')
     text = text.replace('UMask=0077', f'UMask=0077\nRootDirectory=/sles\nEnvironmentFile={envfile}')
@@ -174,7 +174,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         c.notify = notify
         text = text.replace('Description=Background File Mover (Rust prototype)', f'Description={c.unit}')
         text = text.replace('StandardError=journal', f'StandardError=journal\nSyslogIdentifier={c.unit}')
-        (output/c.unit).write_text(text)
+        (output/c.unit).write_bytes(text.encode('utf-8'))
         host(f"cat >/etc/systemd/system/{c.unit} <<'UNIT'\n{text}UNIT")
         ctl('daemon-reload')
         verification = host(f'systemd-analyze verify /etc/systemd/system/{c.unit}', check=False)

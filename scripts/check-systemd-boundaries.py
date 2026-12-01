@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -19,6 +20,8 @@ def main():
     parser.add_argument('gate', type=Path)
     parser.add_argument('--qualification-gate', type=Path, required=True)
     parser.add_argument('--connection', default='podman-machine-default-root')
+    parser.add_argument('--vm-read', choices=['auto', 'wsl', 'ssh'], default='auto',
+                        help='Read-only VM inspection: auto uses wsl.exe on Windows, Podman machine SSH elsewhere')
     parser.add_argument('--manager', choices=['252', '228', 'modern'], default='252')
     parser.add_argument('--allow-host-cgroup-bootstrap', action='store_true')
     parser.add_argument('--nfs', action='store_true', help='Enable qualification-only actual hard-NFS/systemd cases')
@@ -71,6 +74,8 @@ def main():
                   scope='systemd 252 manager outside pinned SLES root; local payload/state only; no native SLES-systemd, hard-NFS/systemd, reboot, persistence or authorization-policy approval')
     record['manager_profile'] = args.manager
     record['suite'] = args.suite
+    record['vm_read_transport'] = ('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read
+    record['controller_platform'] = os.name
     record['qualification_basis'] = 'pinned-profile-only; acceptance pending until all mandatory records pass'
     record['broader_bootstrap_acknowledged'] = args.allow_host_cgroup_bootstrap
     record['nfs_requested'] = args.nfs
@@ -118,16 +123,19 @@ def main():
         command = (prefix(user) + ['/bin/sh', '-eu', '-c', script] if manager else
                    prefix() + ['setpriv', '--no-new-privs', 'chroot', '--userspec=' + user,
                                '/sles', '/bin/sh', '-eu', '-c', script])
+        # podman exec does not forward stdin unless explicitly requested.
+        # Keep binary input (HTTP/secret JSON) byte-exact on Windows too.
+        command.insert(1, '--interactive')
         result = subprocess.run(engine + command, input=payload, capture_output=True, timeout=1200)
         if result.returncode:
             raise RuntimeError('private fixture input command failed (output withheld)')
         return result.stdout
 
     def vm_read(arguments):
-        # Use the VM's existing passwordless administrative read access, not
-        # extra container capabilities or a mount of the VM journal/core store.
-        command = ['podman', 'machine', 'ssh', 'podman-machine-default',
-                   'sudo', '-n', 'env', 'LC_ALL=C', 'SYSTEMD_COLORS=0', 'SYSTEMD_PAGER=cat', *arguments]
+        # Fixed read-only queries only. Windows WSL needs no SSH config/ACL
+        # changes; neither transport grants extra container capabilities.
+        from systemd_core import vm_read_command
+        command = vm_read_command(arguments, record['vm_read_transport'])
         return subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
                               errors='replace', timeout=30)
 
@@ -175,7 +183,8 @@ def main():
             checks.append(evidence) # Preserve even an interrupted/failed query.
             query = ['coredumpctl', '--no-pager', '--since=@' + str(context['since']),
                      'info', 'COREDUMP_PID=' + vm_pid, '_BOOT_ID=' + context['boot_id']]
-            evidence['read_only_vm_command'] = query
+            from systemd_core import vm_read_command
+            evidence['read_only_vm_command'] = vm_read_command(query, record['vm_read_transport'])
             until = time.monotonic()+30
             while True:
                 response = vm_read(query)
@@ -254,6 +263,8 @@ def main():
             record['core_policy'] = dict(pattern=pattern, limit_core=0, changed=False)
             record['core_policy'].update(policy(pattern, args.approved_lab_core_collector))
             record['core_policy']['vm'] = 'podman-machine-default'
+            record['core_policy']['vm_read_transport'] = record['vm_read_transport']
+            record['core_policy']['podman_connection'] = args.connection
             boot = vm_read(['cat', '/proc/sys/kernel/random/boot_id'])
             kernel = vm_read(['uname', '-r'])
             if boot.returncode or kernel.returncode:

@@ -1,5 +1,6 @@
 """Read-only, lab-VM-only crash collector policy and sanitized metadata parsing."""
 import re
+import os
 import hashlib
 
 VM = 'podman-machine-default'
@@ -8,6 +9,33 @@ PATTERN = '|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
 DECISION = 'SD-LAB-CORE-20261201'
 PATTERN_SHA256 = hashlib.sha256(PATTERN.encode()).hexdigest()
 APPROVAL = DECISION + ':' + PATTERN_SHA256
+
+
+def vm_read_command(arguments, transport='auto', platform=None):
+    """Fixed read-only VM queries; never dispatch a shell or arbitrary command.
+
+    Windows uses the existing WSL root entry point, without SSH/config ACL
+    changes. SSH remains available for clients whose VM is not a WSL distro.
+    """
+    arguments = list(arguments)
+    fixed = (['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'],
+             ['cat', '/proc/sys/kernel/random/boot_id'], ['uname', '-r'], ['date', '+%s'])
+    coredump = (len(arguments) == 6 and arguments[:2] == ['coredumpctl', '--no-pager']
+                and re.fullmatch(r'--since=@[0-9]+', arguments[2])
+                and arguments[3] == 'info'
+                and re.fullmatch(r'COREDUMP_PID=[1-9][0-9]*', arguments[4])
+                and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[5]))
+    if arguments not in fixed and not coredump:
+        raise ValueError('VM query is outside the fixed read-only lab commands')
+    platform = os.name if platform is None else platform
+    if transport == 'auto':
+        transport = 'wsl' if platform == 'nt' else 'ssh'
+    environment = ['env', 'LC_ALL=C', 'SYSTEMD_COLORS=0', 'SYSTEMD_PAGER=cat']
+    if transport == 'wsl':
+        return ['wsl.exe', '-d', VM, '-u', 'root', '--exec', *environment, *arguments]
+    if transport == 'ssh':
+        return ['podman', 'machine', 'ssh', VM, 'sudo', '-n', *environment, *arguments]
+    raise ValueError('invalid VM read transport')
 
 
 def proc_pattern(hex_text):

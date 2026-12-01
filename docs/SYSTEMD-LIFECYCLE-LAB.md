@@ -477,23 +477,58 @@ approval 2026-12-01 applies only to the disposable rootful Podman lab VM**
 pattern**, not an executable-prefix allowance. Any changed byte (including
 argument order or whitespace), other collector or missing/changed token refuses. No core_pattern or other sysctl is modified.
 
-From the WSL repository root, set paths to the two existing gate directories:
+Run the controller from **Windows Python 3.9+ / PowerShell**, in the Windows
+repository checkout that owns the `podman-machine-default-root` connection.
+Ubuntu WSL's separate Podman client may have no such connection; do not run the
+controller there or copy connection/SSH configuration to make it work. Set the
+paths to fresh PASSED gate directories accessible to Windows Python (a local
+drive or accessible WSL share); quote paths containing spaces:
 
-```sh
-ProductionGate=rust/validation/REPLACE_WITH_PASSED_PRODUCTION_GATE
-QualificationGate=rust/validation/REPLACE_WITH_PASSED_QUALIFICATION_GATE
+```powershell
+$ProductionGate = 'D:\GIT\GIT-GitHub\joey-huckabee\background-file-mover\rust\validation\REPLACE_WITH_PASSED_PRODUCTION_GATE'
+$QualificationGate = 'D:\GIT\GIT-GitHub\joey-huckabee\background-file-mover\rust\validation\REPLACE_WITH_PASSED_QUALIFICATION_GATE'
+$CoreApproval = 'SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9'
 ```
 
 One command for the pinned **228** manager:
 
-```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --approved-lab-core-collector SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --approved-lab-core-collector "$CoreApproval"
 ```
 
 One command for the **modern** manager (first construction of its test fixture):
 
-```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --approved-lab-core-collector SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --vm-read wsl --approved-lab-core-collector "$CoreApproval"
+```
+
+`--vm-read auto` is the default: `wsl` on Windows (`os.name == "nt"`), `ssh`
+elsewhere. The explicit `wsl` above runs only fixed read-only queries using
+`wsl.exe -d podman-machine-default -u root --exec env ... <query>`. It does
+not consult or change the user's SSH configuration/ACLs. Explicit `--vm-read ssh`
+retains the previous `podman machine ssh ... sudo -n env ...` transport on hosts
+where that works. Neither choice changes the allowed VM, Podman connection,
+collector approval or commands. The report records the transport, VM boot/kernel
+identity and complete read-only coredump-query argv. No automatic fallback hides
+a failed query. The allowlist rejects shells, writes and coredump extraction.
+
+The controller launches native `podman`/`wsl.exe` with argument lists, without a
+Windows shell. Host paths (including drive letters and spaces) are local `Path`
+objects passed as single arguments to Windows Podman; all `/sles`, `/tmp`, shell
+and Unix socket paths are remote paths inside the disposable Linux containers.
+Generated unit snapshots are UTF-8/LF bytes. Binary stdin (including synthetic
+password JSON and HTTP) is passed unchanged with `podman exec --interactive`;
+PowerShell redirection/pipelines are not used for those bytes. The source check
+remains byte-exact: `.gitattributes` requires LF in Rust text; if a checkout has
+changed CRLF bytes the gate is refused, never normalized into a false match.
+`python` is the Windows command; `python3` is needed only on controllers where
+that is their installed interpreter name. The modern image's `/bin/sh` build
+steps execute in Linux, not PowerShell.
+
+Portable checks can run on Windows without a VM:
+
+```powershell
+python -m unittest discover -s scripts -p test_systemd_acceptance.py
 ```
 
 Omit `--build-modern-fixture` on subsequent runs to reuse the frozen image. This
@@ -656,6 +691,41 @@ The coordinator must take this remaining gap to the user before claiming complet
 | Gap ID | Concrete missing facility | Required next work |
 |---|---|---|
 | SD-GAP-TLS-ADMIN-SUITES | Current Rust TLS/admin suites create/start their own services and do not target an externally managed daemon. Running their test process as the unit main would not establish NotifyAccess=main for the child mover. | Reviewed fixture lifecycle adapter to use the manager for each real test service, followed by full suites against both managers. History HTTPS sign-in/clear and real-transfer load are only partial coverage. |
+
+### Remaining full TLS/admin-suite scope (no waiver)
+
+The 2026-12-01 Windows-controller follow-up changes Python/docs only and can
+reuse PASSED gates for Rust head `c6817b9` (including the coordinator's fmt).
+It does **not** implement a Python executable shim for the Rust fixture:
+`tests/tls_listener/mod.rs` stores `Option<Child>`; `start_paused` checks that
+child while waiting for readiness, `stop` waits on its exit, `refuse` checks its
+failed exit, and `Drop` kills/waits it before deleting private roots. The
+resource tests inspect `/proc/<Child::id()>/task`, `net/tcp` and `fd`, and the
+shutdown tests directly take/wait the child. A shim's PID/exit would be the wrong
+process. Putting the test binary in a unit would likewise make the actual mover
+a non-main child, invalid for this NotifyAccess=main acceptance.
+
+A correct adapter is feasible but requires a separate Rust test-fixture change:
+replace the child handle with explicit Direct/Managed lifecycle handles; get and
+validate the manager's MainPID, readiness and exit status; preserve unit-owned
+cleanup on panic; implement paused starts, expected startup refusals and repeated
+stop/restart; update all PID/resource/shutdown assertions to use the **actual**
+mover PID. Add a bounded manager-control bridge for the unprivileged test process,
+copy the gate's audited TLS test executables and fresh private certificate fixture
+into the managed SLES root, then run the whole suites in both build modes/profiles
+against both managers. This changes Rust test source, requires fresh gates and
+its own local regression checks; it is not safely replaced with a shell wrapper
+in this Python-only unblock.
+
+Specifically still untested under **both real managers** are the full native TLS
+and admin suite matrices: TLS rejection/version/identity and protocol boundaries;
+reload/revocation/queued-work and resource-limit interactions; admin login/session,
+expiry/logout, history/detail/retention/search/SSE and action-boundary behavior;
+and their fixture-driven restart, unsafe-start refusal, concurrency and cleanup
+assertions with manager-owned processes. Ordinary SLES suite passes remain valid
+application evidence, but not these manager interactions. This is the deviation
+request for the user to decide, or the scope of follow-up adapter work; until
+then the coverage gap continues to fail complete qualification explicitly.
 
 The boundary cases use a second, explicitly selected **qualification-only**
 `FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS`, independent of the payload child's

@@ -1,4 +1,5 @@
 """Portable tests only: rendering/evidence parsing and offline synthetic SQL."""
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 from systemd_acceptance import duration, effective, receipts, render, lifecycle_receipts, receipt_events, startup_timings, require_coverage_complete, PENDING_COVERAGE
-from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern
+from systemd_core import APPROVAL, DECISION, PATTERN, PATTERN_SHA256, host_pids, metadata, policy, proc_pattern, vm_read_command
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,7 +98,7 @@ class Acceptance(unittest.TestCase):
         require_coverage_complete({'unapproved_coverage_gaps': []})
 
     def test_identity_framing_matches_all_retained_golden_vectors(self):
-        vectors = json.loads((ROOT/'docs/api/request-identity-v1.candidate.vectors.json').read_text())['vectors']
+        vectors = json.loads((ROOT/'docs/api/request-identity-v1.candidate.vectors.json').read_text(encoding='utf-8'))['vectors']
         for vector in vectors:
             r = vector['request']
             self.assertEqual(identity_digest(r['generator_id'], r['recording_id'].lower(), r['source_directory'], r['files'], r.get('expected_sizes_bytes')).hex(), vector['sha256'])
@@ -163,6 +164,31 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 proc_pattern(invalid)
 
+    def test_vm_read_auto_selects_windows_wsl_without_ssh_or_a_shell(self):
+        query = ['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern']
+        wsl = vm_read_command(query, platform='nt')
+        self.assertEqual(wsl, ['wsl.exe', '-d', 'podman-machine-default', '-u', 'root',
+                              '--exec', 'env', 'LC_ALL=C', 'SYSTEMD_COLORS=0', 'SYSTEMD_PAGER=cat', *query])
+        ssh = vm_read_command(query, platform='posix')
+        self.assertEqual(ssh[:6], ['podman', 'machine', 'ssh', 'podman-machine-default', 'sudo', '-n'])
+        self.assertEqual(vm_read_command(query, 'ssh', platform='nt'), ssh)
+        self.assertEqual(vm_read_command(query, 'wsl', platform='posix'), wsl)
+        for fixed in (['cat', '/proc/sys/kernel/random/boot_id'], ['uname', '-r'], ['date', '+%s']):
+            self.assertEqual(vm_read_command(fixed, 'wsl')[-len(fixed):], fixed)
+
+    def test_vm_read_rejects_writes_shells_and_unscoped_dump_queries(self):
+        query = ['coredumpctl', '--no-pager', '--since=@123', 'info',
+                 'COREDUMP_PID=42', '_BOOT_ID='+'a'*32]
+        self.assertEqual(vm_read_command(query, 'wsl')[-6:], query)
+        for bad in (['sh', '-c', 'cat /proc/sys/kernel/core_pattern'],
+                    ['sysctl', '-w', 'kernel.core_pattern=core'], ['coredumpctl', 'dump'],
+                    query[:-1], query[:-2]+['COREDUMP_PID=42;rm', query[-1]],
+                    ['cat', '/etc/shadow'], ['uname', '-r', '>out']):
+            with self.assertRaises(ValueError):
+                vm_read_command(bad, 'wsl')
+        with self.assertRaises(ValueError):
+            vm_read_command(['uname', '-r'], 'other')
+
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),
                          {'41': '9001', '42': '9002'})
@@ -192,16 +218,16 @@ class Acceptance(unittest.TestCase):
     def test_small_offline_dataset_has_exact_cancelled_claims_and_no_reservations(self):
         with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:
             path = Path(folder)/'fixture.sqlite'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 for name in ('jobs.sql', 'schema.sql', 'claims.sql', 'cancellations.sql'):
-                    db.executescript((ROOT/'rust/crates/mover-store/src'/name).read_text())
+                    db.executescript((ROOT/'rust/crates/mover-store/src'/name).read_text(encoding='utf-8'))
                 db.execute('CREATE TABLE source_enrollment(singleton INTEGER)')
                 db.execute('INSERT INTO source_enrollment VALUES(1)')
             config = dict(generator_id='fixture', source_root='/tmp/source', destination_root='/tmp/destination',
                           source_binding={'root_id': 'source'}, destination_binding={'root_id': 'destination'})
             result = populate(path, config, jobs=3, files=2)
             self.assertEqual(result['completed_claims'], 6)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(db.execute("SELECT count(*) FROM cancellations WHERE state='Cancelled'").fetchone()[0], 3)
                 self.assertEqual(db.execute('SELECT count(*) FROM reservations').fetchone()[0], 0)
                 self.assertEqual(db.execute('SELECT count(*) FROM claims WHERE done=1').fetchone()[0], 6)
