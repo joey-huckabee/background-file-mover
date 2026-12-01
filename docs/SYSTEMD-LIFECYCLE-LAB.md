@@ -1181,3 +1181,47 @@ At ae47998 the coordinator recorded RETIRED in
 Its label is **pre-snapshot fixture retired; NOT acceptance evidence**. This
 resource-only retirement does not validate the withdrawn kernel proof and is
 not a precedent for strict cleanup or any new abort case.
+
+### Partial-matrix follow-up (coordinator runs, 2026-12-01)
+
+At 7a4ee82, both partial runs failed; neither is qualification evidence:
+228 `systemd-20261201T115626Z-fa6715d5` and modern
+`systemd-20261201T131823Z-61f1753a`. The 228 run passed pre-ready, live-child,
+rate-limit, long-window, transfer-compare and incomplete-stop in both profiles.
+Modern debug passed stop-restart, live-child, rate-limit, long-window and
+transfer-compare before retention stopped the matrix. Remaining profiles/cases
+are not inferred passed.
+
+The concurrent load fixture shared remote `request-N` names despite distinct
+local names. Clients now own separate remote request directories; a portable
+concurrent regression checks that the requests cannot cross. The 202 validator
+reports recording identity mismatches explicitly. The error-stop lifecycle test
+now proves no STOPPING exists for the live action MainPID immediately before
+invalidating its guard, then requires exactly one failure STOPPING in that
+same PID's full invocation. Other PIDs and duplicate/old STOPPING cannot satisfy
+it; this avoids reliance on 228's cursor visibility without relaxing ordering.
+Journal/case properties are now saved before cleanup assertions can fail.
+
+The large-history corrupt-startup control runs **last**, after the successful
+large-history startup, online clear and closed final-database copy. A failed
+validation open can leave SQLite sidecars. No copy/replace follows that negative
+control, and no sidecar is removed to satisfy a precondition. Every actual
+copy/replace still requires confirmed closed ownership and no WAL/SHM.
+
+Modern pre-ready operator stop observed exit0 but manager `Result=protocol`,
+followed by auto-restart. This contradicts the requested no-restart acceptance;
+it is kept failing with an explicit message. It is not relabelled success or
+silently cancelled with a manager stop. The required policy for an operator stop
+before READY on this manager remains a coordinator/user decision; no runtime or
+unit change is made in this follow-up.
+
+Modern incomplete-stop failed because its expected surviving coordinator was
+absent/zombie; the exact process state is now included in the failure. Retention
+was triggered by the existing partial-mode scan finding `status=6/ABRT` in the
+unit journal. No deliberately armed abort does **not** prove no unexpected abort.
+The original report's `unexpected_abort_journal` and `final_journal` must establish
+whether this was real or a capture error before resource removal is authorized
+by the strict cleanup checks. The kernel diagnostic is still not accepted proof.
+New retention records name the owned container, case and saved journal file.
+Do not remove the currently retained modern container ad hoc or use the
+228-only cleanup command against it.

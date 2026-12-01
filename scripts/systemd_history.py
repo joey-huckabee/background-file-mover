@@ -101,7 +101,7 @@ def parse_http(raw):
 
 
 def exercise(c, host, execute, output, client, *, install, ctl, props, start, stop,
-             journal, receipts, copy, stdin_exec):
+             journal, receipts, copy, stdin_exec, cursor, check_lifecycle):
     def closed():
         execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
         value = json.loads(execute(f'{c.binary} --status {c.config_path}', '1000:1000').stdout)
@@ -131,21 +131,6 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     # Corrupted-final-job control: same private state, no payload effects.
     with closing(sqlite3.connect(local)) as db, db:
         db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
-    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
-    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
-    install(c)
-    ctl(f'start --no-block {c.unit}')
-    end = time.monotonic()+1200
-    while props(c.unit)['ExecMainStatus'] != '1':
-        assert time.monotonic()<end, 'corrupt final history row did not refuse'
-        time.sleep(.2)
-    ctl(f'stop {c.unit}', check=False)
-    closed()
-    assert not any('READY=1' in r for r in receipts(journal(c.unit)))
-    c.result['corrupt_final_job_refused_without_ready'] = True
-    copy_database(['cp', str(pristine), client+':'+c.base+'/state/jobs.sqlite'])
-    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
-    ctl(f'reset-failed {c.unit}')
     # Only fixture-owned account/key material; values never enter argv/reports.
     account, creds, operator = (c.base+'/'+n for n in ('account', 'credentials', 'operator'))
     execute(f'umask 077; mkdir {account} {creds} {operator}; chmod 700 {account} {creds} {operator}', '1000:1000')
@@ -256,6 +241,21 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(final)])
     with closing(sqlite3.connect(final)) as db:
         assert all(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0 for table in ('jobs', 'files', 'claims'))
+    # Run corrupt-startup refusal LAST: opening a failed-validation database may
+    # legitimately leave WAL/SHM. Never delete them or replace that database.
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
+    install(c)
+    negative_mark = cursor()
+    ctl(f'start --no-block {c.unit}')
+    end = time.monotonic()+1200
+    while props(c.unit)['ExecMainStatus'] != '1':
+        assert time.monotonic()<end, 'corrupt final history row did not refuse'
+        time.sleep(.2)
+    ctl(f'stop {c.unit}', check=False)
+    # Failed startup can leave valid SQLite sidecars. No copy/replace follows.
+    check_lifecycle(c, after=negative_mark, ready=False, failed=True)
+    c.result['corrupt_final_job_refused_without_ready'] = True
     c.result.update(online_cleared_count=cleared, online_batch_seconds=latencies,
                     writer_checkpoint_intervals=witnesses,
                     writer_checkpoint_gap_upper_bound_seconds=bound,

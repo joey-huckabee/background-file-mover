@@ -44,6 +44,23 @@ def require_coverage_complete(report):
         raise RuntimeError('mandatory acceptance gaps remain unapproved; see unapproved_coverage_gaps; no qualification claimed')
 
 
+def request_client(c, index, execute):
+    """Each concurrent client owns both its local and remote request namespace."""
+    import copy
+    assert isinstance(index, int) and 0 <= index < 8, 'invalid fixture client index'
+    caller = copy.copy(c)
+    caller.label += f'-sender-{index}'
+    caller.counter = 0
+    caller.base = c.base+f'/client-{index}'
+    execute(f'mkdir {caller.base}; chmod 700 {caller.base}', '1000:1000')
+    return caller
+
+
+def assert_process_held(c, pid, label):
+    state = c.state(pid)
+    assert state not in ('', 'Z'), f'{label}: expected live coordinator PID {pid}; proc state={state!r}'
+
+
 def matrix_status(report):
     excluded = ABORT_KINDS if report.get('exclude_watchdog_abort') else set()
     kinds = set(KINDS) - excluded
@@ -148,7 +165,7 @@ def lifecycle_receipts(text, pid=None, *, ready=True, stopping=True, failed=Fals
     rs = [i for i, e in enumerate(events) if 'READY=1' in e['fields']]
     ss = [i for i, e in enumerate(events) if 'STOPPING=1' in e['fields']]
     assert len(rs) == int(ready), 'missing/duplicate/unexpected READY for action PID'
-    assert len(ss) == int(stopping), 'missing/duplicate/unexpected STOPPING for action PID'
+    assert len(ss) == int(stopping), f'missing/duplicate/unexpected STOPPING: pid={pid} expected={int(stopping)} found={len(ss)} captured_events={events}'
     if rs and ss:
         assert rs[0] < ss[0], 'STOPPING preceded READY'
     if ss:
@@ -422,10 +439,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
 
     def no_restart(c, seconds=6):
         before = props(c.unit)
-        assert before['MainPID'] == '0'
+        assert before['MainPID'] == '0', f'clean-stop observation still has a live MainPID: {before}'
         time.sleep(seconds)
         after = props(c.unit)
-        assert after['MainPID'] == '0' and after.get('NRestarts') == before.get('NRestarts'), (before, after)
+        assert after['MainPID'] == '0' and after.get('NRestarts') == before.get('NRestarts'), f'clean exit restarted (pre-READY notify exit may be Result=protocol on modern systemd): before={before} after={after}'
         assert after['ExecMainStartTimestampMonotonic'] == before['ExecMainStartTimestampMonotonic'] and after['Result'] == before['Result'], (before, after)
         return after
 
@@ -476,12 +493,17 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         pid = start(c)
         c.recover(restart=False)
         c.verify()
-        # A real guard-invalid error stop, not kill -9 disguised as exit 1.
+        # Tie the error action to its live MainPID without depending on v228
+        # cursor/match visibility. Prove this invocation has no STOPPING before
+        # the action, then require exactly one failure STOPPING afterwards.
+        before_error = props(c.unit)
+        assert before_error['MainPID'] == pid and before_error['ActiveState'] == 'active', f'error-stop action lost its running PID: {before_error}'
+        check_lifecycle(c, pid, stopping=False)
         action = cursor()
+        c.result['error_stop_action'] = dict(pid=pid, cursor=action, before=before_error)
         execute(f'mv {c.base}/state/instance.lock {c.base}/state/instance.lock.saved', '1000:1000')
         failed = wait(c, lambda p: p['MainPID'] == '0' and p['ExecMainStatus'] == '1', budget=30)
         c.result['error_stop'] = failed
-        check_lifecycle(c, pid, action, ready=False, failed=True)
         check_lifecycle(c, pid, failed=True)
         # Preserve the exact original lock object; never unlink/recreate a lock.
         execute(f'mv {c.base}/state/instance.lock.saved {c.base}/state/instance.lock', '1000:1000')
@@ -716,14 +738,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
 
     def load(c):
         from concurrent.futures import ThreadPoolExecutor
-        import copy as shallow
         pid = start(c)
         c.recover(restart=False); c.verify()
         end = time.monotonic()+150
         def sender(index):
-            caller = shallow.copy(c)
-            caller.label += f'-sender-{index}'
-            caller.counter = 0
+            caller = request_client(c, index, execute)
             counts = {'accepted': 0, 'service_busy': 0, 'handoff_pending': 0, 'rate_limited': 0}
             import uuid
             made, pending = [], None
@@ -736,12 +755,12 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 submitted = pending if pending is not None else c.body
                 code, body = caller.request('POST', '/api/v2/jobs', submitted)
                 if code == 202:
-                    assert body['source_paths_released']
+                    assert body['source_paths_released'], f'load sender {index}: 202 did not release paths'
                     if pending is not None:
                         made.append(dict(job_id=body['job_id'], recording_id=pending['recording_id']))
                         pending = None
                     else:
-                        assert body['job_id'] == '1'
+                        assert body['job_id'] == '1', f'load sender {index}: seed replay mapped to job {body["job_id"]}'
                     counts['accepted'] += 1
                 else:
                     assert (code == 503 and body['error'] in ('service_busy', 'handoff_pending')) or (code == 429 and body['error'] == 'rate_limited'), (code, body)
@@ -754,10 +773,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             futures = [workers.submit(sender, i) for i in range(6)]
             while time.monotonic()<end:
                 began = time.monotonic()
-                assert c.request('GET', '/api/v2/jobs/1')[0] == 200
+                assert c.request('GET', '/api/v2/jobs/1')[0] == 200, 'load: seed status read failed'
                 latencies.append(time.monotonic()-began)
-                assert c.request('GET', '/healthz')[0] == 200
-                assert props(c.unit)['MainPID'] == pid
+                assert c.request('GET', '/healthz')[0] == 200, 'load: health read failed'
+                assert props(c.unit)['MainPID'] == pid, 'load: manager replaced the original coordinator'
                 time.sleep(1)
             c.result['load_senders'] = [f.result() for f in futures]
         jobs = [job for sender in c.result['load_senders'] for job in sender['new_jobs']]
@@ -766,7 +785,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         for job in jobs:
             while True:
                 code, status = c.request('GET', '/api/v2/jobs/'+job['job_id'])
-                assert code == 200 and status['details']['recording_id'] == job['recording_id']
+                assert code == 200 and status['details']['recording_id'] == job['recording_id'], f'load: status identity changed for {job}'
                 if status['state'] == 'Committed':
                     break
                 assert time.monotonic()<drain, 'new load job did not commit'
@@ -779,29 +798,29 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         pid = start(c, pause='shutdown_drain', stop=8)
         controller = execute(f'{c.binary} --stop {c.config_path}', '1000:1000', check=False)
         value = json.loads(controller.stdout)
-        assert controller.returncode == 2 and value['phase'] == 'ShutdownIncomplete'
-        assert value['shutdown_remaining_ms'] == 0 and value['shutdown_wait_seconds'] == 2
+        assert controller.returncode == 2 and value['phase'] == 'ShutdownIncomplete', f'incomplete stop: expected exit2/ShutdownIncomplete, got rc={controller.returncode} status={value}'
+        assert value['shutdown_remaining_ms'] == 0 and value['shutdown_wait_seconds'] == 2, f'incomplete stop: first deadline/budget differs: {value}'
         repeated_at = time.monotonic()
         repeated = execute(f'{c.binary} --stop {c.config_path}', '1000:1000', check=False)
         repeated_seconds = time.monotonic()-repeated_at
         assert repeated_seconds < 1.5, 'expired first deadline was reset by repeated stop'
         again = json.loads(repeated.stdout)
-        assert repeated.returncode == 2 and again['shutdown_remaining_ms'] == 0
-        assert again['instance_id'] == value['instance_id'] and again['shutdown_wait_seconds'] == 2
+        assert repeated.returncode == 2 and again['shutdown_remaining_ms'] == 0, f'incomplete repeated stop: rc={repeated.returncode} status={again}'
+        assert again['instance_id'] == value['instance_id'] and again['shutdown_wait_seconds'] == 2, f'incomplete repeated stop changed identity/budget: first={value} repeated={again}'
         c.result['first_deadline_unchanged'] = dict(first=value, repeated=again, repeated_seconds=repeated_seconds)
         ctl(f'stop --no-block {c.unit}')
         after_signal = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
         signal_snapshot = json.loads(after_signal.stdout)
-        assert after_signal.returncode == 2 and signal_snapshot['shutdown_remaining_ms'] == 0
-        assert signal_snapshot['instance_id'] == value['instance_id']
+        assert after_signal.returncode == 2 and signal_snapshot['shutdown_remaining_ms'] == 0, f'incomplete manager stop: rc={after_signal.returncode} status={signal_snapshot}'
+        assert signal_snapshot['instance_id'] == value['instance_id'], 'incomplete manager stop changed instance identity'
         c.result['first_deadline_unchanged']['after_manager_signal'] = signal_snapshot
         time.sleep(9)
-        assert c.state(pid) not in ('', 'Z')
+        assert_process_held(c, pid, 'incomplete stop after manager deadline')
         held = execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout
         ctl(f'start --no-block {c.unit}', check=False)
         time.sleep(2)
-        assert c.state(pid) not in ('', 'Z')
-        assert execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout == held
+        assert_process_held(c, pid, 'incomplete stop after restart contender')
+        assert execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout == held, 'incomplete stop: restart contender changed the owned epoch'
         c.result['incomplete_stop'] = dict(application=value, manager=props(c.unit))
         execute(f': >{c.rendezvous}/go', '1000:1000')
         c.await_exit(pid)
@@ -834,7 +853,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                     if kind == 'large-history':
                         history(c, host, execute, output, client, install=install, ctl=ctl,
                                 props=props, start=start, stop=stop, journal=journal, receipts=receipts,
-                                copy=copy, stdin_exec=stdin_exec)
+                                copy=copy, stdin_exec=stdin_exec, cursor=cursor, check_lifecycle=check_lifecycle)
                     else:
                         handlers[kind](c)
                         c.result['passed'] = True
@@ -858,10 +877,16 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                 ctl(f'stop {c.unit}', check=False)
                                 c.result['final_manager'] = props(c.unit)
                                 text = journal(c.unit)
+                                (output/(c.unit+'.journal')).write_bytes(text.encode('utf-8'))
+                                c.result['journal_file'] = c.unit+'.journal'
+                                c.result['cleanup_properties'] = props(c.unit)
                                 if report.get('exclude_watchdog_abort') and re.search(
                                         r'status=6/ABRT\b', text):
                                     report['retain_core_evidence'] = True
                                     c.result['unexpected_abort_journal'] = text
+                                    report['retained_resources'] = dict(container=client,
+                                        reason='unexpected SIGABRT reported by manager, not deliberate arming; collector outcome unverified',
+                                        case=c.result['case'], journal_file=c.unit+'.journal')
                                     raise RuntimeError('unexpected SIGABRT in partial matrix; core outcome unverified; preserve owned fixture')
                                 c.result['notify_receipts'] = receipts(text)
                                 c.result['notify_events'] = receipt_events(text)

@@ -64,6 +64,54 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(AssertionError):
             matrix_status(report) # abort case cannot sneak into a successful partial report
 
+    def test_concurrent_load_clients_use_disjoint_remote_request_files(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from nfs_runtime import run_runtime
+        from systemd_acceptance import request_client
+        import shlex
+        requests, copies, remote = [], [], {}
+        barrier = threading.Barrier(2)
+        def run(args):
+            if args[0] == 'cp':
+                remote[args[2].split(':', 1)[1]] = Path(args[1]).read_bytes()
+                copies.append(args[2])
+                barrier.wait(timeout=5)
+        def execute(script, *args, **kwargs):
+            if script.startswith('mkdir '):
+                return SimpleNamespace(returncode=0, stdout='')
+            shell = shlex.split(script)[-1]
+            name = shell.split('cat ',1)[1].split(' >&3',1)[0]
+            body = json.loads(remote[name].split(b'\r\n\r\n',1)[1])
+            response = dict(job_id='1', recording_id=body['recording_id'], accepted=True, source_paths_released=True)
+            return SimpleNamespace(returncode=0, stdout='HTTP/1.1 202 Accepted\n\n'+json.dumps(response))
+        with tempfile.TemporaryDirectory() as folder:
+            def capture(Case):
+                c = Case.__new__(Case)
+                c.base, c.label, c.counter = '/tmp/owned', 'fixture', 0
+                requests.extend(request_client(c, i, execute) for i in range(2))
+            run_runtime(run, execute, None, None, None, Path(folder), 'container', {}, [], case_runner=capture)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(c.request, 'POST', '/api/v2/jobs', {'recording_id': str(i)})
+                           for i,c in enumerate(requests)]
+                replies = [f.result() for f in futures]
+            self.assertEqual([body['recording_id'] for code,body in replies], ['0','1'])
+            self.assertEqual(len(set(copies)),2)
+            self.assertNotEqual(requests[0].base, requests[1].base)
+
+    def test_error_stop_pid_scope_rejects_old_or_duplicate_stopping(self):
+        ready = '[1.0] manager: Got notification message from PID 41 (READY=1, STATUS=Ready)'
+        stop = '[2.0] manager: Got notification message from PID 41 (STOPPING=1, STATUS=Stopping after service failure)'
+        lifecycle_receipts(ready, '41', stopping=False)
+        lifecycle_receipts(ready+'\n'+stop, '41', failed=True)
+        for text in (ready+'\n'+stop, ready+'\n'+stop+'\n'+stop):
+            with self.assertRaises(AssertionError):
+                lifecycle_receipts(text, '41', stopping=False)
+        with self.assertRaises(AssertionError):
+            lifecycle_receipts(ready+'\n'+stop.replace('PID 41','PID 42'), '41', failed=True)
+        with self.assertRaises(AssertionError):
+            lifecycle_receipts(ready+'\n'+stop+'\n'+stop, '41', failed=True)
+
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
         self.assertIn('[Service]\nType=notify', unit)
