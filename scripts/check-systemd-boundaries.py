@@ -49,7 +49,7 @@ def main():
         original = json.loads(report_path.read_text(encoding='utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
                         driver_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
-                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py')},
+                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py')},
                         source_report_sha256=hashlib.sha256(report_path.read_bytes()).hexdigest(),
                         vm_systemd_pid=args.vm_systemd_pid,
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
@@ -195,7 +195,7 @@ def main():
             if response.returncode or (query[0] == 'systemctl' and response.stdout.strip() != 'active'):
                 raise RuntimeError('VM collector/journald unobservable or inactive; refusing watchdog-enabled lab execution; probe the VM namespace first')
 
-    def core_prepare(container_pids):
+    def core_prepare(container_pids, unit):
         from systemd_core import host_pids, policy, proc_pattern, proc_identity
         current = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
         if current.returncode:
@@ -214,9 +214,14 @@ def main():
         if clock.returncode or not clock.stdout.strip().isdigit():
             raise RuntimeError('read-only VM clock query failed')
         collector_readiness()
+        from systemd_core_scope import capture
+        scope = capture(host, unit, legacy)
+        if scope['main_pid'] != str(container_pids[0]) or not set(map(str, container_pids)) <= set(scope['members']):
+            raise RuntimeError('expected main/worker is absent from unit cgroup; no fault armed')
         context = dict(vm='podman-machine-default', boot_id=boot.stdout.strip().replace('-', ''),
                        since=int(clock.stdout.strip())-1,
-                       processes=host_pids(raw(['top', client, 'hpid', 'pid']).stdout, container_pids))
+                       processes=host_pids(raw(['top', client, 'hpid', 'pid']).stdout, scope['members']))
+        context['cgroup_at_arm'] = scope
         context['observer_systemd_pid'] = args.vm_systemd_pid
         context['pid_identities'] = {}
         for pid, observer_pid in context['processes'].items():
@@ -226,6 +231,21 @@ def main():
                 raise RuntimeError('live observer PID mapping unavailable; refusing to arm abort')
             context['pid_identities'][pid] = proc_identity(status.stdout, cgroup.stdout,
                 pid, observer_pid, client, owner)
+            if context['pid_identities'][pid]['comm'] != scope['members'][pid]['comm']:
+                raise RuntimeError('comm changed during arm-time capture; no fault armed')
+        final_scope = capture(host, unit, legacy)
+        if final_scope != scope:
+            raise RuntimeError('unit cgroup changed before arming; no fault armed')
+        # Explicit byte-for-byte snapshot immediately before the caller arms.
+        final_pattern = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
+        if final_pattern.returncode or proc_pattern(final_pattern.stdout) != actual:
+            raise RuntimeError('shared kernel pattern changed before arming')
+        context['pattern_before_hex'] = actual.encode('utf-8').hex()
+        before_kernel = vm_read(['mover-kernel-pipe-failures'])
+        if before_kernel.returncode or len(before_kernel.stdout) > 1048576:
+            raise RuntimeError('kernel log arm-time baseline unavailable')
+        context['kernel_before_hashes'] = [hashlib.sha256(line.encode()).hexdigest()
+            for line in before_kernel.stdout.splitlines() if line]
         # From the moment a crash is armed, an interrupted audit must retain
         # resources too, not just a successfully detected stored core.
         record['retain_core_evidence'] = True
@@ -242,16 +262,28 @@ def main():
         record['retain_core_evidence'] = True
         record['retained_resources'] = dict(container=client, vm=context['vm'], processes=context['processes'],
             reason='stored core or unverified core privacy; nothing removed; inspect recorded read-only command')
-        from systemd_core import terminal_outcomes
+        from systemd_core import terminal_outcomes, proc_pattern
+        after_pattern = vm_read(['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'])
+        if after_pattern.returncode or proc_pattern(after_pattern.stdout).encode().hex() != context.get('pattern_before_hex'):
+            raise RuntimeError('shared kernel core_pattern changed or cannot be verified after abort')
+        context['pattern_after_hex'] = proc_pattern(after_pattern.stdout).encode().hex()
         terminal_text = host('journalctl -b --no-pager -o short-monotonic _PID=1 --since=@'+str(context['since'])).stdout
+        from systemd_core_scope import untracked_aborts
+        extra = untracked_aborts(terminal_text, context['processes'])
+        case_result['untracked_abort_pids'] = extra
+        if extra:
+            raise RuntimeError('an aborted process was outside the arm-time cgroup roster; proof incomplete')
         terminals = terminal_outcomes(terminal_text, context['processes'])
         # A main-PID proof may be available even if a manager's global SIGCHLD
         # record was not retained. Never infer a worker signal from KillMode.
         proof = case_result.get('watchdog_abort')
         if proof and proof.get('events', {}).get('exit', {}).get('signal') == 6:
             terminals[proof['pid']] = dict(classification='core audit required', status=6,
-                code='manager main-process proof', comm=terminals[proof['pid']].get('comm'), basis=proof)
+                code=proof['events']['exit']['code'], comm=terminals[proof['pid']].get('comm'), basis=proof)
         case_result['core_terminal_outcomes'] = terminals
+        from systemd_core_scope import main_exit
+        context['systemd_main_exit'] = main_exit(context, terminals)
+        case_result['systemd_main_exit'] = context['systemd_main_exit']
         confirmed = {}
         for pid, outcome in terminals.items():
             if outcome['classification'] == 'core audit required' and outcome.get('status') == 6:
@@ -283,16 +315,18 @@ def main():
                     confirmed[container_pid] = vm_pid # observer PID, not collector PID
                     record['pending_core_audit'] = dict(context, processes=dict(confirmed))
                     break
-                except LookupError:
+                except LookupError as error:
                     if time.monotonic() >= until:
-                        evidence['verification_error'] = 'namespace-linked VM core record absent after bounded wait; raw fields withheld'
+                        reason = str(error)
+                        evidence['verification_error'] = reason if len(reason) <= 240 and all(32 <= ord(c) <= 126 for c in reason) else 'core proof incomplete after bounded wait; raw fields withheld'
                         break
                     time.sleep(.5)
-                except (ValueError, RuntimeError, AssertionError):
-                    evidence['verification_error'] = 'namespace-linked coredump identity/storage could not be verified; raw fields withheld'
+                except (ValueError, RuntimeError, AssertionError) as error:
+                    reason = str(error)
+                    evidence['verification_error'] = reason if len(reason) <= 240 and all(32 <= ord(c) <= 126 for c in reason) else 'core identity/storage proof invalid; raw fields withheld'
                     break
         if any(e.get('stored_core') is not False for e in checks if 'terminal' not in e):
-            raise RuntimeError('VM coredump was stored or metadata-only outcome was not verified; evidence retained, nothing deleted')
+            raise RuntimeError('core storage outcome is unverified or a core was stored; all evidence retained, nothing deleted')
         record.pop('retain_core_evidence', None)
         record.pop('retained_resources', None)
         record.pop('pending_core_audit', None)
@@ -366,6 +400,7 @@ def main():
                 raise RuntimeError('VM collector kernel/boot identity unavailable')
             record['core_policy']['vm_boot_id'] = boot.stdout.strip().replace('-', '')
             record['core_policy']['vm_kernel'] = kernel.stdout.strip()
+            record['core_policy']['kernel_setting_scope'] = 'shared WSL2 kernel, including other WSL distributions; no sysctl changed'
             record['core_policy']['collector_owner'] = 'Podman VM systemd-coredump shared by both manager profiles'
             record['core_policy']['evidence_label'] = 'lab collector observed; not target core-privacy policy'
             collector_readiness() # Before creating any watchdog-enabled manager fixture.

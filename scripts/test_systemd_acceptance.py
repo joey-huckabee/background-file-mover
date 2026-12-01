@@ -15,6 +15,18 @@ from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, p
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def complete_arm(context):
+    """Synthetic complete snapshot for portable evidence regressions only."""
+    result = dict(context)
+    members = {pid: dict(comm='qualification-d', comm_source='/proc/'+pid+'/comm') for pid in context['processes']}
+    main = next(iter(members))
+    result.update(cgroup_at_arm=dict(unit='fm-notify-0.service', control_group='/system.slice/fm-notify-0.service',
+        main_pid=main, procs_files=['/sys/fs/cgroup/systemd/system.slice/fm-notify-0.service/cgroup.procs'], members=members),
+        pattern_before_hex=PATTERN.encode().hex(), kernel_before_hashes=[],
+        systemd_main_exit=dict(ExecMainCode=2, ExecMainStatus=6, main_pid=main, basis='synthetic killed-main fixture'))
+    return result
+
+
 class Acceptance(unittest.TestCase):
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
@@ -276,10 +288,11 @@ class Acceptance(unittest.TestCase):
                 podman_connection='podman-machine-default-root', vm_boot_id=boot), retain_core_evidence=True,
             pending_core_audit=dict(vm='podman-machine-default', boot_id=boot, since=123, processes={'41':'9001'},
                 pid_identities={'41':dict(comm='qualification-d', nspid=['9001','41'])}))
+        report['pending_core_audit'] = complete_arm(report['pending_core_audit'])
         self.assertEqual(cleanup_identity(report), (container, nonce, image.removeprefix('sha256:')))
         self.assertEqual(cleanup_identity(dict(report, image={'Id': image.removeprefix('sha256:')})),
                          (container, nonce, image.removeprefix('sha256:')))
-        for result in ('unknown', 'stored', 'none', 'non_core', 'historical'):
+        for result in ('unknown', 'stored', 'none', 'non_core', 'historical', 'second_missing'):
             calls = []
             def raw(argv, **kwargs):
                 calls.append(argv)
@@ -311,9 +324,15 @@ class Acceptance(unittest.TestCase):
                     else:
                         self.assertIn('COREDUMP_PID=60001', argv)
                         self.assertNotIn('COREDUMP_PID=9001', argv)
-                        value = 'PID: 60001\nSignal: 6 (ABRT)\nStorage: '+('none' if result in ('none', 'historical') else 'journal')+'\n'
+                        value = 'PID: 60001\nSignal: 6 (ABRT)\nStorage: '+('none' if result in ('none', 'historical', 'second_missing') else 'journal')+'\n'
                 return SimpleNamespace(returncode=0, stdout=value, stderr='')
             evidence = {}
+            candidate = dict(report)
+            if result == 'second_missing':
+                candidate['pending_core_audit'] = complete_arm(dict(vm='podman-machine-default', boot_id=boot,
+                    since=123, processes={'41':'9001','42':'9002'}, pid_identities={
+                        '41':dict(comm='qualification-d',nspid=['9001','41']),
+                        '42':dict(comm='qualification-d',nspid=['9002','42'])}))
             if result in ('none', 'non_core', 'historical'):
                 candidate = dict(report, image={'Id': image.removeprefix('sha256:')})
                 if result == 'historical':
@@ -324,8 +343,16 @@ class Acceptance(unittest.TestCase):
                 self.assertTrue(any(argv[-1] == nonce and '--privileged' in argv for argv in calls))
             else:
                 with self.assertRaises((AssertionError, ValueError, LookupError, RuntimeError)):
-                    cleanup(report, raw, vm, APPROVAL, evidence)
+                    cleanup(candidate, raw, vm, APPROVAL, evidence)
+                if result == 'second_missing':
+                    self.assertEqual(len(evidence['core_audit']), 1)
+                    self.assertFalse(evidence['core_audit'][0]['stored_core']) # first passed; second still blocks deletion
                 self.assertFalse(any(argv[0] in ('rm', 'run') for argv in calls))
+        legacy = dict(report, pending_core_audit={k:v for k,v in report['pending_core_audit'].items() if k != 'cgroup_at_arm'})
+        calls = []
+        with self.assertRaisesRegex(AssertionError, 'cgroup.procs roster missing'):
+            cleanup(legacy, raw, vm, APPROVAL, {})
+        self.assertFalse(any(argv[0] in ('rm','run') for argv in calls))
         for field, bad in (('container', 'a'*12), ('cgroup_owner_nonce', '../other'), ('bootstrap_ownership_attested', False)):
             with self.assertRaises(AssertionError):
                 cleanup_identity(dict(report, **{field:bad}))
@@ -450,8 +477,8 @@ class Acceptance(unittest.TestCase):
 
     def test_kernel_pipe_failure_uses_local_pid_and_independent_armed_time(self):
         from systemd_kernel_core import match_failure
-        context = dict(since=1796098660, boot_id='a'*32, processes={'804':'561489'})
-        terminal = dict(status=6, comm='qualification-d', classification='core audit required')
+        context = complete_arm(dict(since=1796098660, boot_id='a'*32, processes={'804':'561489'}))
+        terminal = dict(status=6, code='killed', comm='qualification-d', classification='core audit required')
         message = 'coredump: 804(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed'
         line = '[568593.176688] '+message
         row = dict(MESSAGE=message, _BOOT_ID='a'*32, __REALTIME_TIMESTAMP='1796098666750000',
@@ -470,7 +497,7 @@ class Acceptance(unittest.TestCase):
         for wrong in (line.replace('804(', '561489('), line+' extra',
                       line.replace('systemd-coredump pipe', 'systemd-coredump-other pipe'),
                       line.replace(' pipe failed', ' %P %u %c pipe failed'), line+'\n'+line):
-            with self.assertRaises(LookupError):
+            with self.assertRaises((LookupError, ValueError)):
                 match_failure(wrong, json.dumps(row), context, '804', terminal)
         with self.assertRaises(LookupError):
             match_failure(line, json.dumps(row)+'\n'+json.dumps(row), context, '804', terminal)
@@ -480,13 +507,13 @@ class Acceptance(unittest.TestCase):
     def test_kernel_no_core_path_requires_every_check_and_keeps_a_distinct_label(self):
         from systemd_core import audit_coredump
         from systemd_kernel_core import KERNEL_READ, STORE_READ, ENTRY_STORE_READ
-        context = dict(since=123, boot_id='a'*32, processes={'41':'9001'})
-        terminal = dict(status=6, comm='qualification-d', classification='core audit required')
+        context = complete_arm(dict(since=123, boot_id='a'*32, processes={'41':'9001'}))
+        terminal = dict(status=6, code='killed', comm='qualification-d', classification='core audit required')
         message = 'coredump: 41(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed'
         line = '[568593.176688] '+message
         row = dict(MESSAGE=message, _BOOT_ID='a'*32, __REALTIME_TIMESTAMP='124000000',
                    _SOURCE_BOOTTIME_TIMESTAMP='568593176688')
-        for mode in ('ok', 'kernel_absent', 'files', 'late_record', 'pattern_change', 'unreadable', 'foreign_record'):
+        for mode in ('ok', 'kernel_absent', 'files', 'late_record', 'pattern_change', 'unreadable', 'foreign_record', 'ctl_failure', 'ctl_record'):
             counts = {'core':0, 'pattern':0}
             calls = []
             def read(argv):
@@ -503,6 +530,12 @@ class Acceptance(unittest.TestCase):
                 elif argv in ([STORE_READ], [ENTRY_STORE_READ]):
                     out = 'empty\n'
                     code = 79 if mode == 'files' else 0
+                elif argv[0] == 'coredumpctl':
+                    if mode == 'ctl_failure':
+                        return SimpleNamespace(returncode=1, stdout='', stderr='Permission denied')
+                    if mode == 'ctl_record':
+                        return SimpleNamespace(returncode=0, stdout='record exists', stderr='')
+                    return SimpleNamespace(returncode=1, stdout='', stderr='No coredumps found.')
                 elif argv[0] == 'journalctl' and argv[6] == '_TRANSPORT=kernel':
                     out = '' if mode == 'kernel_absent' else json.dumps(row)
                 else:
@@ -518,7 +551,7 @@ class Acceptance(unittest.TestCase):
                 self.assertFalse(value['stored_core'])
                 self.assertFalse(value['metadata_only'])
                 self.assertEqual(value['evidence_kind'], 'kernel_pipe_failure')
-                self.assertEqual(value['label'], 'collector not invoked (kernel pipe failure); no core stored')
+                self.assertEqual(value['label'], 'collector not invoked (kernel pipe failure); no core or metadata collected')
                 self.assertEqual(value['kernel_evidence']['line'], line)
                 entry = [cmd for argv, cmd in calls if argv in ([KERNEL_READ], [ENTRY_STORE_READ])]
                 self.assertTrue(entry)
@@ -540,6 +573,68 @@ class Acceptance(unittest.TestCase):
             from systemd_kernel_core import KERNEL_SCRIPT, STORE_SCRIPT
             for script in (KERNEL_SCRIPT, STORE_SCRIPT):
                 self.assertEqual(subprocess.run(['sh','-n'], input=script.encode(), capture_output=True).returncode, 0)
+
+    def test_cgroup_capture_accounts_for_descendants_and_all_proc_comm_sources(self):
+        from systemd_core_scope import parse, validate, capture, untracked_aborts, main_exit
+        root = '/sys/fs/cgroup/systemd/system.slice/fm-notify-0.service'
+        text = ('GROUP\t/system.slice/fm-notify-0.service\nMAIN\t41\nFILE\t'+root+'/cgroup.procs\n'
+                'FILE\t'+root+'/nested/cgroup.procs\nPID\t41\tqualification-d\nPID\t42\tqualification-d\n')
+        scope = parse(text, 'fm-notify-0.service', True)
+        self.assertEqual(set(scope['members']), {'41','42'})
+        self.assertEqual(scope['members']['42']['comm_source'], '/proc/42/comm')
+        context = dict(processes={'41':'9001','42':'9002'}, cgroup_at_arm=scope)
+        validate(context)
+        with self.assertRaises(AssertionError):
+            validate(dict(context, processes={'41':'9001'})) # the second process cannot disappear from the audit
+        for bad in (text+'PID\t42\tduplicate\n', text.replace('MAIN\t41','MAIN\t99'),
+                    text.replace('PID\t42\tqualification-d','PID\t42\t'+('x'*16)),
+                    text.replace(root+'/cgroup.procs', '/unowned/cgroup.procs')):
+            with self.assertRaises(AssertionError):
+                parse(bad, 'fm-notify-0.service', True)
+        scripts = []
+        def host(command, **kwargs):
+            if command.startswith('systemctl'):
+                return SimpleNamespace(returncode=0, stdout='ControlGroup=/system.slice/fm-notify-0.service\nMainPID=41\n')
+            scripts.append(command)
+            return SimpleNamespace(returncode=0, stdout=text)
+        self.assertEqual(capture(host, 'fm-notify-0.service', True), scope)
+        import subprocess, shutil
+        if shutil.which('sh'):
+            self.assertEqual(subprocess.run(['sh','-n'], input=scripts[0].encode(), capture_output=True).returncode, 0)
+        self.assertIn('cat /proc/$pid/comm', scripts[0])
+        events = ('[ 1.0] host systemd[1]: Child 41 (qualification-d) died (code=killed, status=6/ABRT)\n'
+                  '[ 1.1] host systemd[1]: fm-notify-0.service: Killing process 99 (qualification-d) with signal SIGABRT.\n')
+        self.assertEqual(untracked_aborts(events, {'41','42'}), ['99'])
+        self.assertEqual(main_exit(context, {'41':dict(code='killed',status=6)})['ExecMainCode'], 2)
+        with self.assertRaises(AssertionError):
+            main_exit(context, {'41':dict(code='dumped',status=6)})
+
+    def test_kernel_six_condition_failures_are_not_inferred_or_waived(self):
+        from systemd_kernel_core import match_failure, audit
+        context = complete_arm(dict(since=123, boot_id='a'*32, processes={'41':'9001'}))
+        terminal = dict(code='killed', status=6, comm='qualification-d', classification='core audit required')
+        message = 'coredump: 41(qualification-d): |/usr/lib/systemd/systemd-coredump pipe failed'
+        line = '[568593.176688] '+message
+        row = dict(MESSAGE=message, _BOOT_ID='a'*32, __REALTIME_TIMESTAMP='124000000',
+                   _SOURCE_BOOTTIME_TIMESTAMP='568593176688')
+        for field, value in (('cgroup_at_arm', None), ('kernel_before_hashes', None),
+                             ('systemd_main_exit', dict(ExecMainCode=3,ExecMainStatus=6,main_pid='41'))):
+            with self.assertRaises((AssertionError, ValueError)):
+                match_failure(line, json.dumps(row), dict(context, **{field:value}), '41', terminal)
+        with self.assertRaises(ValueError):
+            match_failure(line, json.dumps(row), context, '41', dict(terminal,code='dumped'))
+        for other in ('[568593.176689] coredump: 41(qualification-d): another coredump message',
+                      '[568593.176689] coredump: 41(other): |/usr/lib/systemd/systemd-coredump pipe failed',
+                      '[568593.176689] Core dump to |/usr/lib/systemd/systemd-coredump pipe failed',
+                      '[568593.176689] coredump: no-pid: pipe failed'):
+            with self.assertRaises(ValueError):
+                match_failure(line+'\n'+other, json.dumps(row), context, '41', terminal)
+            # The same old text before arming cannot be mistaken for a new event.
+            before = dict(context, kernel_before_hashes=[hashlib.sha256(other.encode()).hexdigest()])
+            self.assertEqual(match_failure(other+'\n'+line, json.dumps(row), before, '41', terminal)['kernel_pid'], '41')
+        with self.assertRaises(ValueError):
+            audit(lambda query: self.fail('no VM query allowed without a byte snapshot'),
+                  dict(context,pattern_before_hex='00'), '41',terminal,APPROVAL,PATTERN_SHA256)
 
     def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
         self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),

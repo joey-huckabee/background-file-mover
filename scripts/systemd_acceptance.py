@@ -499,9 +499,9 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         pid = start(c, pause=point, watchdog=8)
         c.recover(restart=False); c.verify()
         wait(c, lambda p: any('WATCHDOG=1' in r for r in receipts(journal(c.unit), pid)))
-        context = core_prepare([pid])
         host(f': >/run/{c.unit}.env')
         mark = cursor()
+        context = core_prepare([pid], c.unit)
         execute(f': >{c.rendezvous}/arm', '1000:1000')
         if point == 'watchdog_writer':
             body = dict(c.body, recording_id='12345678-1234-1234-1234-123456789abc', files=['missing'], expected_sizes_bytes={'missing':'1'})
@@ -549,8 +549,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         worker = c.worker
         old_epoch = execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout
         host(f': >/run/{c.unit}.env') # Next start must not pause again.
-        core_context = core_prepare([pid, worker])
         action = cursor()
+        core_context = core_prepare([pid, worker], c.unit)
         execute(f': >{c.reactor_pause}/arm', '1000:1000')
         end = time.monotonic()+15
         while execute(f'test -f {c.reactor_pause}/ready', '1000:1000', check=False).returncode:

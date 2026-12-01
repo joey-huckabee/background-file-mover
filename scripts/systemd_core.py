@@ -36,6 +36,9 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
         and arguments[4] == 'info' and re.fullmatch(r'COREDUMP_PID=[1-9][0-9]*', arguments[5])
         and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[6])
         and re.fullmatch(r'COREDUMP_TIMESTAMP=[0-9]+', arguments[7]))
+    bounded_list = (len(arguments) == 6 and arguments[:2] == ['coredumpctl', '--no-pager']
+        and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
+        and arguments[4] == 'list' and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[5]))
     public_records = (len(arguments) == 8 and arguments[:2] == ['journalctl', '--no-pager']
         and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
         and arguments[4:7] == ['--output=json', '--output-fields='+CORE_FIELDS, CORE_MESSAGE]
@@ -48,7 +51,7 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
         and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
         and arguments[4:7] == ['--output=json', '--output-fields='+KERNEL_FIELDS, '_TRANSPORT=kernel']
         and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[7]) and arguments[8] == '--grep='+KERNEL_GREP)
-    if arguments not in fixed and not (coredump or bounded_info or public_records or proc_read or kernel_records or special):
+    if arguments not in fixed and not (coredump or bounded_info or bounded_list or public_records or proc_read or kernel_records or special):
         raise ValueError('VM query is outside the fixed read-only lab commands')
     platform = os.name if platform is None else platform
     if transport == 'auto':

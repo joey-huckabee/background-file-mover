@@ -798,7 +798,7 @@ storage qualification. Missing or ambiguous identity/storage remains blocked;
 this is an observer correction, not a privacy-policy waiver. See lab §14 for the
 cleanup command and recorded distinctions between all three PID views.
 
-### User-directed kernel no-core proof (2026-12-01; review pending)
+### Kernel no-core proof (2026-12-01; amended by six conditions below)
 
 The kernel reported that the approved pipe helper failed to execute for the two
 container SIGABRTs. The lab adds a distinct kernel-pipe-failure evidence method,
@@ -811,6 +811,28 @@ checks bind the line to the approved policy. Source references, field definition
 clock-domain handling and cleanup commands are in lab §14. Independent review of
 this new method is pending; no real-target policy, sysctl change or release is
 approved by it.
+
+### SD-LAB-CORE-20261201 second proof accepted with six conditions
+
+**2026-12-01 user/reviewer amendment:** accept kernel pipe failure only with
+(1) each task's container-local PID and explicit proc comm frozen before arming,
+(2) complete stable unit/descendant cgroup.procs membership, proof/accounting for
+all members and no untracked aborts, (3) one exact anchored executable pipe-failure
+line per affected PID and no contradictory/old-format messages, (4) exact approved
+core_pattern bytes freshly read before and after abort, (5) failed-invocation
+ExecMainCode2/ExecMainStatus6, not dumped3, plus no coredumpctl/journal record and
+no new core file, and (6) the exact label **collector not invoked (kernel pipe
+failure); no core or metadata collected**. The collector Storage:none path
+remains separate when the collector actually runs. The target privacy policy is
+still unobserved/open. Full validation, timing, cleanup behavior and rejection
+regressions are in lab §14.
+
+The setting belongs to the **shared WSL2 kernel**; the user observes that crashes
+in other WSL distributions also produce no cores today. The harness changes no
+sysctl, collector or configuration. Original report8c617cd3 lacks the required
+arm-time full-cgroup/proc-comm snapshots, so strict cleanup must refuse absent
+that evidence; it cannot manufacture those fields retrospectively. This is not
+an authorization for a historical cleanup exception or target deployment.
 
 ## Decisions (assumed 2026-11-30; user may revise)
 
@@ -833,7 +855,7 @@ may revise the assumptions later.
 | Startup timeout | **Assumed answer:** Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
 | Auxiliary notifier drain | **Assumed answer:** At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
 | Abort/core privacy | **Assumed answer:** Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
-| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged sysctls; verify VM PID coredump metadata after each abort. | Require collector Storage: none or the separately labelled kernel pipe-failure proof above (new method review pending); stored/unverified core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
+| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged shared-WSL2-kernel sysctls; verify one accepted proof for every unit-cgroup member after abort. | Require collector Storage: none or the accepted six-condition kernel pipe-failure proof (implementation/evidence review pending); stored/unverified core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
 
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup
