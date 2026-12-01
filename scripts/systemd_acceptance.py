@@ -504,9 +504,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         execute(f'mv {c.base}/state/instance.lock {c.base}/state/instance.lock.saved', '1000:1000')
         failed = wait(c, lambda p: p['MainPID'] == '0' and p['ExecMainStatus'] == '1', budget=30)
         c.result['error_stop'] = failed
-        check_lifecycle(c, pid, failed=True)
-        # Preserve the exact original lock object; never unlink/recreate a lock.
+        # Restore before journal inspection: visibility retries/remote calls can
+        # consume RestartSec=5 and make the next invocation fail on our fixture.
+        # Preserve the original lock inode; never unlink/recreate a lock.
         execute(f'mv {c.base}/state/instance.lock.saved {c.base}/state/instance.lock', '1000:1000')
+        check_lifecycle(c, pid, failed=True)
         new = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active')['MainPID']
         c.result['restart_pid'] = new
         check_lifecycle(c, new, action, stopping=False)

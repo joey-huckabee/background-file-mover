@@ -1225,3 +1225,12 @@ by the strict cleanup checks. The kernel diagnostic is still not accepted proof.
 New retention records name the owned container, case and saved journal file.
 Do not remove the currently retained modern container ad hoc or use the
 228-only cleanup command against it.
+
+The supplied 228 stop-restart journal confirms PID772's exact READY then failure
+STOPPING (one each), exit1 and restart scheduling after five seconds. The next
+PID901 refused `worker evidence without instance guard`: the fixture had not
+yet restored its renamed guard while inspecting receipts. Restoration now
+occurs immediately after the original exit is observed, before journal queries,
+and preserves the same guard inode. RestartSec and all notification assertions
+remain unchanged. The modern unexpected-abort journal has not yet been supplied;
+its retained fixture is still unverified.
