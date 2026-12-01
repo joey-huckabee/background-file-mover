@@ -63,7 +63,7 @@ def receipts(journal):
             if 'Got notification message from PID' in line]
 
 
-def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None):
+def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None, core_prepare=None, core_check=None):
     assert nfs_lab is None
     from systemd_history import exercise as history
     from nfs_both import before, recovered
@@ -228,6 +228,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         worker = c.worker
         old_epoch = execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout
         host(f': >/run/{c.unit}.env') # Next start must not pause again.
+        core_context = core_prepare([pid, worker])
         c.signal(pid, 'STOP') # Whole-coordinator hang, including notifier.
         failure = wait(c, lambda p: p['Result'] == 'watchdog', budget=30)
         c.result['watchdog_failure'] = failure
@@ -240,6 +241,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         c.result['watchdog_abort'] = abort
         c.await_exit(pid)
         c.await_exit(worker)
+        core_check(core_context, c.result)
         new = wait(c, lambda p: p['MainPID'] not in ('0', pid) and p['ActiveState'] == 'active', budget=45)['MainPID']
         c.result['old_main_exit'] = c.state(pid)
         c.result['old_worker_exit'] = c.state(worker)
@@ -367,6 +369,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 finally:
                     if c:
                         try:
+                            if report.get('retain_core_evidence'):
+                                raise RuntimeError('cleanup deliberately skipped to preserve VM coredump evidence and owned container')
                             execute(f': >{c.rendezvous}/go', '1000:1000', check=False)
                             if c.worker:
                                 c.signal(c.worker, 'CONT')
@@ -387,3 +391,5 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                     else:
                         report['cases'].append(result)
                     (output/'cases-progress.json').write_text(json.dumps(report['cases'], indent=2)+'\n')
+                if report.get('retain_core_evidence'):
+                    raise RuntimeError('matrix stopped; VM core evidence and owned resources retained')

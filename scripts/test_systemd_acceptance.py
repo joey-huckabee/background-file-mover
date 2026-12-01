@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from systemd_acceptance import duration, effective, receipts, render
+from systemd_core import host_pids, metadata, policy
 from systemd_history import checkpoint_gap_bound, identity_digest, parse_http, populate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +79,49 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(parse_http(raw)[::2], (200, {}))
         with self.assertRaises(ValueError):
             parse_http(raw+b'junk')
+
+    def test_core_collector_approval_is_explicit_and_narrow(self):
+        pattern = '|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F'
+        with self.assertRaises(ValueError):
+            policy(pattern)
+        value = policy(pattern, 'systemd-coredump')
+        self.assertFalse(value['changed'])
+        self.assertEqual(value['approval'], dict(scope='disposable Podman lab VM only',
+            approved_by='user', date='2026-12-01', collector=pattern))
+        for bad in ('|/tmp/systemd-coredump %c', '| /usr/lib/systemd/systemd-coredump %c',
+                    '|/usr/lib/systemd/systemd-coredump-extra %c',
+                    '|/usr/lib/systemd/systemd-coredump %P',
+                    '|/usr/lib/systemd/systemd-coredump %%c',
+                    '|/usr/lib/systemd/systemd-coredump %c\nother'):
+            with self.assertRaises(ValueError):
+                policy(bad, 'systemd-coredump')
+        self.assertNotIn('approval', policy('core'))
+
+    def test_vm_pid_mapping_uses_host_pid_not_container_pid(self):
+        self.assertEqual(host_pids('HPID PID\n9001 41\n9002 42\n', ['41', '42']),
+                         {'41': '9001', '42': '9002'})
+        for bad in ('PID HPID\n41 9001', 'HPID PID\n9001 41\n9002 41', 'HPID PID\n9001 42'):
+            with self.assertRaises(ValueError):
+                host_pids(bad, ['41'])
+
+    def test_only_matching_metadata_storage_none_proves_no_stored_core(self):
+        def info(storage):
+            return (' PID: 9001 (file-mover)\n Signal: 6 (ABRT)\n Storage: '+storage+
+                    '\n Message: PRIVATE_BACKTRACE_SENTINEL\n')
+        value = metadata(info('none'), '9001')
+        self.assertFalse(value['stored_core'])
+        self.assertTrue(value['metadata_only'])
+        self.assertNotIn('PRIVATE_BACKTRACE', repr(value))
+        for stored in ('journal', '/var/lib/systemd/coredump/core.fixture (present)',
+                       '/var/lib/systemd/coredump/core.fixture (truncated)',
+                       '/var/lib/systemd/coredump/core.fixture (missing)',
+                       '/var/lib/systemd/coredump/core.fixture (error)'):
+            self.assertTrue(metadata(info(stored), '9001')['stored_core'])
+        for bad in ('', info('unknown'), info('none').replace('9001', '42'),
+                    info('none').replace('6 (ABRT)', '11 (SEGV)'),
+                    info('none')+' Storage: none\n'):
+            with self.assertRaises(ValueError):
+                metadata(bad, '9001')
 
     def test_small_offline_dataset_has_exact_cancelled_claims_and_no_reservations(self):
         with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:

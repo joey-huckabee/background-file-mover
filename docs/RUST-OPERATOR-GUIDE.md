@@ -1213,7 +1213,10 @@ supervisor polling remains degraded. In parallel-file delivery, a hang in a
 scoped file thread's own non-child work can also remain degraded while its
 parent polls; the separate writer and other required probes still apply. No
 watchdog/TCP result proves rollback. A piped core collector needs its own privacy
-approval; LimitCORE=0 alone is insufficient. No real host unit or core setting
+approval; LimitCORE=0 alone is insufficient. The 2026-12-01 systemd-coredump
+approval covers only the disposable Podman lab VM, with explicit pattern checks
+and verified metadata-only aborts; it does not approve any production target.
+No real host unit or core setting
 is changed by the lab. Unpinned WSL manager runs are development-only, and
 ordinary SLES application CI does not qualify manager behavior.
 

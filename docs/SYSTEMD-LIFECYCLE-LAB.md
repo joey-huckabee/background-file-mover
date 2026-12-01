@@ -469,9 +469,14 @@ Prerequisites: use the existing cached approved 228 images/helpers and two
 runner validates all source bytes, pins and each debug/release executable hash;
 it does not compile Rust or download/rebuild application artifacts. Run gates
 sequentially before this lab. Do not run another legacy-hierarchy lab alongside
-it. A piped `core_pattern` fails preflight before manager startup: LimitCORE=0
-alone cannot enforce collector privacy. Obtain the separately required privacy
-approval rather than changing kernel core settings to make a run pass.
+it. Without an explicit collector approval flag, a piped `core_pattern` still
+fails preflight: LimitCORE=0 alone cannot enforce collector privacy. **User
+approval 2026-12-01 applies only to the disposable rootful Podman lab VM**
+`podman-machine-default`, not any real host or production target. The flag
+`--approved-lab-core-collector systemd-coredump` accepts only a pattern starting
+exactly `|/usr/lib/systemd/systemd-coredump ` with a standalone `%c` argument,
+so that the collector receives RLIMIT_CORE. Other piped collectors and patterns
+without that argument still refuse. No core_pattern or other sysctl is modified.
 
 From the WSL repository root, set paths to the two existing gate directories:
 
@@ -483,13 +488,13 @@ QualificationGate=rust/validation/REPLACE_WITH_PASSED_QUALIFICATION_GATE
 One command for the pinned **228** manager:
 
 ```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --approved-lab-core-collector systemd-coredump
 ```
 
 One command for the **modern** manager (first construction of its test fixture):
 
 ```sh
-python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture
+python3 scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --build-modern-fixture --approved-lab-core-collector systemd-coredump
 ```
 
 Omit `--build-modern-fixture` on subsequent runs to reuse the frozen image. This
@@ -498,6 +503,58 @@ layers, and never compiles Rust. Allow roughly 30–60 minutes per complete matr
 and substantial temporary disk space for four 10K256 databases and retained
 pre-clear/final copies. It is finite but is not a 60-second CI test. Nothing is
 run in the cloud worker. Keep every failed/interrupted report; do not relabel it.
+
+### Approved lab collector audit and gate reuse (2026-12-01)
+
+The approved VM pattern is
+`|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F`.
+Reports record `core_policy.changed=false` and
+`core_policy.approval={scope: "disposable Podman lab VM only", approved_by: "user", date: "2026-12-01", collector: <observed pattern>}`.
+The runner is scoped to connection `podman-machine-default-root`; it uses
+`podman machine ssh podman-machine-default sudo -n` for existing administrative
+**read-only** access. It never mounts the VM journal/core store into the fixture
+or adds container privileges for the audit. Missing SSH/read access is an
+unverified audit, never evidence of no stored core.
+
+Before each watchdog crash, `podman top` maps the two exact owned container
+PIDs (main and paused worker) to **VM PIDs** because `%P` is the outer PID. The
+runner rechecks the unchanged VM pattern and captures the VM boot ID/time bound.
+After SIGABRT it queries the VM's `coredumpctl info` for each mapped PID and boot,
+waiting at most 30 seconds for metadata. Reports retain only PID, signal,
+storage classification and the read-only query, never a backtrace, environment,
+command line or core bytes. **Storage: none** is required: metadata only, no
+stored core. Journal-stored, present, truncated, missing or inaccessible core
+storage fails; missing does not mean a core was never stored. Unknown/missing
+metadata or an interrupted query also fails closed. The matrix stops and retains
+the owned container, journal and all core evidence; **nothing is deleted** by
+cleanup in that case. Normal fixture cleanup resumes only after every crash
+audit is positively metadata-only. It never invokes coredumpctl dump/debug/remove
+or changes collector/sysctl policy.
+
+For independent read-only inspection, substitute the `vm_pid` and `boot_id`
+recorded under `cases[].vm_coredump_checks[]` (not the container PID):
+
+```sh
+podman machine ssh podman-machine-default sudo -n env LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat coredumpctl --no-pager info COREDUMP_PID=VM_PID _BOOT_ID=VM_BOOT_ID
+```
+
+The report also retains the exact command's arguments and time bound. Handle
+manual info output privately; do not paste backtraces into the public report.
+See the primary [coredumpctl storage definitions](https://www.freedesktop.org/software/systemd/man/latest/coredumpctl.html)
+and [collector behavior](https://www.freedesktop.org/software/systemd/man/latest/systemd-coredump.html).
+Lab approval and a metadata-only result **do not qualify a production target**;
+each target still needs its own core-privacy approval before enabling watchdog.
+
+The coordinator's passed gates at `cd18a95` may be reused:
+production `rust/validation/20261130T235026Z-fffe8022` and qualification
+`rust/validation/20261201T002202Z-5b0221e0-nfs-qualification`.
+The runner compares the gate's `source.tar.gz` file set/bytes against `rust/`
+(excluding target/validation), platform configuration and executable hashes.
+Python/docs changes are **not** folded into that gate source archive check;
+the updated scripts, including systemd_core.py, are hashed separately into each
+lab report. No Rust or platform-pin change is made by this collector follow-up.
+The gate reports must still pass the actual runtime provenance check; changed
+Rust/pins/artifacts would require fresh evidence as usual.
 
 ### Exact new modern fixture
 
