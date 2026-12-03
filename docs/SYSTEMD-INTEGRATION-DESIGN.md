@@ -62,6 +62,7 @@ This is not a claim that every intermediate or future version has been tested.
 | `WatchdogSec=120` | Enables manager watchdog after startup. | Same role; additional modern timeout/failure controls exist. | 120-second proposed profile, not a byte-throughput deadline. |
 | `WatchdogSignal` | Unknown directive; abort signal is fixed SIGABRT. | Supported since 240; default SIGABRT, configurable. | Omit; require effective SIGABRT on both. |
 | `Restart=on-failure` | Failure-based restart, not prompt clean exit. | Same selected policy. | on-failure; keep #134 exit accounting. |
+| `RestartPreventExitStatus=0` | Supported since189; suppress main-process exit0 restarts. | Suppresses exit0 restart even when pre-READY Result=protocol. | **User approved 2026-12-03, option B**; keep exit1/watchdog restart behavior. |
 | `RestartSec=5` | Fixed restart delay. | Same base delay; modern RestartSteps/RestartMaxDelaySec can add backoff if separately enabled. | 5 seconds; no modern restart/backoff overrides. |
 | `StartLimitInterval=300`, `StartLimitBurst=3` in **[Service]** | Correct section and names. | Accepted compatibility entries mapped to unit rate limits in v262. | Keep this single common spelling/placement. |
 | `StartLimitIntervalSec=300`, `StartLimitBurst=3` in **[Unit]** | Not the 228 spelling/placement. | Canonical newer form. Unit.StartLimitInterval also survives as a compatibility alias. | Document, do not mix into the common unit. |
@@ -458,6 +459,8 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 -Restart=no
 +# Preserve guard/worker refusal on every automatic attempt.
 +Restart=on-failure
++# User-approved2026-12-03: exit0 must not relaunch a pre-READY notify service.
++RestartPreventExitStatus=0
 ```
 
 This is an illustrative diff; the `...` line is not literal unit syntax. Verify
@@ -926,7 +929,9 @@ PID2934's abort.
 
 ### Proposed modern-only drop-in
 
-Keep `scripts/bundle/file-mover.service.in` byte-for-byte unchanged for this fix.
+Keep `scripts/bundle/file-mover.service.in` unchanged **by the stop-timeout fix**.
+The separately approved optionB adds RestartPreventExitStatus=0 to that common
+unit; this restriction does not undo that independent change.
 After approval, add the separately packaged
 `scripts/bundle/file-mover.service.d/90-stop-timeout.conf`:
 
@@ -1036,7 +1041,8 @@ unchanged. LimitCORE=0 is not sufficient privacy proof for a piped collector.
 Production core-privacy approval and non-WSL abort qualification are still
 required before watchdog activation. This fix does not qualify the shared WSL2
 collector, revive the declined kernel proof, or authorize a real-host install.
-The modern pre-READY Result=protocol/restart issue is separate and remains open.
+The separate pre-READY Result=protocol/restart issue is addressed by approved
+option B below; real-manager acceptance remains pending.
 
 ![Stop sequence and timeout outcomes](diagrams/systemd-stop-timeout-sequence.svg)
 
@@ -1085,36 +1091,46 @@ pipe-failure lines remain diagnostic-only. This permission is not a new no-core
 proof or permission to retire any other incident, including interrupted228 run
 3a2156ab. The command and portable checks are in the lifecycle lab doc.
 
-## Pre-READY clean stop on modern systemd — decision pending (2026-12-03)
+## Pre-READY clean stop — option B approved (2026-12-03)
 
 Coordinator modern debug run `systemd-20261203T025002Z-f4f2f625` again observed
 exit0 before READY becoming Result=protocol, then restarting. In
 [v262's notify startup exit branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4419-L4427),
 a successful process exit still becomes a protocol failure when no READY was
-received. The current no-restart assertion remains failing; no product, unit
-policy or expectation is changed by this note.
+received. **User approved option B on 2026-12-03.** The common candidate now includes
+RestartPreventExitStatus=0 for228 and modern. This is a separate implementation
+commit from the stop-timeout proposal. The application readiness/exit behavior
+is unchanged; manager restart policy changes as approved. Modern Result=protocol
+remains an explicitly recorded expected result for private pre-READY exit0.
 
 | Option | Compatibility and cost |
 |---|---|
 | A. Send READY before a clean early exit | Both versions understand READY, but it would falsely announce readiness before the approved startup barrier. It must also precede STOPPING on modern. This reopens a safety contract; **not recommended**. |
-| B. Add `RestartPreventExitStatus=0` (**recommendation, needs user approval**) | Supported since189, so usable on228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit0 while preserving exit1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit0, so the existing errors-exit1 contract stays essential. |
+| B. Add `RestartPreventExitStatus=0` (**user approved 2026-12-03**) | Supported since189, so usable on228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit0 while preserving exit1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit0, so the existing errors-exit1 contract stays essential. |
 | C. Accept manager-specific restart expectations | No product/unit change;228 keeps no-restart and modern may restart after pre-READY private stop. Cheapest, but changes the promised meaning of stopping during startup and may consume the start budget. **Not recommended** without explicit scope acceptance. |
 
 `SuccessExitStatus=0` alone does not fix this:0 is already a successful process
 exit; the notify protocol failure is separate. Do not mark exit1 successful.
 The [modern](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2186-L2224)
 and [228](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1273-L1297)
-restart-prevention checks support optionB, but real-manager acceptance is still
-required. Directive availability is recorded in
+restart-prevention checks support optionB; real-manager acceptance of this
+implementation is still required. Directive availability is recorded in
 [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RestartPreventExitStatus=).
 If a clean manager Result is mandatory, a separate operational alternative is
 to require `systemctl stop` during startup; it cancels restart on both managers,
 but leaves private early-stop semantics requiring an explicit user decision.
 
-IfB is approved, implement it separately from the modern stop-timeout drop-in.
-Test pre-READY private stop on both: no READY, one clean STOPPING, exit0, no new
+OptionB is implemented separately; the modern stop-timeout drop-in remains
+**DESIGN ONLY, not approved for implementation**. The harness now tests both: no READY, one clean STOPPING, exit0, no new
 start after RestartSec, and explicit modern Result=protocol reporting. Also test
 pre-READY error exit1 still restarts, Running clean stop does not, and approved
 non-WSL watchdog SIGABRT still restarts. Do not alter the current readiness line,
-first shutdown deadline, custody exclusion or current failure expectations
-before the user chooses.
+first shutdown deadline or custody exclusion. It deliberately waits for two
+distinct pre-READY exit1 invocations before cancelling further retries, proving
+that exit1 still restarts. Per-PID fork/exit/notify evidence is required; duplicate
+receipts, missing exits or an earlier-than5s restart fail. Each clean stop then
+waits6s and requires unchanged main-start timestamp/restart count, no MainPID,
+normal exit0 and unchanged Result. Running clean stop still requires success.
+The modern private pre-READY test requires protocol as its recorded Result;
+it never sends a false READY or marks an error exit as successful. No new
+SuccessExitStatus mapping is installed.

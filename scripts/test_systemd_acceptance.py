@@ -231,16 +231,56 @@ class Acceptance(unittest.TestCase):
             checkpoint_fixture(path)
             self.assertFalse(Path(str(path)+'-wal').exists())
 
+    def test_clean_exit0_protocol_result_must_not_restart_on_either_manager(self):
+        from systemd_acceptance import stopped_invocation_unchanged
+        for restarts in (None,'0'):
+            before=dict(MainPID='0',ExecMainCode='1',ExecMainStatus='0',Result='protocol',
+                        ExecMainStartTimestampMonotonic='100')
+            if restarts is not None: before['NRestarts']=restarts
+            stopped_invocation_unchanged(before,dict(before))
+            for patch in ({'MainPID':'42'},{'ExecMainStartTimestampMonotonic':'200'},
+                          {'Result':'success'},{'ExecMainStatus':'1'},{'ExecMainCode':'2'},
+                          {'NRestarts':'1'}):
+                with self.assertRaises(AssertionError): stopped_invocation_unchanged(before,before|patch)
+
+    def test_pre_ready_private_stop_records_protocol_without_treating_exit1_as_clean(self):
+        from systemd_acceptance import pre_ready_clean_result
+        clean=dict(ExecMainCode='1',ExecMainStatus='0',Result='protocol')
+        self.assertEqual(pre_ready_clean_result(clean,modern=True,operator=True)['result'],'protocol')
+        pre_ready_clean_result(clean|{'Result':'success'},modern=False,operator=True)
+        pre_ready_clean_result(clean|{'Result':'success'},modern=True,operator=False)
+        for patch in ({'Result':'success'},{'ExecMainStatus':'1'},{'ExecMainCode':'2'}):
+            with self.assertRaises(AssertionError): pre_ready_clean_result(clean|patch,modern=True,operator=True)
+
+    def test_pre_ready_exit1_restart_proof_requires_distinct_pid_scoped_exits(self):
+        from systemd_acceptance import startup_error_restarts
+        unit='fm-notify-0.service'
+        for modern in (False,True):
+            def one(pid,t):
+                message=': STOPPING=1, STATUS=Stopping after service failure' if modern else ' (STOPPING=1, STATUS=Stopping after service failure)'
+                return (f'[{t}] host systemd[1]: {unit}: Forked /tmp/app as {pid}'+(' (via CLONE_INTO_CGROUP)' if modern else '')+'\n'
+                        f'[{t+.1}] host systemd[1]: {unit}: Got notification message from PID {pid}{message}\n'
+                        f'[{t+.2}] host systemd[1]: {unit}: Main process exited, code=exited, status=1/FAILURE\n')
+            first,second=one(41,1),one(42,7)
+            proof=startup_error_restarts(first+second,unit)
+            self.assertEqual(proof['pids'],['41','42'])
+            for wrong in (first,first+one(42,3),first+second.replace('status=1/FAILURE','status=0/SUCCESS'),
+                          first+second.replace('as 42','as 43'),
+                          first+second+f'[8] host systemd[1]: {unit}: Got notification message from PID 42 (STOPPING=1, STATUS=Stopping after service failure)\n'):
+                with self.assertRaises(AssertionError): startup_error_restarts(wrong,unit)
+
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
         self.assertIn('[Service]\nType=notify', unit)
-        for line in ('WatchdogSec=120', 'NotifyAccess=main', 'RestartSec=5', 'Restart=on-failure',
+        for line in ('WatchdogSec=120', 'NotifyAccess=main', 'RestartSec=5', 'Restart=on-failure', 'RestartPreventExitStatus=0',
                      'StartLimitInterval=300', 'StartLimitBurst=3', 'StartLimitAction=none',
                      'TimeoutStartSec=0', 'LimitCORE=0', 'KillMode=control-group',
                      'SendSIGKILL=no', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'UMask=0077'):
             self.assertIn('\n'+line+'\n', unit)
         self.assertNotIn('StartLimitIntervalSec=', unit)
         self.assertNotIn('ExecStop=', unit)
+        self.assertEqual(unit.count('\nRestartPreventExitStatus=0\n'),1)
+        self.assertNotIn('\nSuccessExitStatus=',unit)
         comparison = render('/tmp/debug', '/tmp/config', '/run/f.env', canonical=True)
         self.assertIn('[Unit]\nStartLimitIntervalSec=300\nStartLimitBurst=3', comparison)
         self.assertNotIn('StartLimitInterval=', comparison)

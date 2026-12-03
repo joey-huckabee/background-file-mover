@@ -1487,3 +1487,28 @@ Portable regressions reproduce read-only residue followed by writer-close cleanu
 and refusal while a real read snapshot prevents truncation. The actual new
 manager fixture flow still needs coordinator execution, including the next228
 run; do not count the portable reproduction as SLES/manager qualification.
+
+### Approved exit0 restart prevention (2026-12-03)
+
+User approved optionB: the common228/modern candidate now has
+`RestartPreventExitStatus=0`. No SuccessExitStatus remapping or early READY is
+added. The stop-timeout modern drop-in is still **design only**, with no approval
+for implementation. Its partial-mode exclusions remain unchanged.
+
+The pre-ready harness now proves two distinct bad-config invocations each
+exit1 with no READY, one failure STOPPING, and at least RestartSec=5 between
+failure notifications, before cancelling further error retries. It resets the
+start-limit fixture afterwards, then tests manager/private early stop: no READY,
+one clean STOPPING, normal exit0 and no subsequent main-start/restart-counter
+change across6s. Modern private stop must retain Result=protocol in the report;
+that classification is not interpreted as permission to relaunch exit0. Running
+operator/manager clean stops still require exit0/success and no restart. Exact
+unit text and parser checks verify the exit0 exception, and its raw effective
+property is requested where systemctl can display it; behavior remains the
+authoritative acceptance. No Rust behavior or API deadline changes.
+
+Coordinator228 debug run `systemd-20261203T033025Z-c0b56adc` at bb9ccef passed all
+listed partial cases except the two large-history sidecar checks; cleanup
+succeeded with no lab containers left at completion. The0400ed9 fixture closure
+fix and this new exit0 policy still require coordinator debug/release runs on
+both managers. No pass is inferred from the new portable regressions.

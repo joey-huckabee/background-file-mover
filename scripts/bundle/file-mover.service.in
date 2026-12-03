@@ -27,6 +27,8 @@ SendSIGKILL=no
 TimeoutStopSec=75
 # Qualified candidate only; every restart still passes instance/worker exclusion.
 Restart=on-failure
+# Approved 2026-12-03: clean pre-READY exit0 must not relaunch on modern notify.
+RestartPreventExitStatus=0
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 UMask=0077

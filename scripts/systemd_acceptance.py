@@ -12,7 +12,7 @@ import traceback
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-PROPERTIES = ('Type,NotifyAccess,WatchdogUSec,WatchdogTimestampMonotonic,Restart,RestartUSec,'
+PROPERTIES = ('Type,NotifyAccess,WatchdogUSec,WatchdogTimestampMonotonic,Restart,RestartUSec,RestartPreventExitStatus,'
               'StartLimitInterval,StartLimitIntervalUSec,StartLimitBurst,StartLimitAction,'
               'TimeoutStartUSec,TimeoutStopUSec,TimeoutStartFailureMode,TimeoutStopFailureMode,TimeoutAbortUSec,'
               'WatchdogSignal,FinalKillSignal,LimitCORE,KillMode,SendSIGKILL,'
@@ -43,6 +43,48 @@ PENDING_COVERAGE = [
 def require_coverage_complete(report):
     if report.get('unapproved_coverage_gaps'):
         raise RuntimeError('mandatory acceptance gaps remain unapproved; see unapproved_coverage_gaps; no qualification claimed')
+
+
+def stopped_invocation_unchanged(before, after):
+    for snapshot in (before, after):
+        assert snapshot['MainPID'] == '0' and snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'clean exit0 not observed: {snapshot}'
+    for field in ('NRestarts','ExecMainStartTimestampMonotonic','Result'):
+        assert before.get(field) == after.get(field), f'clean exit restarted/changed {field}: before={before} after={after}'
+    assert before.get('ExecMainStartTimestampMonotonic') not in (None,'0'), 'missing original invocation start timestamp'
+
+
+def pre_ready_clean_result(snapshot, *, modern, operator):
+    assert snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'pre-READY clean process exit0 not observed: {snapshot}'
+    if modern and operator:
+        assert snapshot['Result'] == 'protocol', f'expected recorded modern pre-READY protocol result: {snapshot}'
+    return dict(result=snapshot['Result'], process_exit=0,
+                scope='manager protocol classification does not authorize a restart after clean exit0')
+
+
+def startup_error_restarts(text, unit):
+    events=receipt_events(text)
+    pids=list(dict.fromkeys(e['pid'] for e in events if 'STATUS=Stopping after service failure' in e['fields']))
+    assert len(pids) >= 2, 'pre-READY exit1 did not restart into a second failed invocation'
+    exits={pid: [] for pid in pids}
+    active=None
+    for line in text.splitlines():
+        match=re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$',line)
+        if not match: continue
+        message=match[1]
+        fork=re.search(r'\bForked .* as ([1-9][0-9]*)(?:[ .].*)?$',message)
+        if fork: active=fork[1]
+        ended=re.match(r'Main process exited, code=([a-z]+), status=([0-9]+)/',message)
+        if ended and active in exits:
+            exits[active].append(dict(code=ended[1], status=int(ended[2]),line=line))
+    for pid in pids:
+        lifecycle_receipts(text,pid,ready=False,failed=True)
+        assert len(exits[pid]) == 1 and exits[pid][0]['code'] == 'exited' and exits[pid][0]['status'] == 1, f'pre-READY invocation lacks exact exit1 evidence: pid={pid}'
+    starts=[next(e for e in events if e['pid']==pid and 'STOPPING=1' in e['fields']) for pid in pids]
+    times=[e['manager_monotonic_seconds'] for e in starts]
+    assert all(t is not None for t in times), 'missing failure notification timestamps'
+    assert all(b-a >= 5 for a,b in zip(times,times[1:])), 'pre-READY restart preceded RestartSec=5'
+    return dict(pids=pids, exits=exits, failure_notification_monotonic_seconds=times,
+                proof='distinct pre-READY exit1 invocations restarted with unchanged RestartSec=5')
 
 
 def filter_unit_journal(text, unit):
@@ -337,6 +379,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         host(f"cat >/etc/systemd/system/{c.unit} <<'UNIT'\n{text}UNIT")
         assert host(f'cat /etc/systemd/system/{c.unit}').stdout == text, 'installed unit differs'
         assert re.findall(r'^WatchdogSec=(.*)$', text, re.M) == [str(watchdog)], 'wrong configured watchdog'
+        assert re.findall(r'^RestartPreventExitStatus=(.*)$', text, re.M) == ['0'], 'wrong clean-exit restart exception'
         expected_settings[c.unit] = dict(watchdog=watchdog, stop=stop, notify=notify)
         ctl('daemon-reload')
         c.result['effective_unit_definition'] = ctl(f'cat {c.unit}').stdout
@@ -426,7 +469,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         else:
             ctl(f'stop {c.unit}')
         p = wait(c, lambda p: p['MainPID'] == '0')
-        assert p['ExecMainStatus'] == '0', p
+        assert p['ExecMainCode'] == '1' and p['ExecMainStatus'] == '0' and p['Result'] == 'success', f'Running clean stop failed: {p}'
         if c.notify:
             check_lifecycle(c, pid, action, ready=False)
             check_lifecycle(c, pid)
@@ -459,11 +502,9 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
 
     def no_restart(c, seconds=6):
         before = props(c.unit)
-        assert before['MainPID'] == '0', f'clean-stop observation still has a live MainPID: {before}'
-        time.sleep(seconds)
+        time.sleep(seconds) # More than effective RestartSec=5 on both managers.
         after = props(c.unit)
-        assert after['MainPID'] == '0' and after.get('NRestarts') == before.get('NRestarts'), f'clean exit restarted (pre-READY notify exit may be Result=protocol on modern systemd): before={before} after={after}'
-        assert after['ExecMainStartTimestampMonotonic'] == before['ExecMainStartTimestampMonotonic'] and after['Result'] == before['Result'], (before, after)
+        stopped_invocation_unchanged(before, after)
         return after
 
     def pre_ready(c):
@@ -473,9 +514,21 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         install(c, config=path)
         mark = cursor()
         ctl(f'start --no-block {c.unit}')
-        p = wait(c, lambda p: p['ExecMainStatus'] == '1')
-        ctl(f'stop {c.unit}', check=False)
-        check_lifecycle(c, after=mark, ready=False, failed=True)
+        def two_error_exits(p):
+            failures={e['pid'] for e in receipt_events(journal(c.unit, mark))
+                      if 'STATUS=Stopping after service failure' in e['fields']}
+            return p['MainPID'] == '0' and p['ExecMainStatus'] == '1' and len(failures) >= 2
+        p = wait(c, two_error_exits, budget=30)
+        ctl(f'stop {c.unit}', check=False) # Cancel further retries only AFTER proving exit1 restarts.
+        visible_until=time.monotonic()+5
+        while True:
+            try:
+                proof=startup_error_restarts(journal(c.unit),c.unit)
+                break
+            except AssertionError:
+                if time.monotonic() >= visible_until: raise
+                time.sleep(.1)
+        c.result['pre_ready_error_restart'] = proof
         c.result['failure'] = p
         reset = ctl(f'reset-failed {c.unit}', check=False)
         c.result['reset_failed'] = dict(exit_code=reset.returncode, stdout=reset.stdout, stderr=reset.stderr)
@@ -504,10 +557,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 controller = None
             execute(f': >{c.rendezvous}/go', '1000:1000')
             p = wait(c, lambda p: p['MainPID'] == '0')
-            assert p['ExecMainStatus'] == '0', p
+            outcome=pre_ready_clean_result(p,modern=report['manager_profile']=='modern',operator=operator)
             check_lifecycle(c, old, mark, ready=False)
             c.result['pre_ready_stops'].append(dict(operator=operator, pid=old,
-                paused=held, controller=controller, after=no_restart(c)))
+                paused=held, controller=controller, process_result=outcome, after=no_restart(c)))
 
     def stop_restart(c):
         pid = start(c)
