@@ -45,16 +45,60 @@ def require_coverage_complete(report):
         raise RuntimeError('mandatory acceptance gaps remain unapproved; see unapproved_coverage_gaps; no qualification claimed')
 
 
-def stopped_invocation_unchanged(before, after):
+def clean_exit_evidence(text, unit, pid):
+    """Full unit journal ties an otherwise PID-less main exit to its Forked PID."""
+    active = None
+    found = []
+    for line in text.splitlines():
+        match = re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$', line)
+        if not match:
+            continue
+        message = match[1]
+        fork = re.search(r'\bForked .* as ([1-9][0-9]*)(?:[ .].*)?$', message)
+        if fork:
+            active = fork[1]
+        ended = re.match(r'Main process exited, code=([a-z]+), status=([0-9]+)/', message)
+        if ended and active == str(pid):
+            found.append(dict(code=ended[1], status=int(ended[2]), line=line))
+        child = re.match(r'Child ([1-9][0-9]*) .* died \(code=([a-z]+), status=([0-9]+)/', message)
+        if child and child[1] == str(pid):
+            found.append(dict(code=child[2], status=int(child[3]), line=line))
+    assert found, f'missing PID-scoped clean exit journal evidence: pid={pid}'
+    assert all(e['code'] == 'exited' and e['status'] == 0 for e in found), f'non-clean exit for pid={pid}: {found}'
+    return dict(pid=str(pid), code='exited', status=0, evidence=found)
+
+
+def invocation_forks(text):
+    return [line for line in text.splitlines() if re.search(r'\bForked .* as [1-9][0-9]*(?:[ .].*)?$', line)]
+
+
+def startup_health(c, execute):
+    if c.config.get('native_ingress') or c.config.get('protected_ingress'):
+        # Producer-only native/protected routes intentionally forbid /healthz.
+        response = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
+        return response.returncode == 0 and json.loads(response.stdout)['phase'] == 'Running'
+    return c.request('GET', '/healthz')[0] == 200
+
+
+def stopped_invocation_unchanged(before, after, *, legacy=False, proof=None):
+    reset = legacy and proof and proof.get('code') == 'exited' and proof.get('status') == 0
     for snapshot in (before, after):
+        if reset and snapshot.get('ExecMainCode') == '0' and snapshot.get('ExecMainStartTimestampMonotonic') == '0':
+            assert snapshot['MainPID'] == '0' and snapshot['ExecMainStatus'] == '0' and snapshot['Result'] == 'success', f'collected unit not cleanly inactive: {snapshot}'
+            continue
         assert snapshot['MainPID'] == '0' and snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'clean exit0 not observed: {snapshot}'
-    for field in ('NRestarts','ExecMainStartTimestampMonotonic','Result'):
+    fields = ('NRestarts','Result') if reset else ('NRestarts','ExecMainStartTimestampMonotonic','Result')
+    for field in fields:
         assert before.get(field) == after.get(field), f'clean exit restarted/changed {field}: before={before} after={after}'
-    assert before.get('ExecMainStartTimestampMonotonic') not in (None,'0'), 'missing original invocation start timestamp'
+    assert reset or before.get('ExecMainStartTimestampMonotonic') not in (None,'0'), 'missing original invocation start timestamp'
 
 
-def pre_ready_clean_result(snapshot, *, modern, operator):
-    assert snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'pre-READY clean process exit0 not observed: {snapshot}'
+def pre_ready_clean_result(snapshot, *, modern, operator, proof=None):
+    if not modern and snapshot.get('ExecMainCode') == '0':
+        assert proof and proof.get('code') == 'exited' and proof.get('status') == 0, 'collected 228 unit requires clean PID journal proof'
+        assert snapshot['Result'] == 'success', f'collected 228 unit not successful: {snapshot}'
+    else:
+        assert snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'pre-READY clean process exit0 not observed: {snapshot}'
     if modern and operator:
         assert snapshot['Result'] == 'protocol', f'expected recorded modern pre-READY protocol result: {snapshot}'
     return dict(result=snapshot['Result'], process_exit=0,
@@ -428,11 +472,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         until = time.monotonic()+20
         while True:
             try:
-                if c.request('GET', '/healthz')[0] == 200:
+                if startup_health(c, execute):
                     break
             except (RuntimeError, ValueError):
                 pass
-            assert time.monotonic()<until, 'service health unavailable'
+            assert time.monotonic()<until, f'service health unavailable: pid={p["MainPID"]} probe={"private --status" if c.config.get("native_ingress") or c.config.get("protected_ingress") else "GET /healthz"} properties={props(c.unit)}'
             time.sleep(.1)
         if c.notify:
             text = journal(c.unit, c.start_cursor)
@@ -460,6 +504,19 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                                                capabilities=0, no_new_privileges=True, libc_maps=mapped))
         return p['MainPID']
 
+    def clean_exit(c, pid):
+        until = time.monotonic()+5
+        while True:
+            try:
+                proof = clean_exit_evidence(journal(c.unit), c.unit, pid)
+                c.last_clean_exit = proof
+                c.result.setdefault('clean_exit_evidence', []).append(proof)
+                return proof
+            except AssertionError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(.1)
+
     def stop(c, operator=False):
         pid = props(c.unit)['MainPID']
         action = cursor()
@@ -469,7 +526,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         else:
             ctl(f'stop {c.unit}')
         p = wait(c, lambda p: p['MainPID'] == '0')
-        assert p['ExecMainCode'] == '1' and p['ExecMainStatus'] == '0' and p['Result'] == 'success', f'Running clean stop failed: {p}'
+        clean_exit(c, pid)
+        assert p['Result'] == 'success', f'Running clean stop failed: {p}'
+        if not legacy:
+            assert p['ExecMainCode'] == '1' and p['ExecMainStatus'] == '0', f'Running clean stop failed: {p}'
         if c.notify:
             check_lifecycle(c, pid, action, ready=False)
             check_lifecycle(c, pid)
@@ -502,9 +562,16 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
 
     def no_restart(c, seconds=6):
         before = props(c.unit)
+        forks_before = invocation_forks(journal(c.unit))
+        assert forks_before, 'missing invocation journal baseline'
+        last = re.search(r'\bas ([1-9][0-9]*)(?:[ .].*)?$', forks_before[-1])
+        assert last and last[1] == c.last_clean_exit['pid'], 'a new invocation preceded the no-restart observation window'
         time.sleep(seconds) # More than effective RestartSec=5 on both managers.
         after = props(c.unit)
-        stopped_invocation_unchanged(before, after)
+        forks_after = invocation_forks(journal(c.unit))
+        assert forks_before == forks_after, 'clean exit restarted: new invocation in manager journal'
+        stopped_invocation_unchanged(before, after, legacy=legacy, proof=c.last_clean_exit)
+        c.result.setdefault('no_restart_evidence', []).append(dict(before=before, after=after, seconds=seconds, forks_before=forks_before, forks_after=forks_after))
         return after
 
     def pre_ready(c):
@@ -557,7 +624,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 controller = None
             execute(f': >{c.rendezvous}/go', '1000:1000')
             p = wait(c, lambda p: p['MainPID'] == '0')
-            outcome=pre_ready_clean_result(p,modern=report['manager_profile']=='modern',operator=operator)
+            proof=clean_exit(c, old)
+            outcome=pre_ready_clean_result(p,modern=report['manager_profile']=='modern',operator=operator,proof=proof)
             check_lifecycle(c, old, mark, ready=False)
             c.result['pre_ready_stops'].append(dict(operator=operator, pid=old,
                 paused=held, controller=controller, process_result=outcome, after=no_restart(c)))

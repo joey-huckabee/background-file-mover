@@ -1512,3 +1512,20 @@ listed partial cases except the two large-history sidecar checks; cleanup
 succeeded with no lab containers left at completion. The0400ed9 fixture closure
 fix and this new exit0 policy still require coordinator debug/release runs on
 both managers. No pass is inferred from the new portable regressions.
+
+### 2026-12-03: collected 228 properties and history preparation
+
+Coordinator run `systemd-20261203T044001Z-5b700e08` on c7e149cd
+failed 13 cases, with live-child passing; cleanup completed without errors.
+The new exit0 checks incorrectly required post-stop ExecMain fields retained
+on 228. Its inactive/dead unit returned zero timestamps/code after collection.
+The harness now saves PID-scoped manager journal exit0 evidence, and compares
+the full unit's Forked records across the post-RestartSec observation window,
+so even a short-lived restart cannot hide behind reset properties. Modern
+retained-property assertions and notification count/order remain strict.
+
+History fixture preparation also enabled native producer ingress before its
+empty-state writer-close run. That audience forbids producer `/healthz`; it now
+uses the private `--status` probe and requires phase Running. Prototype cases
+retain HTTP health checks. This is a harness correction, with no product or unit
+change. Portable regressions cover both causes; manager reruns remain pending.

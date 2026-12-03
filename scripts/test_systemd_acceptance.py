@@ -231,6 +231,51 @@ class Acceptance(unittest.TestCase):
             checkpoint_fixture(path)
             self.assertFalse(Path(str(path)+'-wal').exists())
 
+    def test_228_collected_properties_require_pid_scoped_exit_journal(self):
+        from systemd_acceptance import clean_exit_evidence, pre_ready_clean_result, stopped_invocation_unchanged
+        unit='fm-notify-0.service'
+        text=(f'[1] host systemd[1]: {unit}: Forked /tmp/app as 41\n'
+              f'[2] host systemd[1]: {unit}: Main process exited, code=exited, status=0/SUCCESS\n')
+        proof=clean_exit_evidence(text,unit,'41')
+        collected=dict(MainPID='0',ExecMainCode='0',ExecMainStatus='0',Result='success',
+                       ExecMainStartTimestampMonotonic='0',ExecMainExitTimestampMonotonic='0')
+        pre_ready_clean_result(collected,modern=False,operator=True,proof=proof)
+        stopped_invocation_unchanged(collected,dict(collected),legacy=True,proof=proof)
+        with self.assertRaises(AssertionError):
+            pre_ready_clean_result(collected,modern=False,operator=True)
+        with self.assertRaises(AssertionError):
+            stopped_invocation_unchanged(collected,dict(collected),legacy=True)
+        with self.assertRaises(AssertionError):
+            pre_ready_clean_result(collected,modern=True,operator=True,proof=proof)
+        for bad in (text.replace('as 41','as 42'),text.replace('status=0','status=1'),
+                    text.replace('code=exited','code=killed'),text.split('\n',1)[1],
+                    text.replace(unit,'fm-notify-1.service')):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                clean_exit_evidence(bad,unit,'41')
+
+    def test_restart_journal_detects_invisible_short_lived_invocation(self):
+        from systemd_acceptance import invocation_forks
+        first='[1] host systemd[1]: fm-notify-0.service: Forked /tmp/app as 41\n'
+        second='[8] host systemd[1]: fm-notify-0.service: Forked /tmp/app as 42\n'
+        self.assertEqual(invocation_forks(first),invocation_forks(first+'[2] collected\n'))
+        self.assertNotEqual(invocation_forks(first),invocation_forks(first+second))
+
+    def test_history_native_health_uses_private_control_not_forbidden_producer_route(self):
+        from systemd_acceptance import startup_health
+        calls=[]
+        c=SimpleNamespace(config={'native_ingress':{'transport':'http'}},binary='/tmp/app',config_path='/tmp/config')
+        def forbidden(*args): self.fail('native producer /healthz must not be used')
+        c.request=forbidden
+        def execute(command,user,check):
+            calls.append((command,user,check))
+            return SimpleNamespace(returncode=0,stdout='{"phase":"Running"}')
+        self.assertTrue(startup_health(c,execute))
+        self.assertEqual(calls,[('/tmp/app --status /tmp/config','1000:1000',False)])
+        self.assertFalse(startup_health(c,lambda *a,**kw: SimpleNamespace(returncode=0,stdout='{"phase":"Starting"}')))
+        c.config={}
+        c.request=lambda method,path: (200,{}) if (method,path)==('GET','/healthz') else (403,{})
+        self.assertTrue(startup_health(c,execute))
+
     def test_clean_exit0_protocol_result_must_not_restart_on_either_manager(self):
         from systemd_acceptance import stopped_invocation_unchanged
         for restarts in (None,'0'):
