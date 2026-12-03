@@ -1343,3 +1343,48 @@ and retained pending read-only recovery of that identity and terminal evidence;
 partial mode alone proves neither absence of a crash nor current ownership.
 Do not use the separate pre-snapshot retirement flag or modern-container
 retirement policy for this run. No ad hoc container/hierarchy removal is advised.
+
+### Approved modern resource retirement (2026-12-02)
+
+Decision **SD-LAB-RETIRE-MODERN-20261202** authorizes removal of exactly the modern
+container1e902042b9b3 bound to failed report61f1753a. It is independent of the
+228 pre-snapshot exception and authorizes no other image/container/volume/resource
+cleanup. Kernel evidence is still diagnostic only; collector privacy stays
+unverified. Modern container retirement is **not** a successful crash audit.
+
+From Windows PowerShell, after pulling this follow-up:
+
+```powershell
+python scripts/check-systemd-boundaries.py --cleanup 'rust/validation/systemd-20261201T131823Z-61f1753a/report.json' --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --retire-modern SD-LAB-RETIRE-MODERN-20261202
+```
+
+No core-approval or host-cgroup-bootstrap flag is needed: this is the new exact
+resource-retirement decision, not an accepted no-core proof. The ordinary
+180 s connection warm-up remains. The command verifies the original report/full
+container ID/frozen image, unchanged VM boot/pattern and live identity, then
+captures the complete manager journal, unit definitions including drop-ins,
+effective properties, manager configuration/version and read-only collector
+outputs to a **new fsynced cleanup JSON**. It refuses if a unit still reports a
+live MainPID/ControlPID or a required identity/unit/journal capture fails.
+Unavailable collector output is recorded as unavailable, never Storage:none.
+No core bytes, backtraces or credential input are collected.
+
+All captures are checkpointed before the only resource mutation:
+`podman rm --force <the full report-owned container ID>` with no --volumes.
+No image, volume, sysctl, journal/core-store entry, 228 hierarchy or other resource
+is deleted. The original failed report is rehashed on every checkpoint and
+never modified. Final status is **RETIRED**, label **resource retirement, NOT
+acceptance evidence**, with acceptance_evidence=false and
+core_outcome_verified=false. If a post-removal check fails the ledger records
+that removal happened; do not reclassify it as acceptance.
+
+Before retirement removes the fixture, `timeout_policy_origin` records the
+ordered TimeoutStopFailureMode assignments from `systemctl cat` and compares the
+last assignment against `systemctl show`. Please return that field plus
+`captures["fm-notify-7.service-cat"]` and
+`captures["fm-notify-7.service-show"]` from the new cleanup JSON. This will settle
+whether a vendor/type-wide drop-in, unit-specific override or unresolved manager
+policy supplied abort. No path is guessed in the design. The
+[proposed stop-timeout correction](SYSTEMD-INTEGRATION-DESIGN.md#modern-stop-timeout-correction--design-only-2026-12-02)
+is design only, with three SVG diagrams; no candidate/drop-in/installer change
+is implemented or authorized for a real host in this follow-up.

@@ -66,6 +66,8 @@ def main():
     parser.add_argument('--qualification-gate', type=Path)
     parser.add_argument('--cleanup', type=Path, metavar='REPORT',
                         help='Verify core evidence, then remove only the report-owned 228 container and empty nonce subtree')
+    parser.add_argument('--retire-modern', metavar='DECISION_ID',
+                        help='User-authorized exact report/container retirement, preserving evidence first; NOT acceptance')
     parser.add_argument('--retire-pre-snapshot', action='store_true',
                         help='Explicitly retire a recognized pre-snapshot failed fixture; NOT acceptance evidence; requires --cleanup')
     parser.add_argument('--connection', default='podman-machine-default-root')
@@ -91,13 +93,15 @@ def main():
         parser.error('--profiles is only valid for notify runs, not cleanup')
     if args.exclude_watchdog_abort and (args.suite != 'notify' or args.cleanup):
         parser.error('--exclude-watchdog-abort requires --suite notify and cannot be used for cleanup')
+    if args.retire_modern and (not args.cleanup or args.manager != 'modern' or args.retire_pre_snapshot or args.allow_host_cgroup_bootstrap):
+        parser.error('--retire-modern needs --cleanup REPORT --manager modern, no bootstrap/pre-snapshot flag')
     if args.retire_pre_snapshot and not args.cleanup:
         parser.error('--retire-pre-snapshot requires --cleanup REPORT')
     if args.vm_systemd_pid is not None and (args.vm_systemd_pid <= 0 or args.suite != 'notify'):
         parser.error('--vm-systemd-pid must be positive and is only valid for --suite notify')
     if args.cleanup:
         if (args.gate or args.qualification_gate or args.suite != 'notify' or args.nfs
-                or args.build_modern_fixture or not args.allow_host_cgroup_bootstrap
+                or args.build_modern_fixture or (not args.retire_modern and not args.allow_host_cgroup_bootstrap)
                 or args.connection != 'podman-machine-default-root'):
             parser.error('--cleanup needs --suite notify --allow-host-cgroup-bootstrap, the original rootful connection, and no gates/build/NFS')
         from systemd_cleanup import cleanup
@@ -107,9 +111,9 @@ def main():
         original = json.loads(source_bytes.decode('utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
                         driver_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
-                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py','systemd_retirement.py')},
+                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py','systemd_retirement.py','systemd_modern_retirement.py')},
                         source_report_sha256=hashlib.sha256(source_bytes).hexdigest(),
-                        retirement_requested=args.retire_pre_snapshot, acceptance_evidence=False,
+                        retirement_requested=bool(args.retire_pre_snapshot or args.retire_modern), acceptance_evidence=False,
                         vm_systemd_pid=args.vm_systemd_pid,
                         vm_read_transport=('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read)
         def cleanup_raw(arguments, check=True, timeout=45):
@@ -144,9 +148,13 @@ def main():
             checkpoint()
             warm_up_connection(args.connection, evidence)
             checkpoint()
-            cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence,
-                    retire_pre_snapshot=args.retire_pre_snapshot, checkpoint=checkpoint)
-            evidence['status'] = 'RETIRED' if args.retire_pre_snapshot else 'CLEANED'
+            if args.retire_modern:
+                from systemd_modern_retirement import retire
+                retire(original, cleanup_raw, cleanup_vm, args.retire_modern, evidence, checkpoint)
+            else:
+                cleanup(original, cleanup_raw, cleanup_vm, args.approved_lab_core_collector, evidence,
+                        retire_pre_snapshot=args.retire_pre_snapshot, checkpoint=checkpoint)
+            evidence['status'] = 'RETIRED' if args.retire_pre_snapshot or args.retire_modern else 'CLEANED'
         except Exception as error:
             evidence['status'] = 'FAILED'
             evidence['error'] = f'{type(error).__name__}: {error}'
