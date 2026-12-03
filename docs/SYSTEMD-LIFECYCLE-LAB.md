@@ -1577,3 +1577,18 @@ journal; zeroed collected properties are never exit proof. The no-restart window
 still requires the stopped PID to be the last Forked invocation and no additional
 Forked records across RestartSec plus slack. Reset counters/timestamps are not
 used to infer the absence of a restart. Product and unit policy are unchanged.
+
+### Recorded writer measurement; proposed history deferral (2026-12-03)
+
+The coordinator's explicit 10K256 READ_STARTUP test passed on WSL debug with gate
+SQLite flags while a modern lab ran concurrently: writer open 588.684335341 s;
+reader groups 1/2/8 opened and completed smoke queries in 50.348922/93.750893/
+353.903293 ms. This is one writer timing, not three trials, and not full daemon
+startup or SLES qualification. See [the product finding and candidate options](STARTUP-PREFLIGHT-COST.md).
+
+That note recommends an explicit, user-approved `not_run` accounting for the
+10K256 case to unblock a **partial** #139 merge, while keeping large-history and
+watchdog activation unqualified. This is a proposal only: no exclusion flag,
+smaller substitute, change to the 1,200-second bound or reinterpretation of old
+failures is implemented. The original activation/qualification obligation stays
+open until the user decides and the full case later passes.
