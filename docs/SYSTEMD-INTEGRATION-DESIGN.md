@@ -880,3 +880,187 @@ The harness now captures effective failure modes and unit/drop-in definitions;
 no modern-only directive is added to the common candidate. The retained modern
 fixture cannot be strictly cleaned without accepted collector evidence; the
 previous 228-only resource-retirement exception grants no permission here.
+
+## Modern stop-timeout correction — design only (2026-12-02)
+
+**Status:** requested design; review and explicit user sign-off are required
+before implementation or merging a unit/drop-in change. The common candidate
+is unchanged by this section. CTL-011/012 and target core-privacy qualification
+remain open. The prior partial-matrix abort exclusions remain in force until
+the implementation and its effective-policy tests pass.
+
+### Incident, evidence and attribution
+
+Modern report `systemd-20261201T131823Z-61f1753a` establishes the mechanism:
+PID2934 sent clean STOPPING, entered stop-sigterm, exceeded the test's eight-second
+manager timeout and received SIGABRT; systemd recorded killed/status6 and
+Result=timeout. This is a **stop timeout**, not WatchdogSec expiry. The common
+unit and harness rendering contain no TimeoutStopFailureMode assignment.
+The upstream default is terminate, so the observed abort must not be called
+an upstream default merely because our template omits the directive.
+
+**Exact installed origin is pending retained-container capture.** The cloud
+worker cannot run `systemctl cat/show` on the coordinator's VM. Before approved
+retirement removes the container, the new retirement command captures:
+
+- `systemctl cat fm-notify-7.service`, including vendor/type-wide and unit-specific
+  drop-in source headers;
+- effective TimeoutStopFailureMode, FragmentPath, DropInPaths, stop/abort timeouts,
+  signals and Result, for every retained fixture unit;
+- the manager version and `systemd-analyze cat-config systemd/system.conf`;
+- the full journal, immutable container/image identity and collector query outputs.
+
+Its new cleanup JSON contains `timeout_policy_origin`: the ordered Service-section
+assignments with source paths, effective value and whether the last assignment
+agrees. No assignment or a mismatch is **unresolved**, never inferred to be a
+manager default. The coordinator must return that field and the relevant cat/show
+captures; replace this pending attribution with the exact vendor file (or verified
+manager/package default) before implementation sign-off. A likely distro drop-in
+is a hypothesis, not an observed source. The captures survive container retirement.
+
+The [v262 stop-sigterm timeout branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4747-L4757)
+first tests the abort failure mode and enters SERVICE_STOP_WATCHDOG. Otherwise,
+SendSIGKILL=yes selects SERVICE_STOP_SIGKILL; with SendSIGKILL=no it skips that
+kill and enters stop-post with SERVICE_FAILURE_TIMEOUT. The analogous
+[final-sigterm branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4801-L4811)
+uses SERVICE_FINAL_SIGKILL. Thus the literal stop-sigterm constant is STOP_SIGKILL,
+not FINAL_SIGKILL; neither branch's no-SIGKILL protection prevents its earlier
+abort branch. This explains why our existing SendSIGKILL=no did not prevent
+PID2934's abort.
+
+![Stop-timeout state flows](diagrams/systemd-stop-timeout-flows.svg)
+
+### Proposed modern-only drop-in
+
+Keep `scripts/bundle/file-mover.service.in` byte-for-byte unchanged for this fix.
+After approval, add the separately packaged
+`scripts/bundle/file-mover.service.d/10-stop-timeout.conf`:
+
+```ini
+[Service]
+TimeoutStopFailureMode=terminate
+```
+
+The directive was introduced in **systemd 246**, confirmed by the
+[v246 NEWS](https://github.com/systemd/systemd/blob/v246/NEWS) and
+[systemd.service version annotation](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#TimeoutStartFailureMode=).
+The version threshold is syntax compatibility, not a claim that every >=246
+target is qualified. Supported qualification profiles remain pinned228 and the
+pinned modern manager, with later non-WSL target evidence still required.
+
+On 228, manually copying the drop-in anyway yields an unknown-directive warning
+and the assignment is ignored; it cannot implement terminate policy there.
+The selector must never select it for 228, and parser warnings must fail acceptance.
+Do not change old manager defaults, insert a newer directive into the common unit,
+or mask/rewrite distribution drop-ins.
+
+### Bundle and installation selection
+
+The current `scripts/bundle/install.sh` only copies a verified bundle into a new
+versioned directory; it does not provision a host unit. Preserve that boundary.
+The implementation should package both templates and a new std/shell-only
+`systemd/stage-unit.sh` in the bundle's hash inventory. The installer copies that
+verified material unchanged. **Selection belongs to the target provisioning
+stage**, not the image builder, developer workstation or gate manager:
+
+1. The host administrator invokes the installed staging helper on the target,
+   with a new absolute output directory outside the verified bundle. It refuses
+   existing outputs/symlink parents using the installation path rules. No `/etc`
+   writes, daemon reload, start or enable occur in this helper.
+2. Query the **running target manager** with `systemctl show --property=Version`
+   (works without modern `--value`); parse one strict numeric major from Version=.
+   Missing manager, ambiguous output or parse failure refuses selection, rather
+   than guessing from the container/build host or the systemctl client binary.
+3. Below246: stage only the common unit template. At246 or later: stage that
+   same template plus `file-mover.service.d/10-stop-timeout.conf`. Record manager
+   version, selected paths and hashes in a new selection manifest. Stage outside
+   the checksummed bundle so generated files do not invalidate its inventory.
+4. Host administrators separately authorize/render the template's existing
+   user/install/config placeholders and provision the unit plus selected drop-in.
+   No service account, state or certificate provisioning is added to this change.
+5. Before starting, verify the rendered unit, inspect `systemctl cat` and check
+   effective TimeoutStopFailureMode=terminate on modern after daemon reload.
+   Another local drop-in can override policy; a wrong effective value blocks
+   acceptance/activation. Report the conflicting source; never edit it silently.
+
+This is an implementation description, not an implemented selector or permission
+to provision any host. The bundle builder/installer/helper changes form a later
+reviewed PR; this PR adds no drop-in or installation behavior.
+
+![Install-time drop-in selection](diagrams/systemd-drop-in-selection.svg)
+
+### Timeout, restart and custody semantics
+
+SIGTERM begins application shutdown and STOPPING; the original app deadline
+continues unchanged. If the manager's TimeoutStopSec later expires, terminate
+with SendSIGKILL=no avoids the stop-timeout SIGABRT/SIGKILL escalation. The
+manager may reach failed/stop-post with Result=timeout while a process remains.
+Do not promise that the unit stays `stopping`, that its MainPID property remains
+set, or that timeout means process exit. Inspect the original PID, cgroup and
+application status/epoch until actual exit; retain original state and guard.
+
+On modern systemd, [service_adverse_to_leftover_processes](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2635-L2650)
+refuses ExecStart when a control-group/mixed unit with SendSIGKILL=no still has
+processes. Restart=on-failure may schedule attempts after an error/operator-only
+stop, but cannot successfully replace the live process. Attempts can hit the
+existing start limit; this is not a promise of eventual automatic recovery.
+An explicit `systemctl stop` suppresses automatic restart even when stop ends
+with timeout. Test that separately from an explicit start contender. The mover's
+InstanceGuard/worker exclusion remains an independent protection; do not release
+it based on a manager state or adopt surviving workers.
+
+**Unchanged:** real liveness-watchdog expiry still uses SIGABRT because
+WatchdogSignal remains omitted. LimitCORE=0, KillMode=control-group,
+SendSIGKILL=no, all app/API budgets, STOPPING ordering and first deadline remain
+unchanged. LimitCORE=0 is not sufficient privacy proof for a piped collector.
+Production core-privacy approval and non-WSL abort qualification are still
+required before watchdog activation. This fix does not qualify the shared WSL2
+collector, revive the declined kernel proof, or authorize a real-host install.
+The modern pre-READY Result=protocol/restart issue is separate and remains open.
+
+![Stop sequence and timeout outcomes](diagrams/systemd-stop-timeout-sequence.svg)
+
+### Acceptance before re-enabling modern incomplete-stop
+
+Implementation tests must cover all of the following, without broadening the
+partial matrix's permission to cause SIGABRT:
+
+- Portable selector boundaries245/246/228/262; unknown/absent manager; no overwrite
+  or symlink acceptance; correct bundle hashes and no host-unit activation.
+- Pinned228: no modern drop-in staged/installed, directive absent, original parser,
+  effective settings, incomplete-stop behavior and worker exclusion unchanged.
+- Pinned modern: cat shows the selected unit-specific drop-in and effective
+  TimeoutStopFailureMode=terminate; deliberately conflicting local policy refuses
+  the test before inducing a timeout. No directive is silently assumed effective.
+- Only after that verified precondition, re-enable **modern incomplete-stop** in
+  partial mode. Keep it excluded when missing/wrong; record not_run, not pass.
+  228 remains on its unchanged acceptance path, with any future un-exclusion
+  separately explicit in the harness; do not infer it from a modern pass.
+- Capture arm-time cgroup/PID identities and core-store baseline even though no
+  crash is intended. Stop the paused coordinator, observe the original app budget
+  expire, repeat stop and verify the first deadline does not move. Cross
+  TimeoutStopSec; require no SIGABRT, Result=timeout, original process alive,
+  unchanged epoch/guard and no newly collected/stored core. Query failures are
+  unverified evidence. Absence of a crash in this test is not collector
+  Storage:none proof for the deferred abort tests.
+- Exercise both `systemctl stop` and operator-only stop. For the former, no
+  automatic restart; for a separate start contender or eligible automatic attempt,
+  no new successful ExecStart/instance while the old cgroup is populated. Keep
+  rate-limit and RestartSec=5 observations. Release only the fixture pause and
+  await actual process/worker exit before any later start.
+- Check READY/STOPPING ordering and byte subset, health/transfer load, and the
+  unchanged watchdog-expiry SIGABRT path on an approved non-WSL fixture. Normal
+  SLES gates or a partial WSL run do not substitute for those manager cases.
+
+### SD-LAB-RETIRE-MODERN-20261202 — user-approved resource retirement
+
+User decision dated **2026-12-02**: retire exactly container prefix1e902042b9b3,
+bound to report `systemd-20261201T131823Z-61f1753a` and its full immutable
+container/image IDs. Preserve journal, unit/cat, systemctl-show and collector
+outputs before removing **only that container**; no image, volume, legacy
+hierarchy or other resource operation is allowed. Save a new fsynced cleanup
+JSON; never modify the original failed report. Label **resource retirement, NOT
+acceptance evidence**. An unavailable collector remains unavailable; kernel
+pipe-failure lines remain diagnostic-only. This permission is not a new no-core
+proof or permission to retire any other incident, including interrupted228 run
+3a2156ab. The command and portable checks are in the lifecycle lab doc.
