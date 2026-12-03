@@ -48,6 +48,7 @@ def checkpoint_fixture(path):
 def settle_account_inspection(c, start, stop, closed):
     # Read-only StateInspection can leave empty WAL/SHM even after real closure.
     # Let the real writer recover/checkpoint them and close normally. No deletes.
+    c.result['history_stage'] = 'empty-state-writer-close'
     pid = start(c)
     result = stop(c)
     closed()
@@ -71,6 +72,10 @@ def populate(path, config, jobs=JOBS, files=FILES):
                         config['source_root'], relative, config['destination_binding']['root_id'],
                         config['destination_root'], files, uuid.UUID(recording).bytes,
                         identity_digest(config['generator_id'], recording, directory, names)))
+            # Match Database::accept: durable binding assertion; observation stays
+            # NULL until actual destination authorization (none for cancelled fixtures).
+            db.execute('INSERT INTO destination_bindings(job_id,binding) VALUES(?,?)',
+                       (job, json.dumps(config['destination_binding'], separators=(',', ':'))))
             db.executemany('INSERT INTO files VALUES(?,?,?,NULL)', [(job, i, name) for i, name in enumerate(names)])
             # Same synthetic identity shape/size as the 10K256 store regression.
             identity = '1:1:2:1000:7:1:0:1'
@@ -79,10 +84,20 @@ def populate(path, config, jobs=JOBS, files=FILES):
                              identity, identity, identity, identity) for i, name in enumerate(names)])
             db.execute("INSERT INTO cancellations VALUES(?,'Cancelled','fixture-admin',1,1)", (job,))
         assert db.execute('SELECT count(*) FROM claims WHERE done=1').fetchone()[0] == jobs*files
+        assert db.execute('SELECT count(*) FROM destination_bindings').fetchone()[0] == jobs
+        assert not db.execute('SELECT job_id FROM jobs EXCEPT SELECT job_id FROM destination_bindings').fetchall()
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
     checkpoint_fixture(path)
     return dict(jobs=jobs, files=jobs*files, completed_claims=jobs*files,
                 state='settled Cancelled; synthetic identities, no physical payloads')
+
+
+def private_running_status(c, execute):
+    response = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
+    assert response.returncode == 0, 'history private --status failed'
+    status = json.loads(response.stdout)
+    assert status['phase'] == 'Running', 'history private --status is not Running'
+    return status
 
 
 def checkpoint_gap_bound(intervals):
@@ -183,6 +198,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     with closing(sqlite3.connect(local)) as db, db:
         db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
     checkpoint_fixture(local)
+    c.result['history_stage'] = 'large-history-startup'
     began = time.monotonic()
     pid = start(c)
     start_properties = props(c.unit)
@@ -221,22 +237,18 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
         return body
     request('POST', '/api/v2/admin/login', dict(username='fixture-admin', password=password))
     password = None
-    import copy as shallow
     from concurrent.futures import ThreadPoolExecutor
     import threading
     poll_done = threading.Event()
-    poller = shallow.copy(c)
-    poller.label += '-history-poller'
-    poller.counter = 0
     def poll():
         times = []
         while not poll_done.is_set():
             began = time.monotonic()
-            code, _ = poller.request('GET', f'/api/v2/jobs/{JOBS}')
-            assert code in (200, 404), 'loaded display read unavailable'
+            private_running_status(c, execute)
             times.append(time.monotonic()-began)
             poll_done.wait(.1)
         return times
+    c.result['history_poll_scope'] = 'private --status lifecycle/control responsiveness during online clear; NOT ReadStore display-query latency'
     cleared, latencies = 0, []
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(poll)
@@ -280,11 +292,18 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     # legitimately leave WAL/SHM. Never delete them or replace that database.
     copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
     execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
+    c.result['history_stage'] = 'corrupt-final-job-startup-control'
     install(c)
     negative_mark = cursor()
     ctl(f'start --no-block {c.unit}')
+    from systemd_startup_probe import StartupProbe
+    observation = StartupProbe(c.result, host, c.result['history_stage'], checkpoint)
     end = time.monotonic()+1200
-    while props(c.unit)['ExecMainStatus'] != '1':
+    while True:
+        current = props(c.unit)
+        observation.observe(current)
+        if current['ExecMainStatus'] == '1':
+            break
         assert time.monotonic()<end, 'corrupt final history row did not refuse'
         time.sleep(.2)
     ctl(f'stop {c.unit}', check=False)

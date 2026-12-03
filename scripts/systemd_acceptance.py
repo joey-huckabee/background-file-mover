@@ -451,10 +451,12 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             c.result['canonical_unit_comparison'] = dict(effective=comparison, parser=verify.stderr)
             # Never start the canonical comparison unit.
 
-    def wait(c, predicate, budget=30):
+    def wait(c, predicate, budget=30, observation=None):
         end = time.monotonic() + budget
         while True:
             p = props(c.unit)
+            if observation:
+                observation.observe(p)
             if predicate(p):
                 return p
             assert time.monotonic() < end, (p, journal(c.unit)[-16000:])
@@ -465,7 +467,11 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             install(c, **options)
         c.start_cursor = cursor()
         ctl(f'start --no-block {c.unit}')
-        p = wait(c, lambda p: (p['ActiveState'] == 'active' and p['SubState'] == 'running') or p['ActiveState'] == 'failed', budget=1200)
+        observation = None
+        if c.result.get('case') == 'large-history':
+            from systemd_startup_probe import StartupProbe
+            observation = StartupProbe(c.result, host, c.result.get('history_stage'), checkpoint)
+        p = wait(c, lambda p: (p['ActiveState'] == 'active' and p['SubState'] == 'running') or p['ActiveState'] == 'failed', budget=1200, observation=observation)
         assert p['ActiveState'] == 'active' and p['MainPID'] != '0', p
         c.result.setdefault('running_effective_settings', []).append(p)
         execute(f"printf '%s' {p['MainPID']} >{c.marker}", '1000:1000')

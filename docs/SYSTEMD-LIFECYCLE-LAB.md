@@ -1529,3 +1529,32 @@ empty-state writer-close run. That audience forbids producer `/healthz`; it now
 uses the private `--status` probe and requires phase Running. Prototype cases
 retain HTTP health checks. This is a harness correction, with no product or unit
 change. Portable regressions cover both causes; manager reruns remain pending.
+
+### Large-history fixture and startup visibility follow-up (2026-12-03)
+
+Coordinator 228 debug run `systemd-20261203T051432Z-d03acd34` at 6383838
+passed all 12 ordinary cases; both large-history cases exceeded the startup wait.
+No startup duration or active Rust phase is inferred. Cleanup completed cleanly.
+
+The generated jobs now include one `destination_bindings` row each, with the
+configured binding JSON and NULL observation, matching `Database::accept`.
+The history poller uses private `--status` and requires Running. Its recorded
+latencies mean **lifecycle/control responsiveness**, not ReadStore display-query
+latency; this observation does not qualify loaded query-side latency.
+
+Large-history starts (empty preparation, valid large state and corrupt-final-job
+control) record `startup_proc_observations`, checkpointed with active-case progress.
+Sampling is at most once every 30 seconds, 40 samples per start, 16 threads and
+16 KiB output per sample; each capture has a three-second command timeout.
+Reads are limited to `/proc/<main-pid>/{stat,wchan,stack,io}` and each sampled
+thread's stat/wchan/stack. No ptrace, signals, environment, command arguments,
+new tools or dependencies are used. Permission errors and capture timeouts are
+recorded as diagnostic gaps, never passes. Compare start-time/CPU tick fields in
+stat to detect identity changes or activity; I/O counters and kernel wait channels
+help distinguish busy work from waits. These are kernel stacks, **not Rust user
+stacks**, so they cannot identify an exact preflight sweep or prove a hang.
+
+The product, unit and 1,200-second startup bound are unchanged. The candidate
+[preflight cost follow-up](STARTUP-PREFLIGHT-COST.md) identifies the five sweeps
+and alternatives; optimization requires a separate user decision after measurement.
+Existing run commands and gated application artifacts remain applicable.

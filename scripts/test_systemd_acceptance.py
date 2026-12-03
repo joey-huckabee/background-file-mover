@@ -1113,12 +1113,27 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metadata(bad, '9001')
 
+    def test_history_poller_uses_only_private_status_and_requires_running(self):
+        from systemd_history import private_running_status
+        c=SimpleNamespace(binary='/tmp/app',config_path='/tmp/config')
+        calls=[]
+        def execute(script,user,check):
+            calls.append((script,user,check))
+            return SimpleNamespace(returncode=0,stdout='{"phase":"Running"}')
+        self.assertEqual(private_running_status(c,execute)['phase'],'Running')
+        self.assertEqual(calls,[('/tmp/app --status /tmp/config','1000:1000',False)])
+        for response in (SimpleNamespace(returncode=2,stdout='{"phase":"Failed"}'),
+                         SimpleNamespace(returncode=0,stdout='{"phase":"Starting"}')):
+            with self.assertRaises(AssertionError):
+                private_running_status(c,lambda *a,**kw:response)
+
     def test_small_offline_dataset_has_exact_cancelled_claims_and_no_reservations(self):
         with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:
             path = Path(folder)/'fixture.sqlite'
             with closing(sqlite3.connect(path)) as db, db:
                 for name in ('jobs.sql', 'schema.sql', 'claims.sql', 'cancellations.sql'):
                     db.executescript((ROOT/'rust/crates/mover-store/src'/name).read_text(encoding='utf-8'))
+                db.executescript((ROOT/'rust/crates/mover-store/src/destination_bindings.sql').read_text().split('-- Widen')[0])
                 db.execute('CREATE TABLE source_enrollment(singleton INTEGER)')
                 db.execute('INSERT INTO source_enrollment VALUES(1)')
             config = dict(generator_id='fixture', source_root='/tmp/source', destination_root='/tmp/destination',
@@ -1129,6 +1144,9 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM cancellations WHERE state='Cancelled'").fetchone()[0], 3)
                 self.assertEqual(db.execute('SELECT count(*) FROM reservations').fetchone()[0], 0)
                 self.assertEqual(db.execute('SELECT count(*) FROM claims WHERE done=1').fetchone()[0], 6)
+                rows=db.execute('SELECT job_id,binding,observation FROM destination_bindings ORDER BY job_id').fetchall()
+                self.assertEqual([r[0] for r in rows], [1,2,3])
+                self.assertTrue(all(json.loads(r[1]) == config['destination_binding'] and r[2] is None for r in rows))
                 self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
             with self.assertRaises(AssertionError):
                 populate(path, config, jobs=3, files=2)
