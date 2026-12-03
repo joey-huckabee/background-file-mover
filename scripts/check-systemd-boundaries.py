@@ -66,6 +66,8 @@ def main():
     parser.add_argument('--qualification-gate', type=Path)
     parser.add_argument('--cleanup', type=Path, metavar='REPORT',
                         help='Verify core evidence, then remove only the report-owned 228 container and empty nonce subtree')
+    parser.add_argument('--cleanup-interrupted', type=Path, metavar='RUN_DIRECTORY',
+                        help='Recover and clean only the named interrupted 228 fixture using user-supplied immutable identity')
     parser.add_argument('--retire-modern', metavar='DECISION_ID',
                         help='User-authorized exact report/container retirement, preserving evidence first; NOT acceptance')
     parser.add_argument('--retire-pre-snapshot', action='store_true',
@@ -89,9 +91,11 @@ def main():
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
-    if args.profiles != 'both' and (args.suite != 'notify' or args.cleanup):
+    if args.cleanup_interrupted and (args.cleanup or args.retire_modern or args.retire_pre_snapshot or args.manager != '228'):
+        parser.error('--cleanup-interrupted is a separate --manager 228 cleanup; no report/retirement flags')
+    if args.profiles != 'both' and (args.suite != 'notify' or args.cleanup or args.cleanup_interrupted):
         parser.error('--profiles is only valid for notify runs, not cleanup')
-    if args.exclude_watchdog_abort and (args.suite != 'notify' or args.cleanup):
+    if args.exclude_watchdog_abort and (args.suite != 'notify' or args.cleanup or args.cleanup_interrupted):
         parser.error('--exclude-watchdog-abort requires --suite notify and cannot be used for cleanup')
     if args.retire_modern and (not args.cleanup or args.manager != 'modern' or args.retire_pre_snapshot or args.allow_host_cgroup_bootstrap):
         parser.error('--retire-modern needs --cleanup REPORT --manager modern, no bootstrap/pre-snapshot flag')
@@ -99,19 +103,19 @@ def main():
         parser.error('--retire-pre-snapshot requires --cleanup REPORT')
     if args.vm_systemd_pid is not None and (args.vm_systemd_pid <= 0 or args.suite != 'notify'):
         parser.error('--vm-systemd-pid must be positive and is only valid for --suite notify')
-    if args.cleanup:
+    if args.cleanup or args.cleanup_interrupted:
         if (args.gate or args.qualification_gate or args.suite != 'notify' or args.nfs
                 or args.build_modern_fixture or (not args.retire_modern and not args.allow_host_cgroup_bootstrap)
                 or args.connection != 'podman-machine-default-root'):
             parser.error('--cleanup needs --suite notify --allow-host-cgroup-bootstrap, the original rootful connection, and no gates/build/NFS')
         from systemd_cleanup import cleanup
         from systemd_core import vm_read_command
-        report_path = args.cleanup.resolve()
+        report_path = (args.cleanup_interrupted/'cases-progress.json').resolve() if args.cleanup_interrupted else args.cleanup.resolve()
         source_bytes = report_path.read_bytes()
         original = json.loads(source_bytes.decode('utf-8'))
         evidence = dict(status='FAILED', source_report=str(report_path),
                         driver_sha256={name: hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
-                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py','systemd_retirement.py','systemd_modern_retirement.py')},
+                            for name in ('check-systemd-boundaries.py','systemd_cleanup.py','systemd_core.py','systemd_kernel_core.py','systemd_core_scope.py','systemd_retirement.py','systemd_modern_retirement.py','systemd_interrupted_cleanup.py')},
                         source_report_sha256=hashlib.sha256(source_bytes).hexdigest(),
                         retirement_requested=bool(args.retire_pre_snapshot or args.retire_modern), acceptance_evidence=False,
                         vm_systemd_pid=args.vm_systemd_pid,
@@ -148,7 +152,11 @@ def main():
             checkpoint()
             warm_up_connection(args.connection, evidence)
             checkpoint()
-            if args.retire_modern:
+            if args.cleanup_interrupted:
+                from systemd_interrupted_cleanup import cleanup as cleanup_interrupted
+                cleanup_interrupted(report_path.parent, original, cleanup_raw, cleanup_vm,
+                                    args.approved_lab_core_collector, evidence, checkpoint)
+            elif args.retire_modern:
                 from systemd_modern_retirement import retire
                 retire(original, cleanup_raw, cleanup_vm, args.retire_modern, evidence, checkpoint)
             else:
@@ -162,7 +170,7 @@ def main():
         print(evidence['status']+': '+str(result_path), flush=True)
         if 'error' in evidence:
             print(evidence['error'], flush=True)
-        if evidence['status'] == 'RETIRED':
+        if evidence['status'] == 'RETIRED' or (evidence['status'] == 'CLEANED' and args.cleanup_interrupted):
             print(evidence['label'], flush=True)
         return 0 if evidence['status'] in ('CLEANED','RETIRED') else 1
     if args.gate is None or args.qualification_gate is None:

@@ -1388,3 +1388,53 @@ policy supplied abort. No path is guessed in the design. The
 [proposed stop-timeout correction](SYSTEMD-INTEGRATION-DESIGN.md#modern-stop-timeout-correction--design-only-2026-12-02)
 is design only, with three SVG diagrams; no candidate/drop-in/installer change
 is implemented or authorized for a real host in this follow-up.
+
+### Exact interrupted228 cleanup after supplied identity (2026-12-03)
+
+The user supplied the live full container ID, immutable image ID, StartedAt and
+bootstrap owner nonce for interrupted run3a2156ab and explicitly requested its
+cleanup. A dedicated recovery path is now bound to **only** those values:
+
+- run directory `systemd-20261201T134735Z-3a2156ab`, with cases-progress.json and
+  no report.json;
+- container `c4870a52377da19f66b804c83252d39d9f1f85bad45151ab097454324896e466`;
+- image `963fb250282f2f6c2d4d645c340373478d498db0f4620d65798fc783b2f89d5b`;
+- nonce `3e2759fa5c094346b4f14e7e1a99f46a` and start2026-12-01T13:47:42.464357155Z
+  (the supplied CST offset is the same instant).
+
+PowerShell, using the latest branch head containing this recovery path:
+
+```powershell
+python scripts/check-systemd-boundaries.py --cleanup-interrupted 'rust/validation/systemd-20261201T134735Z-3a2156ab' --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --approved-lab-core-collector 'SD-LAB-CORE-20261201:d986da7b6851d553d00b7235a5b0215b1859be7af5cb62bb0b567ebd084be8f9'
+```
+
+This is not a generic missing-report bypass or a modern retirement command.
+It verifies live immutable identity, the single owner environment value,
+bootstrap log marker, owned-group file, frozen image and all four executed
+bootstrap-helper hashes. It compares saved unit definitions with live files,
+records effective unit properties, verifies the current approved core pattern,
+and preserves/rechecks the manager journal. Abort-capable/unknown/duplicate
+progress entries, a changed/restarted container, a final report, missing evidence,
+changed helper/unit/nonce/image, or an observed core-producing signal/termination
+refuse before removal. Kernel pipe-failure lines never authorize cleanup.
+Recovery observations are explicitly **not original startup evidence**.
+
+Only after a new cleanup JSON is fsynced does it force-remove the full owned
+container, invoke the unchanged cleanup-228.sh with **only its nonce**, and
+verify the legacy hierarchy has been released. Those temporary helper/probe
+containers reuse the previously approved host-cgroup boundary. No VM core store,
+image, volume, unrelated container or nonempty/foreign subtree is removed. No
+service stop is issued that could trigger another stop-timeout abort. If the
+helper/probe fails after container removal, the new ledger records that partial
+teardown and refuses broader repair.
+
+The original progress bytes are rehashed at every checkpoint and never modified;
+report.json is never invented. Success is **CLEANED**, label **interrupted fixture
+cleanup, NOT acceptance evidence**, with acceptance_evidence=false and
+startup_manifest_available=false. It does not claim collector Storage:none or
+qualify any missing manager case. New profile runs should use the latest branch
+head (including e257a308's profile fixes and durable checkpoints), not an older
+checkout without this cleanup path. Run debug and release sequentially; each
+must finish owned cleanup before the next228 fixture starts. The separate modern
+retirement/design remain implemented at5d608185; its source attribution is still
+awaiting the retirement ledger's cat/show result.
