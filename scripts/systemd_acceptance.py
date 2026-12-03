@@ -45,6 +45,20 @@ def require_coverage_complete(report):
         raise RuntimeError('mandatory acceptance gaps remain unapproved; see unapproved_coverage_gaps; no qualification claimed')
 
 
+def filter_unit_journal(text, unit):
+    assert re.fullmatch(r'fm-notify-[0-9]+\.service', unit), 'unexpected fixture unit'
+    # v228 debug notifications need not carry structured UNIT metadata. Read
+    # manager PID1 plus app records, then select the exact textual unit token.
+    token = re.compile(r'(?<![A-Za-z0-9_.@-])'+re.escape(unit)+r'(?![A-Za-z0-9_.@-])')
+    return '\n'.join(line for line in text.splitlines() if token.search(line))+'\n'
+
+
+def selected_profiles(report):
+    profiles = report.get('profiles', ['debug', 'release'])
+    assert profiles in (['debug'], ['release'], ['debug','release']), 'invalid profile selection'
+    return profiles
+
+
 def request_client(c, index, execute):
     """Each concurrent client owns both its local and remote request namespace."""
     import copy
@@ -66,19 +80,22 @@ def matrix_status(report):
     excluded = ABORT_KINDS if report.get('exclude_watchdog_abort') else set()
     kinds = set(KINDS) - excluded
     expected = {(kind, profile, production) for production in (False, True)
-                for profile in ('debug', 'release') for kind in kinds
+                for profile in selected_profiles(report) for kind in kinds
                 if not (production and kind in FAULTS)}
     actual = [(c['case'], c['profile'], c['production']) for c in report['cases']]
     assert len(actual) == len(expected) and set(actual) == expected, 'matrix case coverage differs'
     assert all(c['passed'] for c in report['cases']), 'ordinary matrix case failed'
     if excluded:
         skipped = [r for r in report.get('not_run', []) if r.get('status') == 'not_run']
-        wanted = {(k,p,b) for k in excluded for p in ('debug','release') for b in (False,True)}
+        wanted = {(k,p,b) for k in excluded for p in selected_profiles(report) for b in (False,True)}
         assert len(skipped) == len(wanted) and {(r['case'],r['profile'],r['production']) for r in skipped} == wanted
         assert all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped)
         report['acceptance_evidence'] = False
         return 'PARTIAL: watchdog abort unqualified'
     require_coverage_complete(report)
+    if selected_profiles(report) != ['debug','release']:
+        report['acceptance_evidence'] = False
+        return 'PARTIAL: unselected artifact profile unqualified'
     return 'PASSED'
 
 
@@ -249,7 +266,7 @@ def startup_timings(text, pid):
     return found
 
 
-def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None, core_prepare=None, core_check=None):
+def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None, core_prepare=None, core_check=None, checkpoint=None):
     assert nfs_lab is None
     from systemd_history import exercise as history
     from nfs_both import before, recovered
@@ -274,7 +291,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
 
     def journal(unit, after=None):
         tail = '' if after is None else ' --after-cursor=' + shlex.quote(after)
-        return host(f'journalctl -b --no-pager -o short-monotonic{tail} _SYSTEMD_UNIT={unit} + UNIT={unit} + SYSLOG_IDENTIFIER={unit}', timeout=60).stdout
+        text = host(f'journalctl -b --no-pager -o short-monotonic{tail} _PID=1 + _SYSTEMD_UNIT={unit} + SYSLOG_IDENTIFIER={unit}', timeout=60).stdout
+        return filter_unit_journal(text, unit)
 
     def check_lifecycle(c, pid=None, after=None, **expected):
         try:
@@ -835,7 +853,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 'critical-claim': critical_hang, 'critical-writer': critical_hang,
                 'load': load, 'incomplete-stop': incomplete}
     for production in (False, True):
-        for profile in ('debug', 'release'):
+        for profile in selected_profiles(report):
             for kind in KINDS:
                 if excluded_abort(kind, report.get('exclude_watchdog_abort', False)):
                     report.setdefault('not_run', []).append(dict(case=kind, profile=profile,
@@ -846,6 +864,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                         reason='fault requires qualification artifact; exercised in both qualification profiles, never count production no-op as PASS'))
                     continue
                 c = None
+                case_began = time.monotonic()
                 try:
                     point = {'crash-claim': 'claim_apply', 'crash-publish': 'publish', 'crash-publish-receipt': 'publish_receipt'}.get(kind, 'copy_chunk')
                     c = Case(profile, point, production=production, local_only=True,
@@ -853,11 +872,14 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                              suffix=f'-notify-{kind}')
                     c.unit = f'fm-notify-{len(report["cases"])}.service'
                     c.result['case'] = kind
+                    report['active_case'] = c.result
+                    if checkpoint:
+                        checkpoint()
                     c.result['evidence_label'] = 'pinned-manager-profile qualification candidate; NOT a deployment approval'
                     if kind == 'large-history':
                         history(c, host, execute, output, client, install=install, ctl=ctl,
                                 props=props, start=start, stop=stop, journal=journal, receipts=receipts,
-                                copy=copy, stdin_exec=stdin_exec, cursor=cursor, check_lifecycle=check_lifecycle)
+                                copy=copy, stdin_exec=stdin_exec, cursor=cursor, check_lifecycle=check_lifecycle, checkpoint=checkpoint)
                     else:
                         handlers[kind](c)
                         c.result['passed'] = True
@@ -912,6 +934,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                         report['cases'].append(c.result)
                     else:
                         report['cases'].append(result)
+                    report.pop('active_case', None)
+                    report['cases'][-1]['elapsed_seconds'] = round(time.monotonic()-case_began, 3)
+                    if checkpoint:
+                        checkpoint()
                     (output/'cases-progress.json').write_text(json.dumps(report['cases'], indent=2)+'\n')
                 if report.get('retain_core_evidence'):
                     raise RuntimeError('matrix stopped; VM core evidence and owned resources retained')

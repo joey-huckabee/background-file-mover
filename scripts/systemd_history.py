@@ -101,7 +101,7 @@ def parse_http(raw):
 
 
 def exercise(c, host, execute, output, client, *, install, ctl, props, start, stop,
-             journal, receipts, copy, stdin_exec, cursor, check_lifecycle):
+             journal, receipts, copy, stdin_exec, cursor, check_lifecycle, checkpoint=None):
     def closed():
         execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
         value = json.loads(execute(f'{c.binary} --status {c.config_path}', '1000:1000').stdout)
@@ -113,24 +113,12 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             if not value.startswith(client+':'):
                 path = Path(value)
                 assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'offline DB sidecars present'
-        copy(arguments)
-    local = output/(c.label+'-history.sqlite')
-    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
-    assert not local.is_symlink()
-    c.result['dataset'] = populate(local, c.config)
-    with local.open('rb') as stream:
-        c.result['dataset_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
-    pristine = output/(c.label+'-pristine.sqlite')
-    # Keep a validated pre-clear copy; this file never becomes a running database.
-    import shutil
-    for path in (local, pristine):
-        assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'sidecars before pristine copy'
-    shutil.copyfile(local, pristine)
-    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
-    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
-    # Corrupted-final-job control: same private state, no payload effects.
-    with closing(sqlite3.connect(local)) as db, db:
-        db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
+        c.result['history_stage'] = 'offline-database-copy'
+        if checkpoint: checkpoint()
+        began = time.monotonic()
+        copy(arguments, timeout=300)
+        c.result.setdefault('database_copy_seconds', []).append(round(time.monotonic()-began, 3))
+        if checkpoint: checkpoint()
     # Only fixture-owned account/key material; values never enter argv/reports.
     account, creds, operator = (c.base+'/'+n for n in ('account', 'credentials', 'operator'))
     execute(f'umask 077; mkdir {account} {creds} {operator}; chmod 700 {account} {creds} {operator}', '1000:1000')
@@ -146,8 +134,31 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     execute(f"cat >{c.config_path} <<'JSON'\n{json.dumps(public)}\nJSON", '1000:1000')
     password = secrets.token_urlsafe(24)
     stdin_exec(f'{c.binary} --admin-account-init {c.config_path} --account-dir {account} --stdin',
-               json.dumps(dict(username='fixture-admin', password=password, confirm_password=password)).encode())
+               json.dumps(dict(username='fixture-admin', password=password, confirm_password=password)).encode(),
+               phase='history-account-init-empty-state', timeout=60)
     c.config = public
+    local = output/(c.label+'-history.sqlite')
+    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
+    assert not local.is_symlink()
+    c.result['history_stage'] = 'populate-10000x256'
+    if checkpoint: checkpoint()
+    stage = time.monotonic()
+    c.result['dataset'] = populate(local, c.config)
+    c.result['dataset_build_seconds'] = round(time.monotonic()-stage, 3)
+    if checkpoint: checkpoint()
+    with local.open('rb') as stream:
+        c.result['dataset_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    pristine = output/(c.label+'-pristine.sqlite')
+    # Keep a validated pre-clear copy; this file never becomes a running database.
+    import shutil
+    for path in (local, pristine):
+        assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'sidecars before pristine copy'
+    shutil.copyfile(local, pristine)
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
+    # Corrupted-final-job control: same private state, no payload effects.
+    with closing(sqlite3.connect(local)) as db, db:
+        db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
     began = time.monotonic()
     pid = start(c)
     start_properties = props(c.unit)
@@ -175,7 +186,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             headers.append('Mover-Confirmation: '+proof)
         raw = ('\r\n'.join(headers)+'\r\n\r\n').encode()+payload
         started = time.monotonic()
-        reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost', raw, manager=True)
+        reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost', raw, manager=True, phase='history-admin-'+method+'-'+('login' if path.endswith('/login') else 'clear' if method == 'POST' else 'confirmation'), timeout=20)
         code, h, body = parse_http(reply)
         if b'set-cookie' in h:
             cookie = h[b'set-cookie'].decode().split(';', 1)[0]

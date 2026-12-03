@@ -30,6 +30,13 @@ def cleanup_identity(report):
     return container, nonce, image
 
 
+def require_no_core_termination(text):
+    # A checkpoint taken before interruption cannot predict a later crash.
+    # Positive evidence of any core-producing termination always blocks cleanup.
+    assert text.strip() and 'systemd[1]' in text, 'live manager journal unavailable; nothing removed'
+    assert not re.search(r'code=dumped|status=(?:4|5|6|7|8|11|31)/(?:ILL|TRAP|ABRT|IOT|BUS|FPE|SEGV|SYS)\b|with signal SIG(?:ABRT|IOT|ILL|TRAP|BUS|FPE|SEGV|SYS)\b', text), 'core-producing termination observed after checkpoint; accepted collector proof required; nothing removed'
+
+
 def cleanup(report, raw, vm_read, approved, evidence, *, retire_pre_snapshot=False, checkpoint=None):
     """Verify pending core audits before removing anything; preserve old report."""
     container, nonce, image = cleanup_identity(report)
@@ -55,6 +62,13 @@ def cleanup(report, raw, vm_read, approved, evidence, *, retire_pre_snapshot=Fal
     logs = captured_logs.stdout+captured_logs.stderr
     assert 'FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+nonce in logs.splitlines(), 'live bootstrap attestation absent'
     evidence['boot_logs'] = logs
+    if report.get('recovery_checkpoint_version') == 1:
+        assert report.get('exclude_watchdog_abort') is True, 'interrupted checkpoint cleanup requires explicit partial mode'
+        assert actual['State']['Running'], 'interrupted checkpoint needs a live manager journal; nothing removed'
+        current_journal = raw(['exec', container, '/usr/local/libexec/enter-228.sh',
+            'journalctl', '-b', '--no-pager', '-o', 'short-monotonic', '_PID=1', '+', '_TRANSPORT=kernel'], timeout=60).stdout
+        evidence['post_checkpoint_journal'] = current_journal
+        require_no_core_termination(current_journal)
     pending = report.get('armed_core_audit') or report.get('pending_core_audit')
     if retire_pre_snapshot:
         from systemd_retirement import verify

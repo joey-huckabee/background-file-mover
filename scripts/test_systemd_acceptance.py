@@ -113,6 +113,78 @@ class Acceptance(unittest.TestCase):
         with self.assertRaises(AssertionError):
             lifecycle_receipts(ready+'\n'+stop+'\n'+stop, '41', failed=True)
 
+    def test_v228_receipts_do_not_require_structured_unit_fields(self):
+        from systemd_acceptance import filter_unit_journal
+        ready = '[1.0] host systemd[1]: fm-notify-1.service: Got notification message from PID 772 (READY=1, STATUS=Ready)'
+        stop = '[2.0] host systemd[1]: fm-notify-1.service: Got notification message from PID 772 (STOPPING=1, STATUS=Stopping after service failure)'
+        other = stop.replace('fm-notify-1.service', 'fm-notify-10.service').replace('PID 772','PID 901')
+        text = filter_unit_journal(ready+'\n'+other+'\n'+stop, 'fm-notify-1.service')
+        self.assertEqual(len(lifecycle_receipts(text, '772', failed=True)),2)
+        self.assertNotIn('PID 901', text)
+
+    def test_profile_selection_changes_expected_matrix_without_crediting_other_profile(self):
+        from systemd_acceptance import matrix_status, KINDS, ABORT_KINDS, FAULTS, ABORT_EXCLUSION_REASON
+        for profile in ('debug','release'):
+            r = dict(profiles=[profile], exclude_watchdog_abort=True,
+                cases=[dict(case=k,profile=profile,production=b,passed=True)
+                       for b in (False,True) for k in KINDS if k not in ABORT_KINDS and not (b and k in FAULTS)],
+                not_run=[dict(case=k,profile=profile,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
+                         for b in (False,True) for k in ABORT_KINDS])
+            self.assertEqual(len(r['cases']),14)
+            self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort unqualified')
+            r['profiles']=['debug','release']
+            with self.assertRaises(AssertionError): matrix_status(r)
+
+    def test_history_account_is_provisioned_before_large_dataset(self):
+        from unittest.mock import patch
+        from systemd_history import exercise
+        account = []
+        def execute(script, *args, **kwargs):
+            return SimpleNamespace(stdout=json.dumps({'phase':'NoActiveOwner'}),returncode=0)
+        def private(script, payload, **kwargs):
+            self.assertIn('--admin-account-init',script)
+            self.assertEqual(kwargs['phase'],'history-account-init-empty-state')
+            self.assertEqual(kwargs['timeout'],60)
+            account.append(True)
+        def copy(args, **kwargs):
+            self.assertEqual(kwargs['timeout'],300)
+            Path(args[-1]).write_bytes(b'empty synthetic fixture')
+        def populate(*args):
+            self.assertEqual(account,[True])
+            raise RuntimeError('intentional stop before constructing large SQL fixture')
+        with tempfile.TemporaryDirectory(prefix='systemd-') as folder:
+            c = SimpleNamespace(base='/tmp/owned',binary='/tmp/debug',config_path='/tmp/owned/config.json',
+                                config={},label='owned',result={})
+            with patch('systemd_history.populate',side_effect=populate):
+                with self.assertRaisesRegex(RuntimeError,'intentional stop'):
+                    exercise(c,lambda *a,**k: None,execute,Path(folder),'container',
+                        install=None,ctl=None,props=None,start=None,stop=None,journal=None,receipts=None,
+                        copy=copy,stdin_exec=private,cursor=None,check_lifecycle=None)
+
+    def test_run_checkpoint_is_atomic_recovery_evidence_not_a_final_report(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('checkpoint_driver',ROOT/'scripts/check-systemd-boundaries.py')
+        module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            output=Path(folder)
+            original={'status':'FAILED','container':'a'*64,'recovery_checkpoint_version':1}
+            module.checkpoint_run(output,original)
+            self.assertEqual(json.loads((output/'run-progress.json').read_text()),original)
+            original['active_case']={'case':'load'}
+            module.checkpoint_run(output,original)
+            self.assertEqual(json.loads((output/'run-progress.json').read_text()),original)
+            self.assertFalse((output/'report.json').exists())
+            self.assertFalse(list(output.glob('*.tmp')))
+
+    def test_interrupted_checkpoint_cleanup_refuses_a_later_core_signal(self):
+        from systemd_cleanup import require_no_core_termination
+        clean='[1.0] systemd[1]: fm-notify-1.service: Main process exited, code=exited, status=0/SUCCESS'
+        require_no_core_termination(clean)
+        for bad in ('', 'unverifiable output', clean+'\n[2.0] systemd[1]: Main process exited, code=killed, status=6/ABRT',
+                    clean+'\n[2.0] systemd[1]: Killing process 41 with signal SIGABRT.',
+                    clean+'\n[2.0] systemd[1]: Child 41 died (code=dumped, status=11/SEGV)'):
+            with self.assertRaises(AssertionError): require_no_core_termination(bad)
+
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
         self.assertIn('[Service]\nType=notify', unit)

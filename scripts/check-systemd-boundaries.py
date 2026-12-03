@@ -44,6 +44,22 @@ def warm_up_connection(connection, report):
         details['duration_seconds'] = round(time.monotonic()-started, 3)
 
 
+def checkpoint_run(output, record):
+    """Durable recovery evidence, never a finalized passing report."""
+    target = output/'run-progress.json'
+    temporary = output/('run-progress-'+uuid.uuid4().hex+'.tmp')
+    try:
+        with temporary.open('x', encoding='utf-8') as stream:
+            json.dump(record, stream, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('gate', type=Path, nargs='?')
@@ -62,6 +78,8 @@ def main():
     parser.add_argument('--nfs', action='store_true', help='Enable qualification-only actual hard-NFS/systemd cases')
     parser.add_argument('--nfs-suite', choices=['stop-death', 'restart'], default='stop-death',
                         help='Select the finite hard-NFS lifecycle matrix; restart has two cases')
+    parser.add_argument('--profiles', choices=['debug','release','both'], default='both',
+                        help='Notify matrix artifact profiles; default both; separate runs never imply unrun profiles passed')
     parser.add_argument('--suite', choices=['historical', 'notify'], default='historical')
     parser.add_argument('--exclude-watchdog-abort', action='store_true',
                         help='User-approved partial notify matrix: no deliberate SIGABRT/watchdog-abort cases; never PASSED')
@@ -69,6 +87,8 @@ def main():
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    if args.profiles != 'both' and (args.suite != 'notify' or args.cleanup):
+        parser.error('--profiles is only valid for notify runs, not cleanup')
     if args.exclude_watchdog_abort and (args.suite != 'notify' or args.cleanup):
         parser.error('--exclude-watchdog-abort requires --suite notify and cannot be used for cleanup')
     if args.retire_pre_snapshot and not args.cleanup:
@@ -181,6 +201,12 @@ def main():
                   scope='systemd 252 manager outside pinned SLES root; local payload/state only; no native SLES-systemd, hard-NFS/systemd, reboot, persistence or authorization-policy approval')
     record['manager_profile'] = args.manager
     record['suite'] = args.suite
+    record['profiles'] = ['debug','release'] if args.profiles == 'both' else [args.profiles]
+    record['unselected_profiles'] = [p for p in ('debug','release') if p not in record['profiles']]
+    record['recovery_checkpoint_version'] = 1
+    def checkpoint():
+        checkpoint_run(output, record)
+    checkpoint()
     record['vm_read_transport'] = ('wsl' if os.name == 'nt' else 'ssh') if args.vm_read == 'auto' else args.vm_read
     record['controller_platform'] = os.name
     record['vm_systemd_pid'] = args.vm_systemd_pid
@@ -226,7 +252,7 @@ def main():
         return raw(prefix() + ['setpriv', '--no-new-privs', 'chroot',
                     '--userspec=' + (user or '0:0'), '/sles', '/bin/sh', '-eu', '-c', script], check)
 
-    def stdin_exec(script, payload, user='1000:1000', manager=False):
+    def stdin_exec(script, payload, user='1000:1000', manager=False, *, phase='private-input', timeout=60):
         # Secrets are stdin only; never interpolate payload into argv/logs.
         command = (prefix(user) + ['/bin/sh', '-eu', '-c', script] if manager else
                    prefix() + ['setpriv', '--no-new-privs', 'chroot', '--userspec=' + user,
@@ -234,10 +260,25 @@ def main():
         # podman exec does not forward stdin unless explicitly requested.
         # Keep binary input (HTTP/secret JSON) byte-exact on Windows too.
         command.insert(1, '--interactive')
-        result = subprocess.run(engine + command, input=payload, capture_output=True, timeout=1200)
-        if result.returncode:
-            raise RuntimeError('private fixture input command failed (output withheld)')
-        return result.stdout
+        assert phase and all(c.isalnum() or c in '-_' for c in phase), 'invalid private-input phase'
+        began = time.monotonic()
+        entry = dict(phase=phase, timeout_seconds=timeout, status='running')
+        record.setdefault('private_input_operations', []).append(entry)
+        checkpoint()
+        try:
+            result = subprocess.run(engine + command, input=payload, capture_output=True, timeout=timeout)
+            entry.update(returncode=result.returncode, stdout_bytes=len(result.stdout), stderr_bytes=len(result.stderr))
+            if result.returncode:
+                entry['status'] = 'failed'
+                raise RuntimeError(f'private fixture input failed: phase={phase} exit={result.returncode} (output withheld)')
+            entry['status'] = 'completed'
+            return result.stdout
+        except subprocess.TimeoutExpired:
+            entry['status'] = 'timeout'
+            raise RuntimeError(f'private fixture input timed out: phase={phase} budget={timeout}s (output withheld)') from None
+        finally:
+            entry['elapsed_seconds'] = round(time.monotonic()-began, 3)
+            checkpoint()
 
     def vm_read(arguments):
         # Fixed read-only queries only. Windows WSL needs no SSH config/ACL
@@ -505,6 +546,7 @@ def main():
             record['cgroup_owner_nonce'] = owner
         client = raw(['create', *record['container_arguments'], *(['--env=FILE_MOVER_CGROUP_OWNER=' + owner] if legacy else []), image]).stdout.strip()
         record['container'] = client
+        checkpoint() # Exact immutable image/container/nonce before starting fixture.
         raw(['start', client])
         boot_until = time.monotonic() + (120 if args.suite == 'notify' else 60)
         for _ in range(480 if args.suite == 'notify' else 40):
@@ -577,12 +619,17 @@ def main():
         record['artifacts'] = hashes
         if lab:
             lab.mount(client, prefix, execute)
+        if legacy:
+            boot_logs = raw(['logs', client]).stdout
+            assert ('FILE_MOVER_OWNED_CGROUP=file-mover-owned-'+owner) in boot_logs.splitlines(), 'missing owned bootstrap attestation'
+            record['bootstrap_ownership_attested'] = True
+        checkpoint() # All executed helper hashes and ownership attestation before cases.
         from nfs_runtime import run_runtime
         from systemd_runtime import exercise
         run_runtime(run, execute, spawn, lab.restore if lab else lambda: None, lab.server if lab else None,
                     output, client, hashes, record['cases'],
                     case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab,
-                        **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check} if args.suite == 'notify' else {})))
+                        **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check, 'checkpoint': checkpoint} if args.suite == 'notify' else {})))
         if args.suite == 'notify':
             from systemd_acceptance import matrix_status
             record['status'] = matrix_status(record)

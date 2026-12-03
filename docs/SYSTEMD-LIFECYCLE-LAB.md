@@ -1266,3 +1266,80 @@ Storage:none proof, strict cleanup cannot remove it. The old pre-snapshot
 retirement authorization is 228/report-specific and does not apply to this modern
 report. Any resource-only retirement exception requires a separate explicit user
 decision; it must not become acceptance evidence or relax future strict cleanup.
+
+### Interrupted 228 run and split profiles (2026-12-03)
+
+The coordinator's 228 rerun `systemd-20261201T134735Z-3a2156ab` was killed by
+an external two-hour job limit before final report creation. Its case progress
+is incomplete evidence, not a passing run. At 635548a, pre-ready, live-child,
+rate-limit, long-window, load and transfer-compare passed in the observed
+profiles/artifact sets; stop-restart and history did not. No final qualification
+or cleanup is inferred.
+
+**228 receipt fix:** old manager debug messages can lack structured UNIT fields.
+The query now includes `_PID=1` explicitly, then filters the exact fixture unit
+name in text. It preserves PID-bound receipt counts/order and never accepts a
+similarly named unit (fm-notify-1 versus fm-notify-10). Empty results still fail.
+The original observer query could exclude the manager's receipts despite their
+presence in the global journal.
+
+**History fix and diagnostics:** provision the fixture account on the initially
+empty enrolled state, before populating the 10,000-job/2,560,000-file dataset.
+Account setup invokes StateInspection, so doing it afterwards added an expensive
+full-state operation unrelated to measured daemon startup/clear. The full dataset
+and startup/clear assertions are unchanged. Record dataset-build and each copy
+duration. Large offline DB copies have an explicit 300 s fixture budget; ordinary
+raw calls retain 45 s. Account input has 60 s and each private HTTPS call 20 s of
+controller budget, instead of an unexplained 1,200 s wait. Failures record a
+public phase name, exit code, byte counts and duration, never input/output bytes,
+passwords, cookies or CSRF tokens. A timeout is a failure, never accepted success.
+These are controller budgets; runtime API deadlines do not change. If the next
+run fails, send `private_input_operations` and `active_case` from its checkpoint;
+they distinguish setup, login, confirmation and clear without exposing secrets.
+
+**Profile selection:** `--profiles debug`, `--profiles release`, or the default
+`--profiles both`. Each selects that artifact profile from **both** passed gates,
+so debug still exercises qualification-debug and production-debug separately.
+Unselected profiles are recorded and never credited. Successful partial mode
+still reports PARTIAL/nonzero, never PASSED. Run on a fresh fixture after the
+previous 228 hierarchy has been safely cleaned:
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles release
+```
+
+**Runtime estimate, not a measured upper bound:** each selected profile includes
+150 s live-child, two 301 s long-window runs, two 150 s load runs and up to two
+90 s heartbeat observations: about 20 minutes of deliberate observation before
+setup, transfer, fixture-generation, SQL and transport costs. Each history case
+also makes roughly 630 authenticated round trips (two cases per selected
+profile). At 0.5 s per transport round trip this alone adds about 10.5 minutes;
+TLS/SQL and additional control requests cost more. Plan **60–90 minutes per
+profile**, or about **2–3 hours for both**, with more margin on a slow/contended
+host. These are planning estimates, not pass criteria or guaranteed completion
+bounds. The old unexplained 20-minute private-call waits could dominate that
+estimate and now fail with phase diagnostics. New per-case elapsed timings will
+replace estimates with measured numbers. An external limit should allow time
+for final cleanup as well as the matrix; never treat timeout as a pass.
+
+**Durable checkpoints:** new runs atomically/fsync `run-progress.json` before
+starting the container, after bootstrap identity/helper verification, before each
+case and after completed cases/private operations. It includes the full immutable
+container/image identity, owner nonce, source/helper hashes and partial-mode
+selection once available. `report.json` is still final-only. Missing prerequisite
+fields in an early checkpoint fail cleanup safely. For a future interrupted
+partial 228 run with a complete checkpoint, the existing `--cleanup` can take
+that JSON instead of report.json, using the original core-approval token for
+pattern verification. It additionally queries the live manager/kernel journal
+and refuses any core-producing signal/termination after the checkpoint. This is
+resource cleanup, not acceptance evidence.
+
+**Current interrupted run:** the old cases-progress array is not such a
+checkpoint: it lacks the run-wide immutable image/nonce/bootstrap attestations.
+It must not be renamed to report.json or filled with guessed values. Existing
+strict cleanup therefore cannot accept it. Containerc4870a52377d remains owned
+and retained pending read-only recovery of that identity and terminal evidence;
+partial mode alone proves neither absence of a crash nor current ownership.
+Do not use the separate pre-snapshot retirement flag or modern-container
+retirement policy for this run. No ad hoc container/hierarchy removal is advised.
