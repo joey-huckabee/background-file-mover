@@ -1,8 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="title desc">
-<title id="title">Stop sequence: app deadline and manager timeout remain distinct</title><desc id="desc">Signal and notification order, original application deadline, and three manager timeout outcomes. A surviving process keeps custody and excludes a replacement.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="955" viewBox="0 0 1320 955" role="img" aria-labelledby="title desc">
+<title id="title">Stop sequence: signal origin, first app deadline and two manager timers</title>
+<desc id="desc">Lifelines stop before explanatory notes. Manager stop sends an initial signal; notify-only stop does not. Terminate paths send final SIGTERM and arm a second interval. A surviving final-timeout process gets no automatic restart; manual contenders differ by manager version.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#334155"/></marker></defs>
-<rect width="1200" height="680" fill="#ffffff"/>
-<style>text{font-family:Arial,sans-serif;fill:#172033;font-size:18px}.title{font-size:26px;font-weight:bold}.head{font-size:21px;font-weight:bold}.note{font-size:16px}.box{fill:#eff6ff;stroke:#334155;stroke-width:2}.warn{fill:#fff1f2;stroke:#9f1239;stroke-width:2}.ok{fill:#ecfdf5;stroke:#166534;stroke-width:2}.line{stroke:#334155;stroke-width:2;fill:none;marker-end:url(#arrow)}</style>
-<text x="32" y="42" class="title">Stop sequence: app deadline and manager timeout remain distinct</text>
-<text class="head" x="90" y="90">Operator / manager</text><path d="M150 110 V600" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 6"/><text class="head" x="480" y="90">Mover coordinator</text><path d="M540 110 V600" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 6"/><text class="head" x="900" y="90">Custody / workers</text><path d="M960 110 V600" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 6"/><path class="line" d="M150 150 H540"/><text x="165" y="138">systemctl stop → SIGTERM</text><path class="line" d="M540 220 H150"/><text x="165" y="208">STOPPING=1; clean STATUS</text><path class="line" d="M540 285 H960"/><text x="555" y="273">Settle effects; retain guard / epoch</text><text x="350" y="350">First app budget expires: ShutdownIncomplete; never reset it</text><text x="32" y="402" class="head">TimeoutStopSec expires while original process is still held</text><rect class="box" x="30" y="430" width="350" height="84" rx="9"/><text x="45" y="459">228: skip SIGKILL</text><text x="45" y="484">May keep original process alive</text><rect class="warn" x="425" y="430" width="350" height="84" rx="9"/><text x="440" y="459">Modern now: SIGABRT</text><text x="440" y="484">Observed process death</text><rect class="ok" x="820" y="430" width="350" height="84" rx="9"/><text x="835" y="459">Modern + drop-in: no abort</text><text x="835" y="484">Live cgroup blocks ExecStart</text><text x="32" y="555" class="note">Clean exit0 does not restart (approved optionB). Error exit1 remains restart-eligible;</text><text x="32" y="582" class="note">no replacement may start while the old cgroup is populated. Release the test pause, then await actual exit.</text><text x="32" y="635" class="head">A timeout result does not prove worker exit, rollback or custody release.</text>
+<rect width="1320" height="955" fill="#ffffff"/>
+<style>
+text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 17px; }
+.title { font-size: 25px; font-weight: bold; }
+.head { font-size: 21px; font-weight: bold; }
+.note { font-size: 16px; }
+.box { fill: #eff6ff; stroke: #334155; stroke-width: 2; }
+.warn { fill: #fff1f2; stroke: #9f1239; stroke-width: 2; }
+.ok { fill: #ecfdf5; stroke: #166534; stroke-width: 2; }
+.line { stroke: #334155; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+.life { stroke: #94a3b8; stroke-width: 2; stroke-dasharray: 6 6; }
+</style>
+<text x="30" y="42" class="title">Stop sequence: signal origin, first app deadline and two manager timers</text>
+<text x="65" y="92" class="head">Operator / manager</text>
+<text x="565" y="92" class="head">Mover coordinator</text>
+<text x="1060" y="92" class="head">Custody / workers</text>
+<path class="life" d="M150 115 V293"/>
+<path class="life" d="M650 115 V293"/>
+<path class="life" d="M1170 115 V293"/>
+<path class="line" d="M150 157 H650"/>
+<text x="165" y="144">Manager stop: initial cgroup SIGTERM</text>
+<path class="line" d="M650 219 H150"/>
+<text x="165" y="206">App sends STOPPING; no extra signal</text>
+<path class="line" d="M650 282 H1170"/>
+<text x="665" y="269">Settle effects; preserve first deadline</text>
+<rect class="box" x="30" y="320" width="1260" height="88" rx="9"/>
+<text x="46" y="350">Notify-only operator/error stop begins at STOPPING: no initial manager SIGTERM.</text>
+<text x="46" y="377">App budget expiry means ShutdownIncomplete. Later signals must not reset that deadline.</text>
+<text x="30" y="458" class="head">First manager timeout T (while the original process survives)</text>
+<text x="30" y="500" class="head">228</text>
+<rect class="box" x="30" y="520" width="390" height="115" rx="9"/>
+<text x="46" y="550">Skip SIGKILL → stop-post</text>
+<text x="46" y="577">FINAL_SIGTERM; cgroup SIGTERM</text>
+<text x="46" y="604">Re-arm the second T</text>
+<text x="465" y="500" class="head">Modern now: abort</text>
+<rect class="warn" x="465" y="520" width="390" height="115" rx="9"/>
+<text x="481" y="550">STOP_WATCHDOG → SIGABRT</text>
+<text x="481" y="577">Observed process death</text>
+<text x="481" y="604">Result=timeout; privacy unverified</text>
+<text x="900" y="500" class="head">Modern + proposed drop-in</text>
+<rect class="ok" x="900" y="520" width="390" height="115" rx="9"/>
+<text x="916" y="550">Skip SIGKILL → stop-post</text>
+<text x="916" y="577">FINAL_SIGTERM; cgroup SIGTERM</text>
+<text x="916" y="604">Re-arm the second T</text>
+<text x="30" y="680" class="head">Second timeout T (terminate paths only, process still alive)</text>
+<rect class="box" x="30" y="710" width="390" height="88" rx="9"/>
+<text x="46" y="740">failed / timeout</text>
+<text x="46" y="767">No automatic restart scheduled</text>
+<rect class="warn" x="465" y="710" width="390" height="88" rx="9"/>
+<text x="481" y="740">Observed incident ended at SIGABRT</text>
+<text x="481" y="767">Do not credit crash qualification</text>
+<rect class="ok" x="900" y="710" width="390" height="88" rx="9"/>
+<text x="916" y="740">failed / timeout</text>
+<text x="916" y="767">No automatic restart scheduled</text>
+<text x="30" y="850" class="note">Manual start: &gt;=246 refuses ExecStart while the cgroup is populated.</text>
+<text x="30" y="879" class="note">228 may exec a contender; InstanceGuard must refuse new custody and preserve the old owner.</text>
+<text x="30" y="917" class="head">After actual exit, a new explicit start may be allowed. Timeout is not guard release.</text>
 </svg>

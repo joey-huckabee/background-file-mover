@@ -1,8 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="725" viewBox="0 0 1200 725" role="img" aria-labelledby="title desc">
-<title id="title">Install-time selection: keep 228 free of modern directives</title><desc id="desc">The verified bundle is copied unchanged. A target-only staging helper selects the modern drop-in for running manager versions at least 246. Host activation is separate.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="930" viewBox="0 0 1320 930" role="img" aria-labelledby="title desc">
+<title id="title">Selection and effective-policy verification are point-in-time decisions</title>
+<desc id="desc">Separate branches stage the common template alone below246, or the optional per-unit99 drop-in on246 or newer. Branch labels do not cross connectors. Repeat verification after upgrades.</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#334155"/></marker></defs>
-<rect width="1200" height="725" fill="#ffffff"/>
-<style>text{font-family:Arial,sans-serif;fill:#172033;font-size:18px}.title{font-size:26px;font-weight:bold}.head{font-size:21px;font-weight:bold}.note{font-size:16px}.box{fill:#eff6ff;stroke:#334155;stroke-width:2}.warn{fill:#fff1f2;stroke:#9f1239;stroke-width:2}.ok{fill:#ecfdf5;stroke:#166534;stroke-width:2}.line{stroke:#334155;stroke-width:2;fill:none;marker-end:url(#arrow)}</style>
-<text x="32" y="42" class="title">Install-time selection: keep 228 free of modern directives</text>
-<rect class="box" x="350" y="78" width="500" height="84" rx="9"/><text x="365" y="107">Verified bundle: common template + optional drop-in</text><text x="365" y="132">install.sh copies only; no host unit activation</text><path class="line" d="M600 162 V194"/><rect class="box" x="350" y="194" width="500" height="84" rx="9"/><text x="365" y="223">Target-only staging helper queries running manager</text><text x="365" y="248">Unknown version or unsafe output path: refuse</text><path class="line" d="M600 278 V310"/><text x="520" y="338" class="head">systemd major?</text><path class="line" d="M540 352 H260 V395"/><path class="line" d="M660 352 H940 V395"/><text x="210" y="378">below 246</text><text x="900" y="378">246 or newer</text><rect class="box" x="40" y="400" width="470" height="84" rx="9"/><text x="55" y="429">Stage common template only</text><text x="55" y="454">228 receives no unknown directive</text><rect class="ok" x="690" y="400" width="470" height="84" rx="9"/><text x="705" y="429">Stage common + 90-stop-timeout.conf</text><text x="705" y="454">TimeoutStopFailureMode=terminate</text><path class="line" d="M275 484 V525 H600 V550"/><path class="line" d="M925 484 V525 H600"/><rect class="box" x="230" y="555" width="740" height="84" rx="9"/><text x="245" y="584">Host administrator separately authorizes provisioning / daemon-reload</text><text x="245" y="609">Verify effective policy and drop-ins before any start; no silent override</text><text x="32" y="690" class="note">Selection is compatibility gating, not qualification of every systemd release ≥246. No /etc writes by the staging helper.</text>
+<rect width="1320" height="930" fill="#ffffff"/>
+<style>
+text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 17px; }
+.title { font-size: 25px; font-weight: bold; }
+.head { font-size: 21px; font-weight: bold; }
+.note { font-size: 16px; }
+.box { fill: #eff6ff; stroke: #334155; stroke-width: 2; }
+.warn { fill: #fff1f2; stroke: #9f1239; stroke-width: 2; }
+.ok { fill: #ecfdf5; stroke: #166534; stroke-width: 2; }
+.line { stroke: #334155; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+.life { stroke: #94a3b8; stroke-width: 2; stroke-dasharray: 6 6; }
+</style>
+<text x="30" y="42" class="title">Selection and effective-policy verification are point-in-time decisions</text>
+<rect class="box" x="390" y="85" width="540" height="88" rx="9"/>
+<text x="406" y="115">Verified bundle: common + optional drop-in</text>
+<text x="406" y="142">install.sh only copies; no activation</text>
+<path class="line" d="M660 173 V205"/>
+<rect class="box" x="390" y="210" width="540" height="88" rx="9"/>
+<text x="406" y="240">Target-only selector reads running manager</text>
+<text x="406" y="267">Unknown version or unsafe path: refuse</text>
+<path class="line" d="M660 298 V330"/>
+<text x="520" y="360" class="head">Target systemd version?</text>
+<path class="line" d="M600 380 V420 H270 V500"/>
+<path class="line" d="M720 380 V420 H1050 V500"/>
+<text x="90" y="474">below246</text>
+<text x="1100" y="474">246 or newer</text>
+<rect class="box" x="30" y="510" width="520" height="88" rx="9"/>
+<text x="46" y="540">Stage common template only</text>
+<text x="46" y="567">228 receives no modern directive</text>
+<rect class="ok" x="770" y="510" width="520" height="115" rx="9"/>
+<text x="786" y="540">Stage common + unit-specific drop-in</text>
+<text x="786" y="567">99-file-mover-stop-timeout.conf</text>
+<text x="786" y="594">TimeoutStopFailureMode=terminate</text>
+<path class="line" d="M290 598 V670 H660 V710"/>
+<path class="line" d="M1030 625 V670 H660"/>
+<rect class="box" x="180" y="720" width="960" height="88" rx="9"/>
+<text x="196" y="750">Separate host authorization for provisioning and daemon reload</text>
+<text x="196" y="777">Inspect every selected drop-in; require effective terminate before a timeout test</text>
+<text x="30" y="860" class="head">Repeat selection and effective-policy checks after every manager/distribution upgrade.</text>
+<text x="30" y="894" class="note">Later site policy can still override99. Staging is not qualification or permission to enable a real host.</text>
 </svg>

@@ -41,11 +41,12 @@ class Retirement(unittest.TestCase):
                 self.assertEqual(args,['rm','--force',cid])
                 self.assertEqual(checkpoints[-1]['stage'],'all evidence preserved; exact container retirement pending')
                 captures=evidence['captures']
-                for required in ('journal','fm-notify-7.service-cat','fm-notify-7.service-show','collector-list','collector-journal'):
+                for required in ('journal','fm-notify-7.service-cat','fm-notify-7.service-show','collector-list','collector-journal','process-roster'):
                     self.assertIn(required,captures)
                 return response()
             self.assertEqual(args[:2],['exec',cid])
             cmd=args[2:]
+            if cmd[0]=='ps': return response(' PID PPID UID GID STAT COMMAND\n 41 1 1000 1000 S leftover-worker\n',code=1 if mode=='ps' else 0)
             if cmd[0]=='journalctl': return response('synthetic complete manager journal')
             if cmd[:2]==['systemctl','list-units']: return response('fm-notify-7.service loaded failed failed')
             if cmd[:2]==['systemctl','cat']:
@@ -60,7 +61,7 @@ class Retirement(unittest.TestCase):
             if args[0]=='coredumpctl': return response('',1,'No coredumps found.')
             return response('collector unobservable' if mode=='collector' else '')
         def checkpoint(): checkpoints.append(copy.deepcopy(evidence))
-        if mode in ('wrong_run','wrong_container','image','cat','live'):
+        if mode in ('wrong_run','wrong_container','image','cat','live','ps'):
             with self.assertRaises(AssertionError): retire(report,raw,vm_read,DECISION,evidence,checkpoint)
             self.assertFalse(any(c[0]=='rm' for c in calls))
         else:
@@ -70,6 +71,7 @@ class Retirement(unittest.TestCase):
             self.assertFalse(evidence['acceptance_evidence'])
             self.assertFalse(evidence['core_outcome_verified'])
             self.assertTrue(evidence['retirement_complete'])
+            self.assertIn('leftover-worker', evidence['captures']['process-roster']['stdout'])
             self.assertNotIn('stored_core',evidence)
         self.assertEqual(report,original)
 
@@ -108,7 +110,7 @@ class Retirement(unittest.TestCase):
     def test_exact_resource_retirement_preserves_evidence_first(self): self.exercise_fixture()
     def test_unobservable_collector_is_recorded_not_converted_to_privacy_proof(self): self.exercise_fixture('collector')
     def test_identity_capture_and_live_process_failures_preserve_container(self):
-        for mode in ('wrong_run','wrong_container','image','cat','live'):
+        for mode in ('wrong_run','wrong_container','image','cat','live','ps'):
             with self.subTest(mode=mode): self.exercise_fixture(mode)
 
 

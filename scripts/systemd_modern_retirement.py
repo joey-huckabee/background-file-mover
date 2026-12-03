@@ -105,6 +105,11 @@ def retire(report, raw, vm_read, decision, evidence, checkpoint):
     # Recheck immutable ownership after all slow captures, before the sole mutation.
     final = json.loads(capture('container-recheck',['inspect',container]).stdout)[0]
     assert final['Id'] == container and image_id(final['Image']) == expected_image, 'identity changed during capture'
+    # MainPID/ControlPID=0 do not enumerate leftover cgroup workers. Preserve
+    # every container process (comm only, never command arguments/environment).
+    roster = host('process-roster','ps','-e','-o','pid,ppid,uid,gid,stat,comm').stdout
+    assert roster.strip() and 'PID' in roster.splitlines()[0], 'required process roster unavailable'
+    evidence['process_roster_scope'] = 'all processes inside this exact container, including leftover workers and the read-only ps capture'
     evidence['stage'] = 'all evidence preserved; exact container retirement pending'
     checkpoint() # CLI fsyncs a NEW JSON, and verifies original report unchanged.
     raw(['rm','--force',container],timeout=60) # No --volumes; no image/helper/hierarchy operation.
