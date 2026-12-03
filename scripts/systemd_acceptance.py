@@ -49,6 +49,7 @@ def clean_exit_evidence(text, unit, pid):
     """Full unit journal ties an otherwise PID-less main exit to its Forked PID."""
     active = None
     found = []
+    outcomes = []
     for line in text.splitlines():
         match = re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$', line)
         if not match:
@@ -57,6 +58,12 @@ def clean_exit_evidence(text, unit, pid):
         fork = re.search(r'\bForked .* as ([1-9][0-9]*)(?:[ .].*)?$', message)
         if fork:
             active = fork[1]
+        if active == str(pid):
+            failure = re.match(r"Failed with result '([a-z-]+)'\.", message)
+            if failure:
+                outcomes.append(dict(result=failure[1], line=line))
+            elif message == 'Deactivated successfully.' or re.fullmatch(r'Changed [a-z-]+ -> dead', message):
+                outcomes.append(dict(result='success', line=line))
         ended = re.match(r'Main process exited, code=([a-z]+), status=([0-9]+)/', message)
         if ended and active == str(pid):
             found.append(dict(code=ended[1], status=int(ended[2]), line=line))
@@ -65,7 +72,14 @@ def clean_exit_evidence(text, unit, pid):
             found.append(dict(code=child[2], status=int(child[3]), line=line))
     assert found, f'missing PID-scoped clean exit journal evidence: pid={pid}'
     assert all(e['code'] == 'exited' and e['status'] == 0 for e in found), f'non-clean exit for pid={pid}: {found}'
-    return dict(pid=str(pid), code='exited', status=0, evidence=found)
+    assert outcomes, f'missing PID-scoped manager result journal evidence: pid={pid}'
+    failures = [e for e in outcomes if e['result'] != 'success']
+    results = {e['result'] for e in failures}
+    assert len(results) <= 1, f'conflicting manager results for pid={pid}: {outcomes}'
+    # A later transition to dead (collection/stop job) must not erase protocol.
+    result = next(iter(results)) if results else 'success'
+    return dict(pid=str(pid), code='exited', status=0, result=result,
+                evidence=found, result_evidence=outcomes)
 
 
 def invocation_forks(text):
@@ -80,28 +94,33 @@ def startup_health(c, execute):
     return c.request('GET', '/healthz')[0] == 200
 
 
-def stopped_invocation_unchanged(before, after, *, legacy=False, proof=None):
-    reset = legacy and proof and proof.get('code') == 'exited' and proof.get('status') == 0
+def stopped_invocation_unchanged(before, after, *, proof):
+    assert proof and proof.get('result') in ('success', 'protocol'), 'clean PID manager-result journal proof required'
+    assert proof and proof.get('code') == 'exited' and proof.get('status') == 0, 'clean PID journal proof required'
+    collected = []
     for snapshot in (before, after):
-        if reset and snapshot.get('ExecMainCode') == '0' and snapshot.get('ExecMainStartTimestampMonotonic') == '0':
-            assert snapshot['MainPID'] == '0' and snapshot['ExecMainStatus'] == '0' and snapshot['Result'] == 'success', f'collected unit not cleanly inactive: {snapshot}'
-            continue
-        assert snapshot['MainPID'] == '0' and snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'clean exit0 not observed: {snapshot}'
-    fields = ('NRestarts','Result') if reset else ('NRestarts','ExecMainStartTimestampMonotonic','Result')
-    for field in fields:
-        assert before.get(field) == after.get(field), f'clean exit restarted/changed {field}: before={before} after={after}'
-    assert reset or before.get('ExecMainStartTimestampMonotonic') not in (None,'0'), 'missing original invocation start timestamp'
+        assert snapshot['MainPID'] == '0' and snapshot['ExecMainStatus'] == '0', f'clean stop contradicted: {snapshot}'
+        reset = snapshot.get('ExecMainCode') == '0' and snapshot.get('ExecMainStartTimestampMonotonic') == '0'
+        collected.append(reset)
+        if reset:
+            assert snapshot['Result'] == 'success', f'collected unit has unexpected reset result: {snapshot}'
+        else:
+            assert snapshot['ExecMainCode'] == '1' and snapshot['Result'] == proof['result'], f'retained exit contradicts journal: {snapshot}'
+    if not any(collected):
+        for field in ('NRestarts','ExecMainStartTimestampMonotonic','Result'):
+            assert before.get(field) == after.get(field), f'clean exit restarted/changed {field}: before={before} after={after}'
+        assert before.get('ExecMainStartTimestampMonotonic') not in (None,'0'), 'missing original invocation start timestamp'
+    # The caller ALWAYS checks the PID-bound Forked journal across the window.
+    # Collection can reset NRestarts/timestamps/Result on either manager.
 
 
-def pre_ready_clean_result(snapshot, *, modern, operator, proof=None):
-    if not modern and snapshot.get('ExecMainCode') == '0':
-        assert proof and proof.get('code') == 'exited' and proof.get('status') == 0, 'collected 228 unit requires clean PID journal proof'
-        assert snapshot['Result'] == 'success', f'collected 228 unit not successful: {snapshot}'
-    else:
-        assert snapshot['ExecMainCode'] == '1' and snapshot['ExecMainStatus'] == '0', f'pre-READY clean process exit0 not observed: {snapshot}'
-    if modern and operator:
-        assert snapshot['Result'] == 'protocol', f'expected recorded modern pre-READY protocol result: {snapshot}'
-    return dict(result=snapshot['Result'], process_exit=0,
+def pre_ready_clean_result(snapshot, *, modern, operator, proof):
+    assert proof and proof.get('code') == 'exited' and proof.get('status') == 0, 'clean PID journal proof required'
+    expected = 'protocol' if modern and operator else 'success'
+    assert proof.get('result') == expected, f'expected PID-scoped pre-READY journal result {expected}: {proof}'
+    stopped_invocation_unchanged(snapshot, snapshot, proof=proof)
+    return dict(result=proof['result'], process_exit=0, source='PID-scoped manager journal',
+                raw_properties=snapshot,
                 scope='manager protocol classification does not authorize a restart after clean exit0')
 
 
@@ -532,10 +551,9 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         else:
             ctl(f'stop {c.unit}')
         p = wait(c, lambda p: p['MainPID'] == '0')
-        clean_exit(c, pid)
-        assert p['Result'] == 'success', f'Running clean stop failed: {p}'
-        if not legacy:
-            assert p['ExecMainCode'] == '1' and p['ExecMainStatus'] == '0', f'Running clean stop failed: {p}'
+        proof = clean_exit(c, pid)
+        assert proof['result'] == 'success', f'Running clean stop failed: {proof}'
+        stopped_invocation_unchanged(p, p, proof=proof)
         if c.notify:
             check_lifecycle(c, pid, action, ready=False)
             check_lifecycle(c, pid)
@@ -576,7 +594,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         after = props(c.unit)
         forks_after = invocation_forks(journal(c.unit))
         assert forks_before == forks_after, 'clean exit restarted: new invocation in manager journal'
-        stopped_invocation_unchanged(before, after, legacy=legacy, proof=c.last_clean_exit)
+        stopped_invocation_unchanged(before, after, proof=c.last_clean_exit)
         c.result.setdefault('no_restart_evidence', []).append(dict(before=before, after=after, seconds=seconds, forks_before=forks_before, forks_after=forks_after))
         return after
 

@@ -231,20 +231,22 @@ class Acceptance(unittest.TestCase):
             checkpoint_fixture(path)
             self.assertFalse(Path(str(path)+'-wal').exists())
 
-    def test_228_collected_properties_require_pid_scoped_exit_journal(self):
+    def test_both_managers_collected_properties_require_pid_scoped_exit_journal(self):
         from systemd_acceptance import clean_exit_evidence, pre_ready_clean_result, stopped_invocation_unchanged
         unit='fm-notify-0.service'
         text=(f'[1] host systemd[1]: {unit}: Forked /tmp/app as 41\n'
-              f'[2] host systemd[1]: {unit}: Main process exited, code=exited, status=0/SUCCESS\n')
+              f'[2] host systemd[1]: {unit}: Main process exited, code=exited, status=0/SUCCESS\n'
+              f'[3] host systemd[1]: {unit}: Changed stop-sigterm -> dead\n')
         proof=clean_exit_evidence(text,unit,'41')
         collected=dict(MainPID='0',ExecMainCode='0',ExecMainStatus='0',Result='success',
                        ExecMainStartTimestampMonotonic='0',ExecMainExitTimestampMonotonic='0')
         pre_ready_clean_result(collected,modern=False,operator=True,proof=proof)
-        stopped_invocation_unchanged(collected,dict(collected),legacy=True,proof=proof)
+        pre_ready_clean_result(collected,modern=True,operator=False,proof=proof)
+        stopped_invocation_unchanged(collected,dict(collected),proof=proof)
         with self.assertRaises(AssertionError):
-            pre_ready_clean_result(collected,modern=False,operator=True)
+            pre_ready_clean_result(collected,modern=False,operator=True,proof=None)
         with self.assertRaises(AssertionError):
-            stopped_invocation_unchanged(collected,dict(collected),legacy=True)
+            stopped_invocation_unchanged(collected,dict(collected),proof=None)
         with self.assertRaises(AssertionError):
             pre_ready_clean_result(collected,modern=True,operator=True,proof=proof)
         for bad in (text.replace('as 41','as 42'),text.replace('status=0','status=1'),
@@ -282,20 +284,39 @@ class Acceptance(unittest.TestCase):
             before=dict(MainPID='0',ExecMainCode='1',ExecMainStatus='0',Result='protocol',
                         ExecMainStartTimestampMonotonic='100')
             if restarts is not None: before['NRestarts']=restarts
-            stopped_invocation_unchanged(before,dict(before))
+            proof=dict(pid='41',code='exited',status=0,result='protocol')
+            stopped_invocation_unchanged(before,dict(before),proof=proof)
             for patch in ({'MainPID':'42'},{'ExecMainStartTimestampMonotonic':'200'},
                           {'Result':'success'},{'ExecMainStatus':'1'},{'ExecMainCode':'2'},
                           {'NRestarts':'1'}):
-                with self.assertRaises(AssertionError): stopped_invocation_unchanged(before,before|patch)
+                with self.assertRaises(AssertionError): stopped_invocation_unchanged(before,before|patch,proof=proof)
 
     def test_pre_ready_private_stop_records_protocol_without_treating_exit1_as_clean(self):
-        from systemd_acceptance import pre_ready_clean_result
-        clean=dict(ExecMainCode='1',ExecMainStatus='0',Result='protocol')
-        self.assertEqual(pre_ready_clean_result(clean,modern=True,operator=True)['result'],'protocol')
-        pre_ready_clean_result(clean|{'Result':'success'},modern=False,operator=True)
-        pre_ready_clean_result(clean|{'Result':'success'},modern=True,operator=False)
-        for patch in ({'Result':'success'},{'ExecMainStatus':'1'},{'ExecMainCode':'2'}):
-            with self.assertRaises(AssertionError): pre_ready_clean_result(clean|patch,modern=True,operator=True)
+        from systemd_acceptance import clean_exit_evidence, pre_ready_clean_result, stopped_invocation_unchanged
+        unit='fm-notify-0.service'
+        text=(f'[1] host systemd[1]: {unit}: Forked /tmp/app as 41 (via CLONE_INTO_CGROUP)\n'
+              f'[2] host systemd[1]: {unit}: Main process exited, code=exited, status=0/SUCCESS\n'
+              f"[3] host systemd[1]: {unit}: Failed with result 'protocol'.\n"
+              f'[4] host systemd[1]: {unit}: Changed failed -> dead\n')
+        proof=clean_exit_evidence(text,unit,'41')
+        retained=dict(MainPID='0',ExecMainCode='1',ExecMainStatus='0',Result='protocol',
+                      ExecMainStartTimestampMonotonic='100',NRestarts='1')
+        collected=dict(MainPID='0',ExecMainCode='0',ExecMainStatus='0',Result='success',
+                       ExecMainStartTimestampMonotonic='0',NRestarts='0')
+        for raw in (retained,collected):
+            outcome=pre_ready_clean_result(raw,modern=True,operator=True,proof=proof)
+            self.assertEqual(outcome['result'],'protocol')
+            self.assertEqual(outcome['source'],'PID-scoped manager journal')
+        stopped_invocation_unchanged(retained,collected,proof=proof)
+        for patch in ({'result':'success'},{'status':1},{'code':'killed'}):
+            with self.assertRaises(AssertionError):
+                pre_ready_clean_result(collected,modern=True,operator=True,proof=proof|patch)
+        # Previous/next invocation results cannot satisfy this PID's protocol proof.
+        for bad in (text.replace("Failed with result 'protocol'.",'unrelated'),
+                    text.replace("[3] host",f'[2.5] host systemd[1]: {unit}: Forked /tmp/app as 42\n[3] host')):
+            with self.assertRaises(AssertionError):
+                wrong=clean_exit_evidence(bad,unit,'41')
+                pre_ready_clean_result(collected,modern=True,operator=True,proof=wrong)
 
     def test_pre_ready_exit1_restart_proof_requires_distinct_pid_scoped_exits(self):
         from systemd_acceptance import startup_error_restarts

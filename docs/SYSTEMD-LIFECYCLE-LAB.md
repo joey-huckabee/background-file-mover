@@ -1558,3 +1558,22 @@ The product, unit and 1,200-second startup bound are unchanged. The candidate
 [preflight cost follow-up](STARTUP-PREFLIGHT-COST.md) identifies the five sweeps
 and alternatives; optimization requires a separate user decision after measurement.
 Existing run commands and gated application artifacts remain applicable.
+
+### Collected-unit journal proof applies to both managers (2026-12-03)
+
+The coordinator's still-running modern debug run
+`systemd-20261203T064822Z-180a9b62` on 6383838 reports the same collected-unit
+ExecMain reset as 228. No final run verdict is inferred. The harness now requires
+PID-scoped exit0 and manager-result journal evidence on **both** managers. It
+saves exact result lines under `clean_exit_evidence`; pre-READY private stop on
+modern must retain the journal's `protocol` result even when a later collected
+property snapshot says success. A later transition to dead never erases that
+failure classification. Missing/foreign-PID result lines or nonzero/killed exits
+fail. Running clean stops require a journal-proven success.
+
+`pre_ready_stops[].process_result` contains the journal result and the raw
+property snapshot separately. Retained exit properties must agree with the
+journal; zeroed collected properties are never exit proof. The no-restart window
+still requires the stopped PID to be the last Forked invocation and no additional
+Forked records across RestartSec plus slack. Reset counters/timestamps are not
+used to infer the absence of a restart. Product and unit policy are unchanged.
