@@ -17,6 +17,7 @@ def timeout_origin(cat, show):
     """Keep attribution explicit: missing source is never called a default."""
     source, section, assignments = None, None, []
     for line in cat.splitlines():
+        line = line.strip()
         if line.startswith('# /'):
             source = line[2:].strip()
         elif line.startswith('[') and line.endswith(']'):
@@ -79,7 +80,7 @@ def retire(report, raw, vm_read, decision, evidence, checkpoint):
     for unit in sorted(names):
         cat = host(unit+'-cat','systemctl','cat',unit).stdout
         show = host(unit+'-show','systemctl','show',unit,
-            '--property=MainPID,ControlPID,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,FragmentPath,DropInPaths,TimeoutStopFailureMode,TimeoutStartFailureMode,TimeoutStopUSec,TimeoutAbortUSec,KillMode,SendSIGKILL,WatchdogUSec,WatchdogSignal,FinalKillSignal').stdout
+            '--property=MainPID,ControlPID,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,FragmentPath,DropInPaths,TimeoutStopFailureMode,TimeoutStartFailureMode,TimeoutStopUSec,TimeoutAbortUSec,KillMode,SendSIGKILL,KillSignal,RestartKillSignal,WatchdogUSec,WatchdogSignal,FinalKillSignal').stdout
         values = dict(line.split('=',1) for line in show.splitlines() if '=' in line)
         assert values.get('MainPID') == '0' and values.get('ControlPID') == '0', 'unit still has a live main/control process; preserve fixture: '+unit
         if unit == 'fm-notify-7.service':

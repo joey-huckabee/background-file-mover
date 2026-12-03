@@ -16,7 +16,7 @@ class Retirement(unittest.TestCase):
         self.assertEqual(result['source'],'/usr/lib/systemd/system/service.d/fixture.conf')
         self.assertFalse(timeout_origin(cat,'TimeoutStopFailureMode=terminate\n')['resolved'])
         self.assertFalse(timeout_origin('[Service]\n','TimeoutStopFailureMode=abort\n')['resolved'])
-        cat += '# /etc/systemd/system/fm-notify-7.service.d/override.conf\n[Service]\nTimeoutStopFailureMode=terminate\n'
+        cat += '# /etc/systemd/system/fm-notify-7.service.d/override.conf\n [Service] \n  TimeoutStopFailureMode=terminate  \n'
         self.assertEqual(timeout_origin(cat,'TimeoutStopFailureMode=terminate')['source'],
                          '/etc/systemd/system/fm-notify-7.service.d/override.conf')
 
