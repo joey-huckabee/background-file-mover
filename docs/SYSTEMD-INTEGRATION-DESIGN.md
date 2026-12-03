@@ -899,24 +899,18 @@ unit and harness rendering contain no TimeoutStopFailureMode assignment.
 The upstream default is terminate, so the observed abort must not be called
 an upstream default merely because our template omits the directive.
 
-**Exact installed origin is pending retained-container capture.** The cloud
-worker cannot run `systemctl cat/show` on the coordinator's VM. Before approved
-retirement removes the container, the new retirement command captures:
-
-- `systemctl cat fm-notify-7.service`, including vendor/type-wide and unit-specific
-  drop-in source headers;
-- effective TimeoutStopFailureMode, FragmentPath, DropInPaths, stop/abort timeouts,
-  signals and Result, for every retained fixture unit;
-- the manager version and `systemd-analyze cat-config systemd/system.conf`;
-- the full journal, immutable container/image identity and collector query outputs.
-
-Its new cleanup JSON contains `timeout_policy_origin`: the ordered Service-section
-assignments with source paths, effective value and whether the last assignment
-agrees. No assignment or a mismatch is **unresolved**, never inferred to be a
-manager default. The coordinator must return that field and the relevant cat/show
-captures; replace this pending attribution with the exact vendor file (or verified
-manager/package default) before implementation sign-off. A likely distro drop-in
-is a hypothesis, not an observed source. The captures survive container retirement.
+**Installed origin confirmed by the coordinator:**
+`/usr/lib/systemd/system/service.d/10-timeout-abort.conf` assigns
+TimeoutStopFailureMode=abort. The retirement ledger
+`systemd-20261201T131823Z-61f1753a/cleanup-20261203T032732Z-3b523eca.json`
+records effective=abort, that assignment/source, and resolved=true: the last
+cat assignment agrees with show. This is Fedora's **type-wide vendor service.d
+drop-in**, not the common mover unit, harness or upstream manager default.
+Other distributions may ship another value/name or no override; inspect each
+actual target rather than infer behavior from the systemd version alone.
+Modern retirement completed RETIRED/exit0; this is resource retirement, not
+acceptance evidence. The cat/show/manager/package captures remain in its new
+ledger after container removal.
 
 The [v262 stop-sigterm timeout branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4747-L4757)
 first tests the abort failure mode and enters SERVICE_STOP_WATCHDOG. Otherwise,
@@ -934,7 +928,7 @@ PID2934's abort.
 
 Keep `scripts/bundle/file-mover.service.in` byte-for-byte unchanged for this fix.
 After approval, add the separately packaged
-`scripts/bundle/file-mover.service.d/10-stop-timeout.conf`:
+`scripts/bundle/file-mover.service.d/90-stop-timeout.conf`:
 
 ```ini
 [Service]
@@ -954,6 +948,32 @@ The selector must never select it for 228, and parser warnings must fail accepta
 Do not change old manager defaults, insert a newer directive into the common unit,
 or mask/rewrite distribution drop-ins.
 
+### Drop-in precedence (verified against systemd 262)
+
+The [systemd.unit drop-in rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
+separate **same-basename selection** from **application order**:
+
+| Situation | Rule |
+|---|---|
+| Same basename, type-wide versus per-unit | The more specific `file-mover.service.d/` entry takes precedence over `service.d/`. |
+| Same basename/specificity in several roots | `/etc/systemd/system` takes precedence over `/run/systemd/system`, then `/usr/lib/systemd/system`. |
+| Different basenames | Selected files are applied in lexical order across directories; the later scalar assignment wins. Neither `/etc` nor specificity automatically makes an earlier, differently named file last. |
+
+Therefore the old draft `10-stop-timeout.conf` was wrong for this incident:
+it sorts **before** `10-timeout-abort.conf`. Use the proposed per-unit
+`90-stop-timeout.conf`, provisioned under
+`/etc/systemd/system/file-mover.service.d/`, to follow Fedora's observed10 file.
+A per-unit file with the **same** basename as a vendor type-wide file would
+instead replace that basename's selection, but this design does not mask/replace
+the vendor file. Another later file can still override90. Inspect cat/DropInPaths
+and require effective terminate; do not silently defeat site policy.
+
+Acceptance must include the observed vendor10/per-unit90 combination, a
+same-basename specificity/root case, and an intentionally later99 abort override
+that blocks the timeout test. A same-specificity `/etc/10-early.conf` versus
+`/usr/lib/99-late.conf` case must prove that directory priority does not reorder
+different basenames. These are future manager tests, not executed evidence here.
+
 ### Bundle and installation selection
 
 The current `scripts/bundle/install.sh` only copies a verified bundle into a new
@@ -972,7 +992,7 @@ stage**, not the image builder, developer workstation or gate manager:
    Missing manager, ambiguous output or parse failure refuses selection, rather
    than guessing from the container/build host or the systemctl client binary.
 3. Below246: stage only the common unit template. At246 or later: stage that
-   same template plus `file-mover.service.d/10-stop-timeout.conf`. Record manager
+   same template plus `file-mover.service.d/90-stop-timeout.conf`. Record manager
    version, selected paths and hashes in a new selection manifest. Stage outside
    the checksummed bundle so generated files do not invalidate its inventory.
 4. Host administrators separately authorize/render the template's existing
@@ -1064,3 +1084,37 @@ acceptance evidence**. An unavailable collector remains unavailable; kernel
 pipe-failure lines remain diagnostic-only. This permission is not a new no-core
 proof or permission to retire any other incident, including interrupted228 run
 3a2156ab. The command and portable checks are in the lifecycle lab doc.
+
+## Pre-READY clean stop on modern systemd — decision pending (2026-12-03)
+
+Coordinator modern debug run `systemd-20261203T025002Z-f4f2f625` again observed
+exit0 before READY becoming Result=protocol, then restarting. In
+[v262's notify startup exit branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4419-L4427),
+a successful process exit still becomes a protocol failure when no READY was
+received. The current no-restart assertion remains failing; no product, unit
+policy or expectation is changed by this note.
+
+| Option | Compatibility and cost |
+|---|---|
+| A. Send READY before a clean early exit | Both versions understand READY, but it would falsely announce readiness before the approved startup barrier. It must also precede STOPPING on modern. This reopens a safety contract; **not recommended**. |
+| B. Add `RestartPreventExitStatus=0` (**recommendation, needs user approval**) | Supported since189, so usable on228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit0 while preserving exit1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit0, so the existing errors-exit1 contract stays essential. |
+| C. Accept manager-specific restart expectations | No product/unit change;228 keeps no-restart and modern may restart after pre-READY private stop. Cheapest, but changes the promised meaning of stopping during startup and may consume the start budget. **Not recommended** without explicit scope acceptance. |
+
+`SuccessExitStatus=0` alone does not fix this:0 is already a successful process
+exit; the notify protocol failure is separate. Do not mark exit1 successful.
+The [modern](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2186-L2224)
+and [228](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1273-L1297)
+restart-prevention checks support optionB, but real-manager acceptance is still
+required. Directive availability is recorded in
+[systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RestartPreventExitStatus=).
+If a clean manager Result is mandatory, a separate operational alternative is
+to require `systemctl stop` during startup; it cancels restart on both managers,
+but leaves private early-stop semantics requiring an explicit user decision.
+
+IfB is approved, implement it separately from the modern stop-timeout drop-in.
+Test pre-READY private stop on both: no READY, one clean STOPPING, exit0, no new
+start after RestartSec, and explicit modern Result=protocol reporting. Also test
+pre-READY error exit1 still restarts, Running clean stop does not, and approved
+non-WSL watchdog SIGABRT still restarts. Do not alter the current readiness line,
+first shutdown deadline, custody exclusion or current failure expectations
+before the user chooses.

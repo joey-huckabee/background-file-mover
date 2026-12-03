@@ -36,6 +36,25 @@ def identity_digest(generator, recording, directory, files, sizes=None):
     return hashlib.sha256(frame).digest()
 
 
+def checkpoint_fixture(path):
+    """Only a generated host-local fixture; never unlink SQLite sidecars."""
+    assert path.is_file() and not path.is_symlink() and path.parent.name.startswith('systemd-'), 'not an owned synthetic fixture database'
+    with closing(sqlite3.connect(path, timeout=0)) as db:
+        result = db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        assert result and result[0] == 0, 'synthetic fixture checkpoint busy/incomplete'
+    assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'synthetic fixture sidecars remain after checkpoint/close'
+
+
+def settle_account_inspection(c, start, stop, closed):
+    # Read-only StateInspection can leave empty WAL/SHM even after real closure.
+    # Let the real writer recover/checkpoint them and close normally. No deletes.
+    pid = start(c)
+    result = stop(c)
+    closed()
+    c.result['empty_state_writer_close'] = dict(pid=pid, manager=result,
+        scope='fixture preparation before 10K256 population; not large-history startup measurement')
+
+
 def populate(path, config, jobs=JOBS, files=FILES):
     assert path.is_file() and path.parent.name.startswith('systemd-')
     names = [f'file-{i:03}' for i in range(files)]
@@ -61,6 +80,7 @@ def populate(path, config, jobs=JOBS, files=FILES):
             db.execute("INSERT INTO cancellations VALUES(?,'Cancelled','fixture-admin',1,1)", (job,))
         assert db.execute('SELECT count(*) FROM claims WHERE done=1').fetchone()[0] == jobs*files
         assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    checkpoint_fixture(path)
     return dict(jobs=jobs, files=jobs*files, completed_claims=jobs*files,
                 state='settled Cancelled; synthetic identities, no physical payloads')
 
@@ -103,9 +123,9 @@ def parse_http(raw):
 def exercise(c, host, execute, output, client, *, install, ctl, props, start, stop,
              journal, receipts, copy, stdin_exec, cursor, check_lifecycle, checkpoint=None):
     def closed():
-        execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
         value = json.loads(execute(f'{c.binary} --status {c.config_path}', '1000:1000').stdout)
         assert value['phase'] == 'NoActiveOwner', 'offline fixture preparation requires confirmed closed ownership'
+        execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
     closed()
     def copy_database(arguments):
         closed()
@@ -137,6 +157,9 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                json.dumps(dict(username='fixture-admin', password=password, confirm_password=password)).encode(),
                phase='history-account-init-empty-state', timeout=60)
     c.config = public
+    # Drain RO inspection residue while the state is still empty, without
+    # weakening the absent-sidecar checks on any later copy/replacement.
+    settle_account_inspection(c, start, stop, closed)
     local = output/(c.label+'-history.sqlite')
     copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
     assert not local.is_symlink()
@@ -159,6 +182,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     # Corrupted-final-job control: same private state, no payload effects.
     with closing(sqlite3.connect(local)) as db, db:
         db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
+    checkpoint_fixture(local)
     began = time.monotonic()
     pid = start(c)
     start_properties = props(c.unit)

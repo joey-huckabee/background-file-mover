@@ -1438,3 +1438,52 @@ checkout without this cleanup path. Run debug and release sequentially; each
 must finish owned cleanup before the next228 fixture starts. The separate modern
 retirement/design remain implemented at5d608185; its source attribution is still
 awaiting the retirement ledger's cat/show result.
+
+### Coordinator outcomes and fixture closure correction (2026-12-03)
+
+The coordinator reports both owned resource operations completed:
+
+| Operation | Final result / ledger |
+|---|---|
+| Modern exact retirement | RETIRED, exit0; `systemd-20261201T131823Z-61f1753a/cleanup-20261203T032732Z-3b523eca.json` |
+| Interrupted228 cleanup | CLEANED, exit0; `systemd-20261201T134735Z-3a2156ab/cleanup-20261203T032919Z-4ade6752.json` |
+
+No lab containers remain after those operations. These are resource-cleanup
+results, not acceptance/qualification. Modern retirement's resolved origin is
+Fedora `/usr/lib/systemd/system/service.d/10-timeout-abort.conf`, assigning abort.
+The [design](SYSTEMD-INTEGRATION-DESIGN.md#drop-in-precedence-verified-against-systemd-262)
+now specifies a proposed per-unit **90-stop-timeout.conf**, explains same-name
+selection versus lexical application order, and warns that other distributions
+or later site drop-ins can have different policy. No drop-in is implemented.
+
+Modern debug partial run `systemd-20261203T025002Z-f4f2f625` on e257a30 was FAILED
+(coordinator-reported12 passes/3 failures). Stop-restart, live-child, rate-limit,
+long-window, load and transfer-compare passed where run. Pre-ready clean stop
+still restarts as Result=protocol; the new
+[decision note](SYSTEMD-INTEGRATION-DESIGN.md#pre-ready-clean-stop-on-modern-systemd--decision-pending-2026-12-03)
+proposes options without changing the runtime/unit/test expectation. Both
+large-history cases failed the unchanged remote WAL/SHM absence check.
+No release-profile or complete-manager qualification is inferred.
+
+**Reproduced fixture cause:** account setup uses read-only StateInspection.
+A host stdlib SQLite reproduction showed that after the last read-only close,
+a zero-byte WAL and32768-byte SHM can remain. This is actual file residue,
+not proof of an active owner; neither file may simply be ignored or unlinked.
+Control `--status` itself does not open SQLite.
+
+Fixture preparation now starts and cleanly stops the **real daemon on empty
+state after account setup**, letting its writer handle SQLite recovery/checkpoint
+and normal closure. It then requires NoActiveOwner and absent sidecars before
+any copy. The empty-state PID/close is labelled preparation, distinct from the
+later10K256 startup measurement. No jobs are submitted in this preparation run,
+so no payload is claimed or delivered. The source enrollment/state identity and
+all real10K256 startup/clear assertions remain unchanged.
+
+Host-local generated DBs now explicitly commit/close their write transaction,
+run WAL checkpoint(TRUNCATE), close, and require absent sidecars before copying.
+A busy checkpoint fails; nothing unlinks a sidecar to force a pass. These helpers
+only touch this run's generated fixture files, not any operational database.
+Portable regressions reproduce read-only residue followed by writer-close cleanup
+and refusal while a real read snapshot prevents truncation. The actual new
+manager fixture flow still needs coordinator execution, including the next228
+run; do not count the portable reproduction as SLES/manager qualification.

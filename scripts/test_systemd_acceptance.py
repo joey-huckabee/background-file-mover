@@ -158,7 +158,7 @@ class Acceptance(unittest.TestCase):
             with patch('systemd_history.populate',side_effect=populate):
                 with self.assertRaisesRegex(RuntimeError,'intentional stop'):
                     exercise(c,lambda *a,**k: None,execute,Path(folder),'container',
-                        install=None,ctl=None,props=None,start=None,stop=None,journal=None,receipts=None,
+                        install=None,ctl=None,props=None,start=lambda c: '41',stop=lambda c: {},journal=None,receipts=None,
                         copy=copy,stdin_exec=private,cursor=None,check_lifecycle=None)
 
     def test_run_checkpoint_is_atomic_recovery_evidence_not_a_final_report(self):
@@ -184,6 +184,52 @@ class Acceptance(unittest.TestCase):
                     clean+'\n[2.0] systemd[1]: Killing process 41 with signal SIGABRT.',
                     clean+'\n[2.0] systemd[1]: Child 41 died (code=dumped, status=11/SEGV)'):
             with self.assertRaises(AssertionError): require_no_core_termination(bad)
+
+    def test_readonly_wal_residue_is_settled_by_real_writer_close_pattern(self):
+        from systemd_history import settle_account_inspection
+        with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:
+            path=Path(folder)/'state.sqlite'
+            with closing(sqlite3.connect(path)) as db:
+                db.execute('PRAGMA journal_mode=WAL').fetchone()
+                db.execute('CREATE TABLE sample(x)')
+                db.commit()
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
+                db.execute('SELECT * FROM sample').fetchall()
+            self.assertTrue(Path(str(path)+'-wal').exists())
+            writer=[]; calls=[]
+            def start(c):
+                calls.append('start')
+                writer.append(sqlite3.connect(path))
+                writer[0].execute('SELECT * FROM sample').fetchall()
+                return '41'
+            def stop(c):
+                calls.append('stop')
+                writer.pop().close()
+                return {'ExecMainStatus':'0'}
+            def closed():
+                calls.append('closed')
+                self.assertFalse(Path(str(path)+'-wal').exists())
+                self.assertFalse(Path(str(path)+'-shm').exists())
+            c=SimpleNamespace(result={})
+            settle_account_inspection(c,start,stop,closed)
+            self.assertEqual(calls,['start','stop','closed'])
+            self.assertEqual(c.result['empty_state_writer_close']['pid'],'41')
+
+    def test_generated_fixture_checkpoint_refuses_live_read_snapshot_without_deleting_it(self):
+        from systemd_history import checkpoint_fixture
+        with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:
+            path=Path(folder)/'state.sqlite'
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute('PRAGMA journal_mode=WAL').fetchone()
+                writer.execute('CREATE TABLE sample(x)'); writer.commit()
+                with closing(sqlite3.connect(path)) as reader:
+                    reader.execute('BEGIN'); reader.execute('SELECT * FROM sample').fetchall()
+                    writer.execute('INSERT INTO sample VALUES(1)'); writer.commit()
+                    with self.assertRaisesRegex(AssertionError,'checkpoint busy'):
+                        checkpoint_fixture(path)
+                    self.assertTrue(Path(str(path)+'-wal').exists())
+            checkpoint_fixture(path)
+            self.assertFalse(Path(str(path)+'-wal').exists())
 
     def test_common_candidate_preserves_budgets_and_hardening(self):
         unit = render('/tmp/debug', '/tmp/local/c/config.json', '/run/fixture.env')
