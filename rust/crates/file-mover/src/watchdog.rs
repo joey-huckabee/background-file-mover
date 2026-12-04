@@ -156,6 +156,10 @@ impl Timing {
 pub(crate) fn fault(_point: &'static str) {
     #[cfg(feature = "nfs-qualification")]
     {
+        if _point == "watchdog_reactor" {
+            let _ = mover_fs::qualification_reactor_pause();
+            return;
+        }
         if std::env::var("FILE_MOVER_QUALIFICATION_PAUSE")
             .ok()
             .as_deref()

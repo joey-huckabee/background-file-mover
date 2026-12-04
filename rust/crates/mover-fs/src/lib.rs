@@ -153,6 +153,7 @@ mod payload_io;
 mod qualification;
 mod relocate;
 pub use qualification::pause as qualification_pause;
+pub use qualification::reactor_pause as qualification_reactor_pause;
 pub use qualification::tls_cpu_hold as qualification_tls_cpu_hold;
 mod progress;
 mod transfer;

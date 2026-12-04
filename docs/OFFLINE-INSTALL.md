@@ -181,14 +181,25 @@ Storage continuity and private ownership remain provisioning prerequisites.
 
 `systemd/file-mover.service.in` is a **candidate**, not
 a claim of production qualification. It uses unit-scoped signals, control-group
-termination and no automatic final SIGKILL. It deliberately has `Restart=no` for
-explicit prototype activation; the shipping restart/account policy remains open.
+termination and no automatic final SIGKILL. The common candidate now configures
+`Type=notify`, `NotifyAccess=main`, `WatchdogSec=120`, `Restart=on-failure`,
+`RestartSec=5`, `TimeoutStartSec=0`, `LimitCORE=0` and three starts per 300 seconds
+using the v228 [Service] spellings. **Acceptance on both pinned managers and the
+10K256 history gate is pending; do not install/start/enable this candidate until
+those results are reviewed and the target core-privacy policy is approved.**
+See [the exact commands and pending results](SYSTEMD-LIFECYCLE-LAB.md#14-notifywatchdogrestart-candidate-acceptance-pr-3-results-pending).
+This is the assumed default-on watchdog only for a subsequently qualified
+candidate, not a declaration that today's template is qualified.
 There is no global `ExecStop --stop`, which could stop a foreign owner on old
 managers. `TimeoutStopSec=75` assumes the default 60-second application budget;
 set it above the actual configured budget and review the chosen manager's behavior.
-`Type=simple`/active does not establish mover readiness.
+`READY=1` is sent only after guarded startup/workers/listeners; active state alone
+is not a custody or transfer-completion proof. Before activation, independently
+verify effective settings on the chosen manager; a clean stop exits 0 and does
+not restart, error stop exits 1 and watchdog SIGABRT triggers restart policy.
 
-An authorized administrator must substitute the real immutable installation
+**Only after the pending acceptance and separate target authorization**, an
+authorized administrator must substitute the real immutable installation
 path, existing service user and group, and protected local config path for the
 four `@...@` placeholders. Inspect the result; never install unresolved placeholders.
 Install the reviewed unit under the actual service name, preserving an existing

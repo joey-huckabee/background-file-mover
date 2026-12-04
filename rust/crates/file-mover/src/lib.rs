@@ -373,7 +373,12 @@ impl Worker {
         let instance = guard.instance()?.clone();
         instance.validate()?;
         instance.prepare_database(&c.state_database)?;
+        let validation_started = std::time::Instant::now();
         let store = Arc::new(Store::open(&c.state_database)?);
+        control.lifecycle.startup_timing(
+            systemd_notify::StartupPhase::WriterValidation,
+            validation_started.elapsed(),
+        );
         if let Some(progress) = control.lifecycle.progress(watchdog::Key::Writer) {
             store.track_progress(progress)?;
         }
@@ -391,12 +396,17 @@ impl Worker {
         store.require_destination_bindings()?;
         let logging = logging::start(&c.logging);
         store.configure_limits(c.max_retained_jobs, c.max_retained_bytes)?;
+        let reader_started = std::time::Instant::now();
         let readers = read_store::ReadStore::start(
             c,
             store.clone(),
             instance.clone(),
             control.lifecycle.clone(),
         )?;
+        control.lifecycle.startup_timing(
+            systemd_notify::StartupPhase::ReadPool,
+            reader_started.elapsed(),
+        );
         let source_space = source_space::Monitor::start(
             c.source_space_admission.clone(),
             guard.clone(),
@@ -2719,6 +2729,7 @@ async fn serve_inner(
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     while !stop.load(Ordering::Relaxed) {
+        watchdog::fault("watchdog_reactor");
         if let Some(progress) = &reactor_progress {
             progress.tick();
         }

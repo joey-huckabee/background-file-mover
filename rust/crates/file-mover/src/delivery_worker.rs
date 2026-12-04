@@ -1271,6 +1271,8 @@ pub fn worker() -> Result<()> {
         };
         let mut checking_destination = false;
         let mut copying_payload = false;
+        #[cfg(feature = "nfs-qualification")]
+        let mut published_payload = false;
         let result = (|| -> Result<()> {
             if let Some(prior) = &source_authorization
                 && prior != &request.source_authorization
@@ -1604,7 +1606,14 @@ pub fn worker() -> Result<()> {
                                         },
                                     )?
                                 }
-                                TransferPhase::PublishIntent => mover_fs::publish_effect(&t, &c)?,
+                                TransferPhase::PublishIntent => {
+                                    let published = mover_fs::publish_effect(&t, &c)?;
+                                    #[cfg(feature = "nfs-qualification")]
+                                    {
+                                        published_payload = true;
+                                    }
+                                    published
+                                }
                                 _ => return Err("invalid payload phase".into()),
                             },
                             3 => mover_fs::published_custody_effect(&t, &c)?,
@@ -1643,6 +1652,13 @@ pub fn worker() -> Result<()> {
                 .into(),
             );
             reply.diagnostic = Some(super::diagnostic::describe(e.as_ref()));
+        }
+        // The filesystem effect and binding checks succeeded, but the parent
+        // has received no transfer receipt and cannot persist Published yet.
+        // Production has neither this selector nor this pause.
+        #[cfg(feature = "nfs-qualification")]
+        if published_payload && reply.error.is_none() {
+            mover_fs::qualification_pause("publish_receipt")?;
         }
         let finish = reply.error.is_some();
         write_frame(&mut channel, &serde_json::to_vec(&reply)?, REPLY_LIMIT)?;

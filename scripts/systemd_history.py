@@ -1,0 +1,317 @@
+"""SD-WD-HISTORY-10K256: offline synthetic fixture; authenticated online clear.
+
+This never accepts a real database path. The caller creates a fresh Case and
+copies its closed initialized state to its own new validation output directory.
+No claim here authorizes effects on the synthetic claim identities.
+"""
+import hashlib
+from contextlib import closing
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import time
+import uuid
+
+JOBS = 10_000
+FILES = 256
+
+
+def identity_digest(generator, recording, directory, files, sizes=None):
+    frame = bytearray(b'BFM-REQUEST-IDENTITY\0v1\0')
+    def string(value):
+        encoded = value.encode()
+        frame.extend(len(encoded).to_bytes(4, 'big'))
+        frame.extend(encoded)
+    for value in (generator, recording, directory):
+        string(value)
+    paths = sorted(files, key=lambda p: p.encode())
+    frame.extend(len(paths).to_bytes(4, 'big'))
+    for path in paths:
+        string(path)
+    frame.append(int(sizes is not None))
+    if sizes is not None:
+        for path in paths:
+            frame.extend(int(sizes[path]).to_bytes(8, 'big'))
+    return hashlib.sha256(frame).digest()
+
+
+def checkpoint_fixture(path):
+    """Only a generated host-local fixture; never unlink SQLite sidecars."""
+    assert path.is_file() and not path.is_symlink() and path.parent.name.startswith('systemd-'), 'not an owned synthetic fixture database'
+    with closing(sqlite3.connect(path, timeout=0)) as db:
+        result = db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+        assert result and result[0] == 0, 'synthetic fixture checkpoint busy/incomplete'
+    assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'synthetic fixture sidecars remain after checkpoint/close'
+
+
+def settle_account_inspection(c, start, stop, closed):
+    # Read-only StateInspection can leave empty WAL/SHM even after real closure.
+    # Let the real writer recover/checkpoint them and close normally. No deletes.
+    c.result['history_stage'] = 'empty-state-writer-close'
+    pid = start(c)
+    result = stop(c)
+    closed()
+    c.result['empty_state_writer_close'] = dict(pid=pid, manager=result,
+        scope='fixture preparation before 10K256 population; not large-history startup measurement')
+
+
+def populate(path, config, jobs=JOBS, files=FILES):
+    assert path.is_file() and path.parent.name.startswith('systemd-')
+    names = [f'file-{i:03}' for i in range(files)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('PRAGMA foreign_keys=ON')
+        assert db.execute('SELECT count(*) FROM jobs').fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM source_enrollment").fetchone()[0] == 1
+        for job in range(1, jobs+1):
+            recording = str(uuid.UUID(int=job))
+            relative = f'history-{job}'
+            directory = config['source_root']+'/'+relative
+            db.execute('INSERT INTO jobs(job_id,generator_id,submission_id,source_directory,source_root_id,source_root_path,source_relative_directory,destination_id,destination_path,group_by_generator,delete_source_after_commit,missing_retry_seconds,file_count,identity_kind,recording_uuid,request_identity_version,request_identity_sha256) VALUES(?,?,NULL,?,?,?,?,?,?,0,0,300,?,1,?,1,?)',
+                       (job, config['generator_id'], directory, config['source_binding']['root_id'],
+                        config['source_root'], relative, config['destination_binding']['root_id'],
+                        config['destination_root'], files, uuid.UUID(recording).bytes,
+                        identity_digest(config['generator_id'], recording, directory, names)))
+            # Match Database::accept: durable binding assertion; observation stays
+            # NULL until actual destination authorization (none for cancelled fixtures).
+            db.execute('INSERT INTO destination_bindings(job_id,binding) VALUES(?,?)',
+                       (job, json.dumps(config['destination_binding'], separators=(',', ':'))))
+            db.executemany('INSERT INTO files VALUES(?,?,?,NULL)', [(job, i, name) for i, name in enumerate(names)])
+            # Same synthetic identity shape/size as the 10K256 store regression.
+            identity = '1:1:2:1000:7:1:0:1'
+            db.executemany('INSERT INTO claims VALUES(?,?,?,?,?,?,?,?,?,1)',
+                           [(job, i, config['source_root'], relative+'/'+name, f'{job}-{i}',
+                             identity, identity, identity, identity) for i, name in enumerate(names)])
+            db.execute("INSERT INTO cancellations VALUES(?,'Cancelled','fixture-admin',1,1)", (job,))
+        assert db.execute('SELECT count(*) FROM claims WHERE done=1').fetchone()[0] == jobs*files
+        assert db.execute('SELECT count(*) FROM destination_bindings').fetchone()[0] == jobs
+        assert not db.execute('SELECT job_id FROM jobs EXCEPT SELECT job_id FROM destination_bindings').fetchall()
+        assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    checkpoint_fixture(path)
+    return dict(jobs=jobs, files=jobs*files, completed_claims=jobs*files,
+                state='settled Cancelled; synthetic identities, no physical payloads')
+
+
+def private_running_status(c, execute):
+    response = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
+    assert response.returncode == 0, 'history private --status failed'
+    status = json.loads(response.stdout)
+    assert status['phase'] == 'Running', 'history private --status is not Running'
+    return status
+
+
+def checkpoint_gap_bound(intervals):
+    assert len(intervals) >= 2, 'missing writer witnesses'
+    for interval in intervals:
+        assert interval['start'] <= interval['end']
+    bounds = []
+    for previous, current in zip(intervals, intervals[1:]):
+        assert previous['end'] <= current['start'], 'writer witness intervals overlap'
+        bounds.append(current['end']-previous['start'])
+    return max(bounds)
+
+
+def _parse_http(raw):
+    # Private admin response; never include bytes in errors/reports.
+    assert len(raw) <= 131072, 'private HTTP response exceeds bound'
+    head, body = raw.split(b'\r\n\r\n', 1)
+    fields = head.split(b'\r\n')
+    code = int(fields[0].split()[1])
+    headers = {}
+    for field in fields[1:]:
+        key, value = field.split(b':', 1)
+        key = key.lower()
+        assert key not in headers, 'duplicate private response header'
+        headers[key] = value.strip()
+    assert b'transfer-encoding' not in headers
+    assert int(headers[b'content-length']) == len(body)
+    return code, headers, json.loads(body) if body else None
+
+
+def parse_http(raw):
+    try:
+        return _parse_http(raw)
+    except (ValueError, IndexError, KeyError, AssertionError):
+        raise ValueError('invalid private HTTP response (bytes withheld)') from None
+
+
+def exercise(c, host, execute, output, client, *, install, ctl, props, start, stop,
+             journal, receipts, copy, stdin_exec, cursor, check_lifecycle, checkpoint=None):
+    def closed():
+        value = json.loads(execute(f'{c.binary} --status {c.config_path}', '1000:1000').stdout)
+        assert value['phase'] == 'NoActiveOwner', 'offline fixture preparation requires confirmed closed ownership'
+        execute(f'test ! -e {c.base}/state/jobs.sqlite-wal; test ! -e {c.base}/state/jobs.sqlite-shm', '1000:1000')
+    closed()
+    def copy_database(arguments):
+        closed()
+        for value in arguments[1:]:
+            if not value.startswith(client+':'):
+                path = Path(value)
+                assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'offline DB sidecars present'
+        c.result['history_stage'] = 'offline-database-copy'
+        if checkpoint: checkpoint()
+        began = time.monotonic()
+        copy(arguments, timeout=300)
+        c.result.setdefault('database_copy_seconds', []).append(round(time.monotonic()-began, 3))
+        if checkpoint: checkpoint()
+    # Only fixture-owned account/key material; values never enter argv/reports.
+    account, creds, operator = (c.base+'/'+n for n in ('account', 'credentials', 'operator'))
+    execute(f'umask 077; mkdir {account} {creds} {operator}; chmod 700 {account} {creds} {operator}', '1000:1000')
+    public = dict(c.config)
+    public['native_ingress'] = dict(transport='http', operator_socket=operator+'/api.sock')
+    public['admin_ingress'] = dict(bind='127.0.0.1:19880', authority='localhost:19880',
+                                  server_certificates=[creds+'/server.der'], server_key=creds+'/server.key.der',
+                                  server_ca_certificates=[creds+'/ca.der'], account_directory=account)
+    public['max_retained_jobs'] = JOBS
+    # Generate local CA + server using manager OpenSSL; no downloads/installs.
+    manager_creds = '/sles'+creds
+    host(f"umask 077; cd {manager_creds}; printf '%s\\n' '[req]' 'distinguished_name=dn' 'x509_extensions=v3_ca' '[dn]' '[v3_ca]' 'basicConstraints=critical,CA:TRUE' 'keyUsage=critical,keyCertSign,cRLSign' >ca.conf; openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 -config ca.conf -subj /CN=Fixture-CA -keyout ca.key -out ca.pem >/dev/null 2>&1; openssl req -new -newkey rsa:2048 -nodes -sha256 -subj /CN=localhost -keyout server.key -out server.csr >/dev/null 2>&1; printf '%s\\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:localhost,IP:127.0.0.1' >extensions; openssl x509 -req -sha256 -days 2 -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -extfile extensions -out server.pem >/dev/null 2>&1; openssl x509 -in ca.pem -outform DER -out ca.der; openssl x509 -in server.pem -outform DER -out server.der; openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out server.key.der; rm ca.key server.key server.csr extensions ca.conf; chmod 600 *", user='1000:1000')
+    execute(f"cat >{c.config_path} <<'JSON'\n{json.dumps(public)}\nJSON", '1000:1000')
+    password = secrets.token_urlsafe(24)
+    stdin_exec(f'{c.binary} --admin-account-init {c.config_path} --account-dir {account} --stdin',
+               json.dumps(dict(username='fixture-admin', password=password, confirm_password=password)).encode(),
+               phase='history-account-init-empty-state', timeout=60)
+    c.config = public
+    # Drain RO inspection residue while the state is still empty, without
+    # weakening the absent-sidecar checks on any later copy/replacement.
+    settle_account_inspection(c, start, stop, closed)
+    local = output/(c.label+'-history.sqlite')
+    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
+    assert not local.is_symlink()
+    c.result['history_stage'] = 'populate-10000x256'
+    if checkpoint: checkpoint()
+    stage = time.monotonic()
+    c.result['dataset'] = populate(local, c.config)
+    c.result['dataset_build_seconds'] = round(time.monotonic()-stage, 3)
+    if checkpoint: checkpoint()
+    with local.open('rb') as stream:
+        c.result['dataset_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    pristine = output/(c.label+'-pristine.sqlite')
+    # Keep a validated pre-clear copy; this file never becomes a running database.
+    import shutil
+    for path in (local, pristine):
+        assert not Path(str(path)+'-wal').exists() and not Path(str(path)+'-shm').exists(), 'sidecars before pristine copy'
+    shutil.copyfile(local, pristine)
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
+    # Corrupted-final-job control: same private state, no payload effects.
+    with closing(sqlite3.connect(local)) as db, db:
+        db.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000')
+    checkpoint_fixture(local)
+    c.result['history_stage'] = 'large-history-startup'
+    began = time.monotonic()
+    pid = start(c)
+    start_properties = props(c.unit)
+    restart_key = 'ExecMainStartTimestampMonotonic'
+    assert int(start_properties[restart_key]) > 0
+    c.result['history_restart_observation'] = dict(initial=start_properties,
+        native_NRestarts_supported='NRestarts' in start_properties,
+        fallback='unchanged main PID and exact main start timestamp; v228 has no NRestarts DBus property')
+    def same_owner():
+        now = props(c.unit)
+        assert now['MainPID'] == pid and now[restart_key] == start_properties[restart_key] and now['Result'] == start_properties['Result'], (start_properties, now)
+        if 'NRestarts' in start_properties:
+            assert now['NRestarts'] == start_properties['NRestarts'], (start_properties, now)
+    c.result['startup_validation_and_readers_seconds'] = time.monotonic()-began
+    cookie, csrf = None, None
+    witnesses = []
+    def request(method, path, data=None, proof=None, witness=False):
+        nonlocal cookie, csrf
+        payload = b'' if data is None else json.dumps(data).encode()
+        headers = [f'{method} {path} HTTP/1.1', 'Host: localhost:19880', 'Connection: close',
+                   'Content-Type: application/json', 'Origin: https://localhost:19880', f'Content-Length: {len(payload)}']
+        if cookie:
+            headers += ['Cookie: '+cookie, 'Mover-CSRF-Token: '+csrf]
+        if proof:
+            headers.append('Mover-Confirmation: '+proof)
+        raw = ('\r\n'.join(headers)+'\r\n\r\n').encode()+payload
+        started = time.monotonic()
+        reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost', raw, manager=True, phase='history-admin-'+method+'-'+('login' if path.endswith('/login') else 'clear' if method == 'POST' else 'confirmation'), timeout=20)
+        code, h, body = parse_http(reply)
+        if b'set-cookie' in h:
+            cookie = h[b'set-cookie'].decode().split(';', 1)[0]
+            csrf = h[b'mover-csrf-token'].decode()
+        assert code == 200, f'private admin request failed ({code}; body withheld)'
+        if witness:
+            witnesses.append(dict(start=started, end=time.monotonic(), kind=method))
+        return body
+    request('POST', '/api/v2/admin/login', dict(username='fixture-admin', password=password))
+    password = None
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    poll_done = threading.Event()
+    def poll():
+        times = []
+        while not poll_done.is_set():
+            began = time.monotonic()
+            private_running_status(c, execute)
+            times.append(time.monotonic()-began)
+            poll_done.wait(.1)
+        return times
+    c.result['history_poll_scope'] = 'private --status lifecycle/control responsiveness during online clear; NOT ReadStore display-query latency'
+    cleared, latencies = 0, []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(poll)
+        try:
+            # 32 stays within the existing 256-selection bound and the unchanged
+            # five-second admin request deadline; no runtime limit is increased.
+            for first in range(1, JOBS+1, 32):
+                ids = list(range(first, min(JOBS+1, first+32)))
+                query = ','.join(map(str, ids))
+                confirmation = request('GET', '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, witness=True)
+                began = time.monotonic()
+                result = request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': list(map(str, ids))},
+                                 confirmation['confirmation']['token'], witness=True)
+                assert result['cleared_count'] == len(ids), 'online clear skipped history'
+                cleared += result['cleared_count']
+                latencies.append(time.monotonic()-began)
+                same_owner()
+            # Bracket completion with another fresh writer-side scope lookup.
+            request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True)
+        finally:
+            poll_done.set()
+        c.result['history_status_poll_seconds'] = pending.result()
+    cookie, csrf = None, None
+    bound = checkpoint_gap_bound(witnesses)
+    assert bound < 60, 'writer checkpoint interval upper bound reached freshness'
+    lines = receipts(journal(c.unit), pid)
+    assert not any('Critical loop progress stale' in r for r in lines)
+    # Include at least three full default-profile heartbeats even if clear ran
+    # quickly. Never count startup (before READY) as a live-watchdog interval.
+    until = time.monotonic()+125
+    while sum('WATCHDOG=1' in r for r in receipts(journal(c.unit), pid)) < 3:
+        assert time.monotonic()<until, 'history watchdog did not remain armed'
+        same_owner()
+        time.sleep(1)
+    stop(c)
+    final = output/(c.label+'-cleared.sqlite')
+    copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(final)])
+    with closing(sqlite3.connect(final)) as db:
+        assert all(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0 for table in ('jobs', 'files', 'claims'))
+    # Run corrupt-startup refusal LAST: opening a failed-validation database may
+    # legitimately leave WAL/SHM. Never delete them or replace that database.
+    copy_database(['cp', str(local), client+':'+c.base+'/state/jobs.sqlite'])
+    execute(f'chown 1000:1000 {c.base}/state/jobs.sqlite; chmod 600 {c.base}/state/jobs.sqlite')
+    c.result['history_stage'] = 'corrupt-final-job-startup-control'
+    install(c)
+    negative_mark = cursor()
+    ctl(f'start --no-block {c.unit}')
+    from systemd_startup_probe import StartupProbe
+    observation = StartupProbe(c.result, host, c.result['history_stage'], checkpoint)
+    end = time.monotonic()+1200
+    while True:
+        current = props(c.unit)
+        observation.observe(current)
+        if current['ExecMainStatus'] == '1':
+            break
+        assert time.monotonic()<end, 'corrupt final history row did not refuse'
+        time.sleep(.2)
+    ctl(f'stop {c.unit}', check=False)
+    # Failed startup can leave valid SQLite sidecars. No copy/replace follows.
+    check_lifecycle(c, after=negative_mark, ready=False, failed=True)
+    c.result['corrupt_final_job_refused_without_ready'] = True
+    c.result.update(online_cleared_count=cleared, online_batch_seconds=latencies,
+                    writer_checkpoint_intervals=witnesses,
+                    writer_checkpoint_gap_upper_bound_seconds=bound,
+                    checkpoint_evidence='Successful fresh writer-side confirmation/clear requests bracket actual dispatch-entry pulses; end(next)-start(previous) bounds adjacent checkpoint gaps throughout online clear. Not exact internal timestamp telemetry.',
+                    passed=True)
