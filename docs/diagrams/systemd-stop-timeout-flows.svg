@@ -33,7 +33,7 @@ text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 
 <text x="46" y="538">failed / timeout; no auto restart</text>
 <path class="line" d="M225 569 V598"/>
 <rect class="box" x="30" y="603" width="390" height="88" rx="9"/>
-<text x="46" y="633">Manual start may exec on228</text>
+<text x="46" y="633">Manual start may exec on 228</text>
 <text x="46" y="660">InstanceGuard must refuse custody</text>
 <text x="465" y="88" class="head">Modern observed: abort</text>
 <rect class="warn" x="465" y="115" width="390" height="88" rx="9"/>
@@ -45,7 +45,7 @@ text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 
 <text x="481" y="294">STOP_WATCHDOG sends SIGABRT</text>
 <path class="line" d="M660 325 V354"/>
 <rect class="warn" x="465" y="359" width="390" height="88" rx="9"/>
-<text x="481" y="389">Observed PID2934 is killed</text>
+<text x="481" y="389">Observed PID 2934 is killed</text>
 <text x="481" y="416">Result=timeout</text>
 <path class="line" d="M660 447 V476"/>
 <rect class="warn" x="465" y="481" width="390" height="88" rx="9"/>
@@ -75,7 +75,7 @@ text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 
 <rect class="ok" x="900" y="603" width="390" height="88" rx="9"/>
 <text x="916" y="633">Manual start blocked on&gt;=246</text>
 <text x="916" y="660">Guard remains an extra protection</text>
-<text x="30" y="755" class="note">T = TimeoutStopSec. With a surviving process, the terminate path spans roughly2×T.</text>
+<text x="30" y="755" class="note">T = TimeoutStopSec. With a surviving process, the terminate path spans roughly 2×T.</text>
 <text x="30" y="783" class="note">No ExecStop or ExecStopPost is configured. FINAL_SIGTERM does not reset the app deadline.</text>
 <text x="30" y="820" class="head">Watchdog expiry still uses SIGABRT; target core-privacy approval stays open.</text>
 </svg>

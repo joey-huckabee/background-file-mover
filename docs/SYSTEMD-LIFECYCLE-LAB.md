@@ -1496,8 +1496,8 @@ added. The stop-timeout modern drop-in is still **design only**, with no approva
 for implementation. Its partial-mode exclusions remain unchanged.
 
 The pre-ready harness now proves two distinct bad-config invocations each
-exit1 with no READY, one failure STOPPING, and at least RestartSec=5 between
-failure notifications, before cancelling further error retries. It resets the
+exit 1 with no READY, one failure STOPPING, and at least RestartSec=5 from each
+exit to the next fork, before cancelling further error retries. It resets the
 start-limit fixture afterwards, then tests manager/private early stop: no READY,
 one clean STOPPING, normal exit0 and no subsequent main-start/restart-counter
 change across6s. Modern private stop must retain Result=protocol in the report;
@@ -1615,3 +1615,30 @@ single-pass preflight/no repeated full validation, before/after READ_STARTUP
 numbers, then rerun original large-history. See
 [the measured product finding](STARTUP-PREFLIGHT-COST.md). Watchdog activation and
 complete qualification remain open; no product change is part of this commit.
+
+### P3 journal timing and retirement wording (2026-12-04)
+
+Clean exits and pre-READY protocol results already use PID-scoped journals on
+both managers. The startup-error RestartSec assertion is now strengthened from
+failure-notification spacing to **each PID's exit1 Main-process-exited timestamp
+to the next PID's Forked timestamp**, requiring at least five seconds. Exact
+lines and intervals are retained in the proof. No service, unit, timing or
+fixture behavior changes. The completed modern retirement predates the later
+required ps-roster guard; that historical ledger is not claimed to contain it.
+
+The coordinator reports 228 debug/release and modern debug partial runs on
+f7b2df57 successful, with modern release still running. To apply the strengthened
+assertion to saved evidence without repeating managers, run from PowerShell
+(replace the paths with the four completed runs):
+
+```powershell
+python scripts/check-systemd-restart-evidence.py 'rust/validation/<228-debug>/report.json' 'rust/validation/<228-release>/report.json' 'rust/validation/<modern-debug>/report.json' 'rust/validation/<modern-release>/report.json'
+```
+
+This read-only recheck saves nothing, prints report/journal hashes and exit-to-fork
+intervals, and requires successful partial reports and the same recorded PIDs.
+If all four pass, **no manager rerun is needed for this assertion-only change**;
+keep the original reports/head labels and attach the recheck output as supplemental
+evidence. A missing journal/timestamp/PID or interval below five seconds fails;
+do not credit that run under the stronger assertion. This is not new qualification
+or a rewrite of old results. Product Rust artifacts and gates are unchanged.

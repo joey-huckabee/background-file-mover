@@ -141,24 +141,35 @@ def startup_error_restarts(text, unit):
     pids=list(dict.fromkeys(e['pid'] for e in events if 'STATUS=Stopping after service failure' in e['fields']))
     assert len(pids) >= 2, 'pre-READY exit1 did not restart into a second failed invocation'
     exits={pid: [] for pid in pids}
+    forks={pid: [] for pid in pids}
     active=None
     for line in text.splitlines():
         match=re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$',line)
         if not match: continue
         message=match[1]
         fork=re.search(r'\bForked .* as ([1-9][0-9]*)(?:[ .].*)?$',message)
-        if fork: active=fork[1]
+        stamp=re.match(r'^\[\s*([0-9]+(?:\.[0-9]+)?)\]',line)
+        if fork:
+            active=fork[1]
+            if active in forks:
+                assert stamp, 'fork lacks manager monotonic timestamp'
+                forks[active].append(dict(seconds=float(stamp[1]),line=line))
         ended=re.match(r'Main process exited, code=([a-z]+), status=([0-9]+)/',message)
         if ended and active in exits:
-            exits[active].append(dict(code=ended[1], status=int(ended[2]),line=line))
+            assert stamp, 'exit lacks manager monotonic timestamp'
+            exits[active].append(dict(code=ended[1], status=int(ended[2]), seconds=float(stamp[1]),line=line))
     for pid in pids:
         lifecycle_receipts(text,pid,ready=False,failed=True)
+        assert len(forks[pid]) == 1, f'pre-READY invocation lacks exact fork evidence: pid={pid}'
         assert len(exits[pid]) == 1 and exits[pid][0]['code'] == 'exited' and exits[pid][0]['status'] == 1, f'pre-READY invocation lacks exact exit1 evidence: pid={pid}'
     starts=[next(e for e in events if e['pid']==pid and 'STOPPING=1' in e['fields']) for pid in pids]
     times=[e['manager_monotonic_seconds'] for e in starts]
     assert all(t is not None for t in times), 'missing failure notification timestamps'
-    assert all(b-a >= 5 for a,b in zip(times,times[1:])), 'pre-READY restart preceded RestartSec=5'
-    return dict(pids=pids, exits=exits, failure_notification_monotonic_seconds=times,
+    intervals=[dict(exited_pid=old,next_pid=new,exit=exits[old][0],fork=forks[new][0],
+                    seconds=forks[new][0]['seconds']-exits[old][0]['seconds'])
+               for old,new in zip(pids,pids[1:])]
+    assert all(i['seconds'] >= 5 for i in intervals), f'pre-READY exit-to-fork restart preceded RestartSec=5: {intervals}'
+    return dict(pids=pids, exits=exits, forks=forks, restart_intervals=intervals, failure_notification_monotonic_seconds=times,
                 proof='distinct pre-READY exit1 invocations restarted with unchanged RestartSec=5')
 
 

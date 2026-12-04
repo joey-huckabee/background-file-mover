@@ -353,7 +353,12 @@ class Acceptance(unittest.TestCase):
             first,second=one(41,1),one(42,7)
             proof=startup_error_restarts(first+second,unit)
             self.assertEqual(proof['pids'],['41','42'])
-            for wrong in (first,first+one(42,3),first+second.replace('status=1/FAILURE','status=0/SUCCESS'),
+            self.assertAlmostEqual(proof['restart_intervals'][0]['seconds'],5.8)
+            # Notifications are six seconds apart but slow first shutdown leaves
+            # only four seconds from actual exit to the next fork: must refuse.
+            slow_exit=first.replace('[1.2]', '[3.0]')
+            for wrong in (first,first+one(42,3),slow_exit+second,
+                          first+second.replace('[7]', '[no-time]'),first+second.replace('status=1/FAILURE','status=0/SUCCESS'),
                           first+second.replace('as 42','as 43'),
                           first+second+f'[8] host systemd[1]: {unit}: Got notification message from PID 42 (STOPPING=1, STATUS=Stopping after service failure)\n'):
                 with self.assertRaises(AssertionError): startup_error_restarts(wrong,unit)

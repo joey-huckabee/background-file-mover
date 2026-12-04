@@ -62,7 +62,7 @@ This is not a claim that every intermediate or future version has been tested.
 | `WatchdogSec=120` | Enables manager watchdog after startup. | Same role; additional modern timeout/failure controls exist. | 120-second proposed profile, not a byte-throughput deadline. |
 | `WatchdogSignal` | Unknown directive; abort signal is fixed SIGABRT. | Supported since 240; default SIGABRT, configurable. | Omit; require effective SIGABRT on both. |
 | `Restart=on-failure` | Failure-based restart, not prompt clean exit. | Same selected policy. | on-failure; keep #134 exit accounting. |
-| `RestartPreventExitStatus=0` | Supported since189; suppress main-process exit0 restarts. | Suppresses exit0 restart even when pre-READY Result=protocol. | **User approved 2026-12-03, option B**; keep exit1/watchdog restart behavior. |
+| `RestartPreventExitStatus=0` | Supported since 189; suppress main-process exit 0 restarts. | Suppresses exit 0 restart even when pre-READY Result=protocol. | **User approved 2026-12-03, option B**; keep exit 1/watchdog restart behavior. |
 | `RestartSec=5` | Fixed restart delay. | Same base delay; modern RestartSteps/RestartMaxDelaySec can add backoff if separately enabled. | 5 seconds; no modern restart/backoff overrides. |
 | `StartLimitInterval=300`, `StartLimitBurst=3` in **[Service]** | Correct section and names. | Accepted compatibility entries mapped to unit rate limits in v262. | Keep this single common spelling/placement. |
 | `StartLimitIntervalSec=300`, `StartLimitBurst=3` in **[Unit]** | Not the 228 spelling/placement. | Canonical newer form. Unit.StartLimitInterval also survives as a compatibility alias. | Document, do not mix into the common unit. |
@@ -459,7 +459,7 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 -Restart=no
 +# Preserve guard/worker refusal on every automatic attempt.
 +Restart=on-failure
-+# User-approved2026-12-03: exit0 must not relaunch a pre-READY notify service.
++# User-approved2026-12-03: exit 0 must not relaunch a pre-READY notify service.
 +RestartPreventExitStatus=0
 ```
 
@@ -780,7 +780,7 @@ image ID and recorded package NEVRAs identify the observed manager profile.
 
 ### WSL collector observability blocker (2026-12-01)
 
-The first WSL root entry view has init, not systemd, as PID1 and cannot reach
+The first WSL root entry view has init, not systemd, as PID 1 and cannot reach
 journald/coredump records. The read-only namespace/report probe and explicit
 non-container VM manager namespace selection are documented in lab §14. No
 collector is assumed observable merely from an empty record set or a functioning
@@ -791,8 +791,8 @@ observable collector backend, accepting that limitation or a different proof
 method is a new user decision, **not approved by the existing collector flag**.
 No sysctl/config/ACL change, target-policy approval or qualification is inferred.
 
-The returned read-only probe now confirms the VM backend: WSL-entry PID17 is
-root systemd PID1 in its own namespace, with active journald/coredump socket;
+The returned read-only probe now confirms the VM backend: WSL-entry PID 17 is
+root systemd PID 1 in its own namespace, with active journald/coredump socket;
 the lab managers are distinct excluded containers. Both retained processes did
 terminate with SIGABRT. Queries now explicitly enter the reviewed VM namespace
 and resolve each collector PID through a unique public boot/time/owned-cgroup/
@@ -873,7 +873,7 @@ change is a separate user question; stop rather than silently expanding scope.
 
 ### Partial WSL matrix correction: stop-timeout abort (2026-12-01)
 
-Modern report61f1753a confirms PID2934 was killed by SIGABRT after its eight-second
+Modern report 61f1753a confirms PID 2934 was killed by SIGABRT after its eight-second
 stop timeout, with Result=timeout. This was not heartbeat expiry. The partial
 exclusion therefore includes incomplete-stop as well as the six watchdog/recovery
 abort kinds, on both managers; all remain not_run, never passed. Remaining tests
@@ -895,7 +895,7 @@ the implementation and its effective-policy tests pass.
 ### Incident, evidence and attribution
 
 Modern report `systemd-20261201T131823Z-61f1753a` establishes the mechanism:
-PID2934 sent clean STOPPING, entered stop-sigterm, exceeded the test's eight-second
+PID 2934 sent clean STOPPING, entered stop-sigterm, exceeded the test's eight-second
 manager timeout and received SIGABRT; systemd recorded killed/status6 and
 Result=timeout. This is a **stop timeout**, not WatchdogSec expiry. The common
 unit and harness rendering contain no TimeoutStopFailureMode assignment.
@@ -911,7 +911,7 @@ cat assignment agrees with show. This is Fedora's **type-wide vendor service.d
 drop-in**, not the common mover unit, harness or upstream manager default.
 Other distributions may ship another value/name or no override; inspect each
 actual target rather than infer behavior from the systemd version alone.
-Modern retirement completed RETIRED/exit0; this is resource retirement, not
+Modern retirement completed RETIRED/exit 0; this is resource retirement, not
 acceptance evidence. The cat/show/manager/package captures remain in its new
 ledger after container removal.
 
@@ -923,7 +923,7 @@ kill and enters stop-post with SERVICE_FAILURE_TIMEOUT. The analogous
 uses SERVICE_FINAL_SIGKILL. Thus the literal stop-sigterm constant is STOP_SIGKILL,
 not FINAL_SIGKILL; neither branch's no-SIGKILL protection prevents its earlier
 abort branch. This explains why our existing SendSIGKILL=no did not prevent
-PID2934's abort.
+PID 2934's abort.
 
 ![Stop-timeout state flows](diagrams/systemd-stop-timeout-flows.svg)
 
@@ -967,21 +967,21 @@ separate **same-basename selection** from **application order**:
 Therefore the old draft `10-stop-timeout.conf` was wrong for this incident:
 it sorts **before** `10-timeout-abort.conf`. Use the proposed per-unit
 `99-file-mover-stop-timeout.conf`, provisioned under
-`/etc/systemd/system/file-mover.service.d/`, to follow Fedora's confirmed `10-timeout-abort.conf`. This99 name follows the
+`/etc/systemd/system/file-mover.service.d/`, to follow Fedora's confirmed `10-timeout-abort.conf`. This 99 name follows the
 only vendor timeout-mode file confirmed in the captured ledger; it is not a
 guarantee about unknown vendor/site filenames.
 A per-unit file with the **same** basename as a vendor type-wide file would
 instead replace that basename's selection, but this design does not mask/replace
-the vendor file. Another later file can still override99. Inspect cat/DropInPaths
+the vendor file. Another later file can still override 99. Inspect cat/DropInPaths
 and require effective terminate; do not silently defeat site policy.
 
-Acceptance must include the observed type-wide vendor10/per-unit99 combination, a
+Acceptance must include the observed type-wide vendor 10/per-unit 99 combination, a
 same-basename specificity/root case, and an intentionally later `99-zz-site-policy.conf` abort override
 that blocks the timeout test. A same-specificity `/etc/10-early.conf` versus
 `/usr/lib/99-late.conf` case must prove that directory priority does not reorder
 different basenames. These remain future **real-manager** tests. The portable
 `scripts/test_systemd_dropin_design.py` now creates the type-wide vendor abort
-file and the proposed per-unit99 fixture, checks lexical application, reproduces
+file and the proposed per-unit 99 fixture, checks lexical application, reproduces
 the losing10 name, and demonstrates a later site override. This is not a systemd
 merge/qualification pass or an installed drop-in.
 
@@ -1037,7 +1037,7 @@ in this candidate.
    [stop_by_notify](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2714-L2728)
    arms the first timer and enters stop-sigterm **without sending SIGTERM**
    ([228 source](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1573-L1586)).
-3. With terminate (or228's unchanged branch) and SendSIGKILL=no, the first timer
+3. With terminate (or 228's unchanged branch) and SendSIGKILL=no, the first timer
    expiry skips SIGKILL and enters stop-post with timeout recorded. With no
    ExecStopPost, [stop_post](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2619-L2645)
    immediately enters **FINAL_SIGTERM**, sends another SIGTERM to the cgroup and
@@ -1054,21 +1054,21 @@ in this candidate.
 
 This surviving-through-final-timeout route does **not** schedule retry attempts
 or a deferred restart when the process later exits. A successful earlier exit
-can take another path governed by its real exit status/result; clean exit0 is
+can take another path governed by its real exit status/result; clean exit 0 is
 protected by approved optionB. An explicit manager stop independently suppresses
 automatic restart. Do not confuse these cases.
 
 While the old process remains after failed/timeout, the test contender is a
-**manual `systemctl start`**. On>=246,
+**manual `systemctl start`**. On >=246,
 [adverse_to_leftover_processes](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2914-L2933)
 refuses ExecStart for this control-group/SendSIGKILL=no unit
 ([already present in246](https://github.com/systemd/systemd/blob/v246/src/core/service.c#L2080-L2100)).
-On228, [service_enter_start](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1710-L1745)
+On 228, [service_enter_start](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1710-L1745)
 has **no such manager refusal**: it may exec a second coordinator in the populated
 cgroup. InstanceGuard/worker exclusion must refuse that contender before custody
-or payload effects. Do not assert no ExecStart on228; assert no new admitted
+or payload effects. Do not assert no ExecStart on 228; assert no new admitted
 instance/READY/effects and unchanged original state/epoch. A rejected contender
-may exit1 and hit the existing start limit; it is not adopted as the old owner.
+may exit 1 and hit the existing start limit; it is not adopted as the old owner.
 
 Inspect the original PID/cgroup and application status until actual exit, even
 if unit MainPID becomes0 or ActiveState becomes failed. Timeout is not worker
@@ -1119,8 +1119,8 @@ partial matrix's permission to cause SIGABRT:
   timestamps, no new manager fork/start and original PID still alive. Include
   notify-only stop so this is not masked by an explicit stop job's restart ban.
   Query failures remain unverified; this is not crash-collector Storage:none proof.
-- Only then issue a manual start contender. On>=246, assert **no new successful
-  ExecStart** while the old cgroup is populated. On228, expect a contender may
+- Only then issue a manual start contender. On >=246, assert **no new successful
+  ExecStart** while the old cgroup is populated. On 228, expect a contender may
   exec but must fail instance admission before READY/payload effects; preserve
   the original guard/state/epoch. Record the refusal and any start-limit effects.
   Release only the fixture pause, await actual process/worker exit, and require a
@@ -1131,38 +1131,43 @@ partial matrix's permission to cause SIGABRT:
 
 ### SD-LAB-RETIRE-MODERN-20261202 — user-approved resource retirement
 
-User decision dated **2026-12-02**: retire exactly container prefix1e902042b9b3,
+User decision dated **2026-12-02**: retire exactly container prefix 1e902042b9b3,
 bound to report `systemd-20261201T131823Z-61f1753a` and its full immutable
 container/image IDs. Preserve journal, unit/cat, systemctl-show and collector
-outputs, plus a required container-wide `ps` roster (PID/PPID/UID/GID/state/comm),
-before removing **only that container**; no image, volume, legacy
+outputs before removing **only that container**; no image, volume, legacy
 hierarchy or other resource operation is allowed. Save a new fsynced cleanup
 JSON; never modify the original failed report. Label **resource retirement, NOT
 acceptance evidence**. An unavailable collector remains unavailable; kernel
 pipe-failure lines remain diagnostic-only. This permission is not a new no-core
-proof or permission to retire any other incident, including interrupted228 run
+proof or permission to retire any other incident, including interrupted 228 run
 3a2156ab. The command and portable checks are in the lifecycle lab doc.
+
+The completed retirement ledger `cleanup-20261203T032732Z-3b523eca.json`
+predates the container-wide `ps` roster guard added in e2aacd60. It must not be
+described as containing that later capture. The current tool requires the roster
+(PID/PPID/UID/GID/state/comm) before any removal; its portable tests do not
+retroactively add evidence to the completed run.
 
 ## Pre-READY clean stop — option B approved (2026-12-03)
 
 Coordinator modern debug run `systemd-20261203T025002Z-f4f2f625` again observed
-exit0 before READY becoming Result=protocol, then restarting. In
+exit 0 before READY becoming Result=protocol, then restarting. In
 [v262's notify startup exit branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4881-L4890),
 a successful process exit still becomes a protocol failure when no READY was
 received. **User approved option B on 2026-12-03.** The common candidate now includes
-RestartPreventExitStatus=0 for228 and modern. This is a separate implementation
+RestartPreventExitStatus=0 for 228 and modern. This is a separate implementation
 commit from the stop-timeout proposal. The application readiness/exit behavior
 is unchanged; manager restart policy changes as approved. Modern Result=protocol
-remains an explicitly recorded expected result for private pre-READY exit0.
+remains an explicitly recorded expected result for private pre-READY exit 0.
 
 | Option | Compatibility and cost |
 |---|---|
 | A. Send READY before a clean early exit | Both versions understand READY, but it would falsely announce readiness before the approved startup barrier. It must also precede STOPPING on modern. This reopens a safety contract; **not recommended**. |
-| B. Add `RestartPreventExitStatus=0` (**user approved 2026-12-03**) | Supported since189, so usable on228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit0 while preserving exit1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit0, so the existing errors-exit1 contract stays essential. |
+| B. Add `RestartPreventExitStatus=0` (**user approved 2026-12-03**) | Supported since 189, so usable on 228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit 0 while preserving exit 1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit 0, so the existing errors-exit 1 contract stays essential. |
 | C. Accept manager-specific restart expectations | No product/unit change;228 keeps no-restart and modern may restart after pre-READY private stop. Cheapest, but changes the promised meaning of stopping during startup and may consume the start budget. **Not recommended** without explicit scope acceptance. |
 
 `SuccessExitStatus=0` alone does not fix this:0 is already a successful process
-exit; the notify protocol failure is separate. Do not mark exit1 successful.
+exit; the notify protocol failure is separate. Do not mark exit 1 successful.
 The [modern](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2420-L2460)
 and [228](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1379-L1405)
 restart-prevention checks support optionB; real-manager acceptance of this
@@ -1173,16 +1178,16 @@ to require `systemctl stop` during startup; it cancels restart on both managers,
 but leaves private early-stop semantics requiring an explicit user decision.
 
 OptionB is implemented separately; the modern stop-timeout drop-in remains
-**DESIGN ONLY, not approved for implementation**. The harness now tests both: no READY, one clean STOPPING, exit0, no new
+**DESIGN ONLY, not approved for implementation**. The harness now tests both: no READY, one clean STOPPING, exit 0, no new
 start after RestartSec, and explicit modern Result=protocol reporting. Also test
-pre-READY error exit1 still restarts, Running clean stop does not, and approved
+pre-READY error exit 1 still restarts, Running clean stop does not, and approved
 non-WSL watchdog SIGABRT still restarts. Do not alter the current readiness line,
 first shutdown deadline or custody exclusion. It deliberately waits for two
-distinct pre-READY exit1 invocations before cancelling further retries, proving
-that exit1 still restarts. Per-PID fork/exit/notify evidence is required; duplicate
+distinct pre-READY exit 1 invocations before cancelling further retries, proving
+that exit 1 still restarts. Per-PID fork/exit/notify evidence is required; duplicate
 receipts, missing exits or an earlier-than5s restart fail. Each clean stop then
 waits6s and requires unchanged main-start timestamp/restart count, no MainPID,
-normal exit0 and unchanged Result. Running clean stop still requires success.
+normal exit 0 and unchanged Result. Running clean stop still requires success.
 The modern private pre-READY test requires protocol as its recorded Result;
 it never sends a false READY or marks an error exit as successful. No new
 SuccessExitStatus mapping is installed.
