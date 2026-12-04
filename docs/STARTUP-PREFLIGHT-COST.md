@@ -1,9 +1,11 @@
 # Large-history startup preflight cost — candidate follow-up
 
-Analysis dated 2026-12-03; **no product change approved or implemented here**.
+Analysis dated 2026-12-03; user decision dated 2026-12-04: **Defer + fix next**.
+Single-pass preflight/no repeated full validation is authorized as the next
+separate PR from main after #139 merges. No product implementation is included here.
 The coordinator has measured a substantial **product startup-validation cost**
-on the existing implementation. This warrants a separate follow-up PR selected
-by the user; it is not a claim of a deadlock or an authorization to optimize.
+on the existing implementation. The authorized follow-up is separate from
+#139; this measurement is not a claim of a deadlock.
 
 ## Measured product finding (coordinator, 2026-12-03)
 
@@ -132,42 +134,40 @@ and in release, then measure complete daemon preflight separately. Harness-only 
 samples show thread CPU ticks, I/O counters, kernel stacks and wait channels;
 they cannot attribute CPU work to an exact Rust function. Compare debug/release,
 valid and corrupt-last-job controls, bounded memory, and the complete 10K256
-startup/online-clear acceptance. The user decides whether to authorize a product
-optimization after the measurements; none is included in PR #139.
+startup/online-clear acceptance. The product optimization is now authorized as
+the next PR after #139 merges (2026-12-04 decision); none is implemented here.
 
 
-## Proposed #139 accounting — user decision pending
+## Approved #139 deferral — 2026-12-04
 
-**Recommendation: explicitly defer SD-WD-HISTORY-10K256 for the partial merge**,
-with the product finding above linked and a separate follow-up selected by the
-user. Do not keep rerunning the expensive case as an unbounded merge prerequisite,
-raise its 1,200-second bound, or treat a smaller fixture as equivalent evidence.
-No harness exclusion or acceptance-rule change is implemented by this note.
+User decision **SD-HISTORY-DEFER-20261204: "Defer + fix next"**. The harness
+records large-history/10K256 as `not_run` on both systemd 228 and modern, for
+every selected debug/release profile and both production/qualification artifacts.
+Unselected profiles are not credited. Every row has decision date 2026-12-04,
+`acceptance_evidence=false`, and the exact reason:
 
-If approved, a new explicit partial-mode exclusion should record **each omitted
-large-history case/profile/artifact as `not_run`**, with reason `known product
-startup-cost limit; coordinator 2026-12-03 READ_STARTUP writer=588.684335341s;
-10K256 acceptance deferred pending product follow-up`. This is not a pass or a
-measured complete-daemon limit. A suitable overall label is **PARTIAL: watchdog
-abort and large-history unqualified**. A complete qualification run must still
-require the original case, and CTL-011/012 and large-history/watchdog activation
-remain open. Partial documentation/harness merge is not watchdog enablement or
-target approval. Preserve previous timed-out runs as FAILED; never relabel them.
+> known product startup limit; writer_full_validation ~589 s measured + 5 preflight sweeps; evidence in docs/STARTUP-PREFLIGHT-COST.md
 
-A separately labelled small-history smoke case (for example 100 jobs × 256
-files) could exercise fixture construction, startup, authenticated online clear,
-private status polling and corrupt-last-job refusal within the unchanged bound.
-It would not prove 10K256 startup or maximum-history writer freshness. The
-existing "must pass before watchdog activation" large-history obligation would
-remain unmet. Deferral is preferable to silently lowering the qualification
-scale; both changing the accounting and adding a reduced smoke case need the
-user's decision.
+No new flag is required: deferral is explicit in the current matrix policy,
+and is checked against the full expected not_run set. The expensive fixture is
+not constructed. Existing 1,200-second waits and the original 10K256 dataset
+remain unchanged for the follow-up rerun. No smaller substitute is counted.
+Prior timed-out reports remain FAILED and are never rewritten.
 
-Candidate product options remain: (a) reuse one streaming validated snapshot
-across compatible preflight consumers, (b) batch indexed claim/latest-transfer
-reads and reuse prepared statements within a sweep, or (c) combine these after
-isolated phase/SQL measurements. Preserve every integrity, identity, custody and
-corruption refusal; no new reader full scans, bypassed validation or change to
-writer action serialization. Any index/schema proposal requires query-plan
-proof and separate compatibility review. Changes belong in a separate product
-PR, not the #139 systemd harness.
+With abort cases excluded, successful ordinary runs report **PARTIAL: watchdog
+abort and large-history unqualified**, with `acceptance_evidence=false`.
+Single-profile runs also identify the unselected artifact profile as unqualified.
+If abort cases run, history still forces PARTIAL. Any ordinary case failure or
+missing/duplicate/altered deferral record fails the run; none can become PASSED.
+Full qualification, CTL-011/012 and watchdog activation remain open. The deferral
+allows the partial #139 merge; it is not deployment or watchdog enablement.
+
+**Next after #139 merges:** create a fresh branch from main for the startup-speed
+PR: single-pass preflight/no repeated full validation, preserving every existing
+identity, contents, manifest, schema, integrity and custody check. Record
+before/after READ_STARTUP measurements (including contention/profile limits),
+then re-enable and rerun the original large-history acceptance on both managers
+and required profiles. No startup bound increase is authorized. Streaming typed
+validation and indexed batched claim/latest-transfer reads are candidates as
+described above; an index/schema change still needs query-plan evidence and
+compatibility review. Do not start this product PR before #139 merges.

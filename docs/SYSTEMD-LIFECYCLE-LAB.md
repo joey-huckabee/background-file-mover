@@ -777,7 +777,7 @@ kernel; deferred to non-WSL target**. No excluded case is credited as passed.
 No core-approval token is needed in this mode; the report records no deliberate
 abort armed. The other 28 executable cases keep their normal strict assertions.
 An attempt to arm an abort in this mode fails before arming.
-Successful completion reports **PARTIAL: watchdog abort unqualified**, never
+Successful completion reports **PARTIAL: watchdog abort and large-history unqualified**, never
 PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
 TLS/admin-under-manager coverage gap also remains explicit and unqualified.
 The command exits nonzero for PARTIAL so it cannot be mistaken for a passed gate.
@@ -1592,3 +1592,26 @@ watchdog activation unqualified. This is a proposal only: no exclusion flag,
 smaller substitute, change to the 1,200-second bound or reinterpretation of old
 failures is implemented. The original activation/qualification obligation stays
 open until the user decides and the full case later passes.
+
+### SD-HISTORY-DEFER-20261204 — approved "Defer + fix next"
+
+User decision 2026-12-04: omit 10K256 large-history on both managers and all
+selected profiles/artifact types, recording `not_run` with this exact reason:
+
+> known product startup limit; writer_full_validation ~589 s measured + 5 preflight sweeps; evidence in docs/STARTUP-PREFLIGHT-COST.md
+
+The existing commands require no new flag. Debug/release together now execute
+24 ordinary cases per manager with abort exclusions, and record 32 explicit
+not_run rows (28 abort-related plus four history rows). A single-profile command
+executes 12 ordinary cases and records 16 not_run rows, while also marking the
+unselected profile unqualified. No row is passed by omission; ordinary failures
+still fail. Historical failed reports remain unchanged. Successful ordinary
+partial runs are labelled `PARTIAL: watchdog abort and large-history unqualified`
+(with an additional unselected-profile qualifier when appropriate), never PASSED.
+
+The 1,200-second startup bound is unchanged, and no smaller history substitutes
+for qualification. After #139 merges, the next PR is a separate branch from main:
+single-pass preflight/no repeated full validation, before/after READ_STARTUP
+numbers, then rerun original large-history. See
+[the measured product finding](STARTUP-PREFLIGHT-COST.md). Watchdog activation and
+complete qualification remain open; no product change is part of this commit.

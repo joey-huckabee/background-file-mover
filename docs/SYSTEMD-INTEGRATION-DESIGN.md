@@ -1186,3 +1186,19 @@ normal exit0 and unchanged Result. Running clean stop still requires success.
 The modern private pre-READY test requires protocol as its recorded Result;
 it never sends a false READY or marks an error exit as successful. No new
 SuccessExitStatus mapping is installed.
+
+## SD-HISTORY-DEFER-20261204 — "Defer + fix next" (user decision)
+
+On 2026-12-04 the user approved marking SD-WD-HISTORY-10K256 `not_run` for
+both managers and all selected profiles/artifact types, with the exact reason:
+
+> known product startup limit; writer_full_validation ~589 s measured + 5 preflight sweeps; evidence in docs/STARTUP-PREFLIGHT-COST.md
+
+This makes #139 eligible for a PARTIAL merge after its ordinary cases pass;
+it does not qualify large-history, watchdog abort, activation or deployment.
+The 1,200-second bound remains unchanged. Prior failures remain failed.
+After merge, the next separate PR from main is single-pass startup preflight
+without repeated full validation, with before/after READ_STARTUP measurements,
+then the original large-history acceptance rerun. Preserve all validation and
+custody checks. [Accounting and product evidence](STARTUP-PREFLIGHT-COST.md);
+[unchanged run commands and current case counts](SYSTEMD-LIFECYCLE-LAB.md).

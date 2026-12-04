@@ -29,7 +29,7 @@ def complete_arm(context):
 
 class Acceptance(unittest.TestCase):
     def test_partial_matrix_never_constructs_or_arms_an_abort_case(self):
-        from systemd_acceptance import exercise, ABORT_KINDS, ABORT_EXCLUSION_REASON, KINDS, FAULTS
+        from systemd_acceptance import exercise, ABORT_KINDS, ABORT_EXCLUSION_REASON, HISTORY_DEFERRAL_REASON, KINDS, FAULTS
         report = dict(cases=[], manager_profile='228', exclude_watchdog_abort=True,
                       driver_sha256={'bundle/file-mover.service.in': 'synthetic'})
         constructed = []
@@ -43,23 +43,23 @@ class Acceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exercise(unavailable_case, host, forbidden, forbidden, forbidden, Path(folder),
                      'fixture', report, core_prepare=forbidden, core_check=forbidden)
-        self.assertEqual(len(constructed), 28)
-        self.assertEqual(len(report['cases']), 28)
+        self.assertEqual(len(constructed), 24)
+        self.assertEqual(len(report['cases']), 24)
         self.assertTrue(all(not c.get('passed', False) for c in report['cases']))
         skipped = [r for r in report['not_run'] if r.get('status') == 'not_run']
-        self.assertEqual(len(skipped), 28)
-        self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS))
+        self.assertEqual(len(skipped), 32)
+        self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS)|{'large-history'})
         self.assertIn('incomplete-stop', ABORT_KINDS) # stop timeout caused a real SIGABRT on modern
-        self.assertTrue(all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped))
+        self.assertTrue(all(r['reason'] == (HISTORY_DEFERRAL_REASON if r['case']=='large-history' else ABORT_EXCLUSION_REASON) for r in skipped))
         self.assertEqual({(r['case'], r['profile'], r['production']) for r in skipped},
-                         {(k,p,b) for k in ABORT_KINDS for p in ('debug','release') for b in (False,True)})
-        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS)+2*len(set(KINDS)-set(FAULTS)),28)
+                         {(k,p,b) for k in set(ABORT_KINDS)|{'large-history'} for p in ('debug','release') for b in (False,True)})
+        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS-{'large-history'})+2*len(set(KINDS)-set(FAULTS)-{'large-history'}),24)
         from systemd_acceptance import matrix_status
         with self.assertRaises(AssertionError):
             matrix_status(report) # ordinary failures never become a successful partial matrix
         for row in report['cases']:
             row['passed'] = True
-        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort unqualified')
+        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort and large-history unqualified')
         self.assertFalse(report['acceptance_evidence'])
         report['cases'].append(dict(case='critical-writer', profile='debug', production=False, passed=True))
         with self.assertRaises(AssertionError):
@@ -123,17 +123,40 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('PID 901', text)
 
     def test_profile_selection_changes_expected_matrix_without_crediting_other_profile(self):
-        from systemd_acceptance import matrix_status, KINDS, ABORT_KINDS, FAULTS, ABORT_EXCLUSION_REASON
+        from systemd_acceptance import matrix_status, KINDS, ABORT_KINDS, FAULTS, ABORT_EXCLUSION_REASON, deferred_history
         for profile in ('debug','release'):
             r = dict(profiles=[profile], exclude_watchdog_abort=True,
                 cases=[dict(case=k,profile=profile,production=b,passed=True)
-                       for b in (False,True) for k in KINDS if k not in ABORT_KINDS and not (b and k in FAULTS)],
+                       for b in (False,True) for k in KINDS if k not in ABORT_KINDS|{'large-history'} and not (b and k in FAULTS)],
                 not_run=[dict(case=k,profile=profile,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
-                         for b in (False,True) for k in ABORT_KINDS])
-            self.assertEqual(len(r['cases']),14)
-            self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort unqualified')
+                         for b in (False,True) for k in ABORT_KINDS]+[deferred_history('large-history',profile,b) for b in (False,True)])
+            self.assertEqual(len(r['cases']),12)
+            self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort and large-history and unselected artifact profile unqualified')
             r['profiles']=['debug','release']
             with self.assertRaises(AssertionError): matrix_status(r)
+
+    def test_history_deferral_is_exact_on_both_managers_and_all_profiles(self):
+        import copy
+        from systemd_acceptance import matrix_status, KINDS, FAULTS, deferred_history, HISTORY_DEFERRAL_REASON
+        for manager in ('228','modern'):
+            rows=[deferred_history('large-history',p,b) for p in ('debug','release') for b in (False,True)]
+            r=dict(manager_profile=manager, profiles=['debug','release'],
+                   cases=[dict(case=k,profile=p,production=b,passed=True) for p in ('debug','release')
+                          for b in (False,True) for k in KINDS if k != 'large-history' and not (b and k in FAULTS)],
+                   not_run=rows)
+            self.assertEqual(matrix_status(r),'PARTIAL: large-history unqualified')
+            self.assertFalse(r['acceptance_evidence'])
+            self.assertTrue(all(row['reason']==HISTORY_DEFERRAL_REASON and row['decision_date']=='2026-12-04' for row in rows))
+            self.assertIsNone(deferred_history('load','debug',False))
+            for mutate in ('missing','duplicate','reason','date','ordinary-failure','sneaked-history'):
+                bad=copy.deepcopy(r)
+                if mutate=='missing':bad['not_run'].pop()
+                if mutate=='duplicate':bad['not_run'].append(dict(rows[0]))
+                if mutate=='reason':bad['not_run'][0]['reason']='pass by smaller history'
+                if mutate=='date':bad['not_run'][0]['decision_date']='2026-12-03'
+                if mutate=='ordinary-failure':bad['cases'][0]['passed']=False
+                if mutate=='sneaked-history':bad['cases'].append(dict(case='large-history',profile='debug',production=False,passed=True))
+                with self.subTest(manager=manager,mutate=mutate),self.assertRaises(AssertionError):matrix_status(bad)
 
     def test_history_account_is_provisioned_before_large_dataset(self):
         from unittest.mock import patch
