@@ -45,6 +45,76 @@ def require_admin_success(entry):
     assert entry['http_status'] == 200, f'private admin request failed ({entry}; body and headers withheld)'
 
 
+# Observation only, never an acceptance retry or an extension of startup's 1200 s.
+CONFIRMATION_MEASUREMENT_SECONDS = 300
+
+
+def measure_confirmation(attempt, record, ready_observed, *, checkpoint=None,
+                         clock=time.monotonic, wait=time.sleep,
+                         budget=CONFIRMATION_MEASUREMENT_SECONDS):
+    began = clock()
+    end = began+budget
+    record.update(status='observing', acceptance_passed=False, budget_seconds=budget,
+                  started_after_ready_observed_seconds=began-ready_observed, attempts=[],
+                  timing_origin='host monotonic time when start() returned after READY/health/identity checks; elapsed since READY is a lower bound',
+                  limitation='first observed successful confirmation, not exact writer command duration or continuous availability')
+    delay = 1
+    try:
+        if checkpoint: checkpoint()
+        while clock() < end:
+            # First preserve the original failure; avoid immediately flooding the
+            # observer with more requests whose replies may already have expired.
+            wait(min(delay, max(0, end-clock())))
+            if clock() >= end:
+                break
+            item = attempt()
+            finished = clock()
+            record['attempts'].append(item)
+            if checkpoint: checkpoint()
+            if item.get('http_status') == 200:
+                record.update(status='first_success_observed',
+                              first_success_after_ready_observed_seconds=finished-ready_observed,
+                              first_success_after_measurement_started_seconds=finished-began)
+                return
+            if not (item.get('http_status') == 503 and
+                    item.get('error_code') in ('storage_unavailable','service_busy')):
+                record['status'] = 'nonretryable_observation'
+                return
+            delay = min(delay*2, 5)
+        record.update(status='observation_window_exhausted',
+                      no_success_through_after_ready_observed_seconds=clock()-ready_observed)
+    except Exception as error:
+        # Measurement must never replace the strict acceptance failure, or echo
+        # arbitrary transport exceptions that could carry private HTTP bytes.
+        record.update(status='observation_error', error_type=type(error).__name__)
+    finally:
+        record['elapsed_seconds'] = clock()-began
+        if checkpoint: checkpoint()
+
+
+def confirmation_with_measurement(request, path, ids, requests, result, ready_observed,
+                                  checkpoint=None, **measurement_options):
+    try:
+        return request('GET', path, witness=True, selection=ids)
+    except AssertionError:
+        failure = requests[-1] if requests else {}
+        if (failure.get('operation') == 'confirmation' and failure.get('http_status') == 503
+                and failure.get('error_code') in ('storage_unavailable','service_busy')
+                and 'history_confirmation_availability_measurement' not in result):
+            record = dict(strict_failure=dict(failure), measurement_only=True,
+                          strict_failure_after_ready_observed_seconds=
+                          failure['start']+failure['elapsed_seconds']-ready_observed)
+            result['history_confirmation_availability_measurement'] = record
+            try:
+                measure_confirmation(
+                    lambda: request('GET', path, selection=ids, measurement=True), record,
+                    ready_observed, checkpoint=checkpoint, **measurement_options)
+            except Exception as error:
+                record.update(status='observation_error', error_type=type(error).__name__)
+        # Even a later 200 cannot repair this failed acceptance request. No POST
+        # clear follows it. The exact original assertion is preserved.
+        raise
+
 
 def identity_digest(generator, recording, directory, files, sizes=None):
     frame = bytearray(b'BFM-REQUEST-IDENTITY\0v1\0')
@@ -249,6 +319,8 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     c.result['history_stage'] = 'large-history-startup'
     began = time.monotonic()
     pid = start(c)
+    ready_observed = time.monotonic()
+    c.result['history_ready_observed_host_monotonic_seconds'] = ready_observed
     start_properties = props(c.unit)
     restart_key = 'ExecMainStartTimestampMonotonic'
     assert int(start_properties[restart_key]) > 0
@@ -283,8 +355,10 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             evidence['capture_error'] = type(error).__name__
         if checkpoint: checkpoint()
 
-    def request(method, path, data=None, proof=None, witness=False, selection=None):
+    def request(method, path, data=None, proof=None, witness=False, selection=None, measurement=False):
         nonlocal cookie, csrf
+        if measurement:
+            same_owner() # never measure a replacement process as recovery
         payload = b'' if data is None else json.dumps(data).encode()
         headers = [f'{method} {path} HTTP/1.1', 'Host: localhost:19880', 'Connection: close',
                    'Content-Type: application/json', 'Origin: https://localhost:19880', f'Content-Length: {len(payload)}']
@@ -296,7 +370,8 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
         started = time.monotonic()
         operation = 'login' if path.endswith('/login') else 'clear' if method == 'POST' else 'confirmation'
         entry = dict(sequence=len(c.result.setdefault('history_admin_requests', []))+1,
-                     operation=operation, start=started, request_target_bytes=len(path.encode()))
+                     operation=operation, start=started, request_target_bytes=len(path.encode()),
+                     measurement_only=measurement)
         if selection is not None:
             entry.update(selection_count=len(selection), first_job=selection[0], last_job=selection[-1])
         c.result['history_admin_requests'].append(entry)
@@ -309,6 +384,8 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             capture_failure()
             raise
         if checkpoint: checkpoint()
+        if measurement:
+            return dict(entry)
         if code != 200:
             capture_failure()
         require_admin_success(entry)
@@ -352,7 +429,9 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             for ids in clear_batches():
                 if pending.done(): pending.result() # stop actions promptly after a display refusal
                 query = ','.join(map(str, ids))
-                confirmation = request('GET', '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, witness=True, selection=ids)
+                confirmation = confirmation_with_measurement(request,
+                    '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, ids,
+                    c.result['history_admin_requests'], c.result, ready_observed, checkpoint)
                 began = time.monotonic()
                 result = request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': list(map(str, ids))},
                                  confirmation['confirmation']['token'], witness=True, selection=ids)
@@ -361,7 +440,9 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                 latencies.append(time.monotonic()-began)
                 same_owner()
             # Bracket completion with another fresh writer-side scope lookup.
-            request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True, selection=[JOBS])
+            confirmation_with_measurement(request,
+                f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', [JOBS],
+                c.result['history_admin_requests'], c.result, ready_observed, checkpoint)
             clear_finished = time.monotonic()
         finally:
             poll_done.set()

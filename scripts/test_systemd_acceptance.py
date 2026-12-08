@@ -1177,6 +1177,87 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metadata(bad, '9001')
 
+    def test_confirmation_measurement_observes_recovery_but_preserves_strict_failure(self):
+        from systemd_history import confirmation_with_measurement
+        now=[100.0]
+        waits=[]
+        def wait(seconds):
+            waits.append(seconds)
+            now[0]+=seconds
+        strict=AssertionError('original strict 503')
+        records=[]
+        replies=iter([(503,'storage_unavailable'),(503,'service_busy'),(200,None)])
+        def request(method,path,**kwargs):
+            self.assertEqual((method,path),('GET','fixture-confirmation'))
+            self.assertEqual(kwargs['selection'],[1,2])
+            code,error=next(replies)
+            entry=dict(operation='confirmation',http_status=code,start=now[0],elapsed_seconds=2)
+            if error:entry['error_code']=error
+            now[0]+=2
+            records.append(entry)
+            if not kwargs.get('measurement'):
+                self.assertTrue(kwargs['witness'])
+                raise strict
+            self.assertNotIn('witness',kwargs) # diagnostics are not freshness evidence
+            return entry
+        result={}
+        checkpoints=[]
+        with self.assertRaises(AssertionError) as caught:
+            confirmation_with_measurement(request,'fixture-confirmation',[1,2],records,result,90,
+                lambda:checkpoints.append(True),clock=lambda:now[0],wait=wait)
+        self.assertIs(caught.exception,strict)
+        measure=result['history_confirmation_availability_measurement']
+        self.assertEqual(measure['status'],'first_success_observed')
+        self.assertFalse(measure['acceptance_passed'])
+        self.assertEqual(measure['strict_failure_after_ready_observed_seconds'],12)
+        self.assertEqual(measure['first_success_after_ready_observed_seconds'],19)
+        self.assertEqual(waits,[1,2])
+        self.assertEqual([a['http_status'] for a in measure['attempts']],[503,200])
+        self.assertTrue(checkpoints)
+        # A diagnostic transport failure also leaves the acceptance failure intact.
+        records=[dict(operation='confirmation',http_status=503,
+                      error_code='storage_unavailable',start=now[0],elapsed_seconds=2)]
+        result={}
+        def broken_request(*args,**kwargs):
+            if kwargs.get('measurement'):raise RuntimeError('PRIVATE_BYTES')
+            raise strict
+        with self.assertRaises(AssertionError) as caught:
+            confirmation_with_measurement(broken_request,'fixture',[1],records,result,90,
+                clock=lambda:now[0],wait=wait)
+        self.assertIs(caught.exception,strict)
+        self.assertEqual(result['history_confirmation_availability_measurement']['status'],'observation_error')
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
+    def test_confirmation_measurement_is_bounded_and_does_not_hide_other_errors(self):
+        from systemd_history import measure_confirmation, confirmation_with_measurement
+        now=[0.0]
+        def wait(seconds):now[0]+=seconds
+        count=[]
+        def unavailable():
+            count.append(True)
+            return dict(http_status=503,error_code='storage_unavailable')
+        record={}
+        measure_confirmation(unavailable,record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['status'],'observation_window_exhausted')
+        self.assertEqual(record['elapsed_seconds'],8)
+        self.assertEqual(len(count),3) # attempts at 1,3,7; none at/after deadline
+        def broken():raise RuntimeError('PRIVATE_HTTP_BYTES')
+        record={}
+        measure_confirmation(broken,record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['error_type'],'RuntimeError')
+        self.assertNotIn('PRIVATE',json.dumps(record))
+        record={}
+        measure_confirmation(lambda:dict(http_status=401,error_code='authentication_required'),
+                             record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['status'],'nonretryable_observation')
+        for entry in ({'operation':'clear','http_status':503,'error_code':'storage_unavailable'},
+                      {'operation':'confirmation','http_status':400,'error_code':'invalid_selection'}):
+            result={}
+            def strict(*args,**kwargs):raise AssertionError('strict')
+            with self.assertRaisesRegex(AssertionError,'strict'):
+                confirmation_with_measurement(strict,'fixture',[1],[entry],result,0)
+            self.assertEqual(result,{})
+
     def test_history_clear_selection_is_batched_not_one_10000_id_request(self):
         from systemd_history import clear_batches
         batches=list(clear_batches())

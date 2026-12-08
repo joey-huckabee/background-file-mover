@@ -78,3 +78,100 @@ Store-level benchmark of `missing_retry_jobs` on this exact settled fixture,
 with a scope request queued behind it, would measure that hypothesis directly
 if the next capture supports it. No Rust instrumentation or product behavior
 was changed in this diagnostic update. The 1,200 s startup bound is unchanged.
+
+## Confirmed availability finding and measurement plan (2026-12-08)
+
+The rerun `systemd-20261208T162249Z-df66c260` again passed 12/14, with both
+large-history cases failing the **first** confirmation. Login succeeded in
+1.64 s; confirmation selected jobs 1–32 (142-byte target) and returned
+`503 storage_unavailable` after 2.875 s including transport. The main thread
+was in epoll_wait; `mover-sqlite` TID 10385 was runnable, wchan 0, with about
+73 s cumulative user CPU and 5.3 GB rchar. Startup preflight was 85.5 s and
+writer validation 61.8 s. CPU and rchar include earlier validation: they are
+**not** a measurement of one retry pass. Admin writer-side availability after
+large-history restart is a confirmed product finding. The exact monopolizing
+command and its individual duration are not yet runtime-attributed.
+
+### Work scheduled around READY (main a7589ed)
+
+Workers start before READY; their first commands can already be running when
+READY is sent. These are ongoing loops, not another startup-validation phase.
+
+| Dispatch / writer operation | Code location | Frequency and fixture behavior |
+| --- | --- | --- |
+| Claim timer dispatch | `file-mover/src/lib.rs:974-1004` | A new `Retry` has no discovery time, so the first pass is immediately due; due passes alternate with producer opportunities. |
+| Retry discovery scheduling | `file-mover/src/missing_retry.rs:127-148`, `:194-218` | Every pass sets `discovered = Some(now)` **before** its store call. Discovery interval is 2 s, measured from pass start, not completion. A pass lasting over 2 s is already due again on return; the idle queue wait has only a 10 ms floor. Discovery also runs on passes triggered by a due retry job. |
+| Entire-history retry reconstruction | `mover-store/src/missing_retry.rs:30-47` | One owner-thread closure selects the UNION of missing/claim job IDs and loads every job before filtering Ready202. It visits all 10,000 fixture jobs and reconstructs all 2,560,000 files/claims, then returns an empty retry list. This repeats without a restart or producer request. The 16-child-operation budget is applied afterward and cannot bound this work. |
+| Typed reconstruction inside that closure | `mover-store/src/lib.rs:1465-1608` | Loads file rows, validates context and UUID request digest, reconstructs recording/claim state and transfer/manifest state. `mover-core/src/lib.rs:255-261` computes Ready202 from all files being beyond Pending. All fixture claims are done, so all jobs are excluded **after** reconstruction. |
+| Delivery housekeeping | `file-mover/src/lib.rs:573-594`, `:648-650`, `:743`, `:819`, `:941` | Worker 0 settles pending cancellations, discovers retained/destination deletions and automatic/source cleanup; delivery workers query candidates, then sleep 100 ms. Fixture cancellations are already Cancelled, deletion targets/manifests/transfers are absent and all delivery candidates are excluded. These SQL commands still run and may compete for the owner; no matching payload work should be started. |
+| Housekeeping queries | `mover-store/src/cancellations.rs:119-156`; `deletions.rs:498`, `:559`, `:608`; `source_cleanups.rs:161`; `lib.rs:744-753`, `:1830` | Settlement selects Pending cancellations (or returns early while claims are active); discovery selects pending/eligible work. Unlike retry discovery, these fixture paths do not explicitly reconstruct every claim-bearing job. Their actual durations remain unmeasured. |
+| Confirmation scope | `file-mover/src/admin.rs:1241`, `:1297-1320`; `file-mover/src/lib.rs:1754-1764`, `:2028-2038` | A user request through the observer, with a 2 s reply deadline, calls the writer for instance ID and sequence high-water. It can wait behind a long command even though its own SQL is small. |
+
+**Duration:** no isolated retry-discovery duration has been measured yet. Source
+inspection proves that this full reconstruction is scheduled repeatedly; the
+runnable writer and deadline failures support that attribution but do not provide
+a function-level trace. The next harness capture measures command availability,
+not the time inside a particular Rust function. Do not substitute startup's
+61.8 s or cumulative thread CPU for that missing measurement.
+
+### Measurement-only recovery observation
+
+After the original strict confirmation fails with `storage_unavailable` (or
+observer `service_busy`), the harness now makes **GET confirmations only**, with
+1/2/4/5/5… second backoff. It starts no new measurement probe after a 300 s
+observation window; an already-started probe retains the existing bounded
+transport/ownership-check timeouts. Display polling continues concurrently.
+There is no clear POST after the strict failure. No request deadline, startup
+1,200 s bound, logger setting or product behavior is changed.
+
+`history_confirmation_availability_measurement` records the strict failure,
+each probe's safe code/status/latency and either the first observed success,
+window exhaustion, a nonretryable response or a diagnostic error. Timing is from
+host monotonic `start()` return, after READY/health/identity checks; elapsed since
+that observation is a **lower bound** on elapsed since the actual READY receipt.
+A successful probe measures the first sampled successful command, not sustained
+availability or the exact instant a writer scan finished. An exhausted window is
+censored evidence, not proof the service can never recover. Unknown/private
+error details remain withheld. The original assertion is always re-raised,
+including when a later probe returns 200: the case and matrix still fail.
+
+### Proposed separate product fix — user approval required
+
+Recommend **bounded, incremental authoritative retry discovery with SQL screening
+of completed handoffs before typed reconstruction**. Do not raise public admin
+or SQLite busy timeouts and do not move authorizing commands to ReadStore.
+
+1. Page by job ID, bounding **visited headers**, not merely returned candidates
+   (a filtered `LIMIT` alone could scan the whole history). An initial proposed
+   cap is 32 job headers / owner command, at most 8,192 file/claim rows for these
+   maximum-sized jobs. Examine indexed per-job claim completion; skip typed
+   loading when the existing Ready202 predicate is already established. Add
+   indexes only if query-plan measurement shows they are needed.
+2. Return a resumable cursor and candidate IDs/epochs; release the writer between
+   pages so queued commands can run. Continue an unfinished discovery round
+   promptly at alternating timer opportunities, rather than adding 2 seconds
+   per page. New/high-ID and missing jobs must not wait through minutes of
+   historical pages. Keep the existing late-file progress acceptance and test
+   this explicitly at 10K256, rather than assuming paging guarantees it.
+3. Keep candidate hints distinct from effect authorization. Recheck current
+   writer state and custody before every effect, as today; preserve round-robin
+   retry progress, reset epochs, partially claimed jobs, unfinished intents and
+   cancelled jobs whose uncertain claims still need reconciliation. Do not
+   exclude every cancellation indiscriminately. Startup corruption validation,
+   including the corrupted-last-row control, stays unchanged. Today `claim_active`
+   covers the whole retry pass (`file-mover/src/lib.rs:996-1000`) and blocks online
+   clear globally (`:487-495`). Paging alone must not leave that fence continuously
+   held: separate pure discovery from the effect-active interval, with a fresh
+   writer check before an effect. Prove the unchanged clear/claim exclusion in
+   tests before narrowing any active interval.
+4. Before implementation, measure the existing `missing_retry_jobs` duration in
+   an isolated Store benchmark on this exact fixture and time a scope queued
+   behind it. After implementation compare output against the old predicate,
+   assert a scope interleaves between deterministic discovery pages, and measure
+   page latency, full-round time, sustained late-file progress and admin command
+   availability. Rerun this unmodified strict manager acceptance on 228/modern.
+
+The 32-header cap is a proposed implementation bound, not a claim of measured
+sub-2-second performance. If it cannot preserve the late-file bound or owner
+responsiveness, revise it before acceptance. This proposal authorizes no product
+change; the coordinator/user decides the follow-up after the availability run.

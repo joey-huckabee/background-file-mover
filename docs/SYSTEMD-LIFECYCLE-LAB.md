@@ -1767,3 +1767,16 @@ ReadStore display poll. See [the 503 investigation](SYSTEMD-HISTORY-503-ANALYSIS
 for measured startup results, code-path evidence, the unmeasured retry-discovery
 hypothesis and the bounded next-run diagnostics. Python/docs-only diagnostic
 changes preserve the two passing Rust gate inputs; manager reruns remain needed.
+
+The diagnostic rerun `systemd-20261208T162249Z-df66c260` also passed 12/14.
+Both first confirmations returned `storage_unavailable` (32 IDs, 142-byte target,
+2.875 s including transport), with the writer runnable. This is a product
+availability finding. The [investigation](SYSTEMD-HISTORY-503-ANALYSIS.md) now
+lists post-READY writer work and proposes a separately approved bounded-discovery
+fix. A measurement-only GET confirmation backoff follows the strict refusal,
+recording first observed availability or a censored 300 s observation window.
+It always re-raises the original failure, never performs a clear POST after it,
+and cannot turn the case into a pass. Allow up to about **10 additional minutes
+per profile** if both history points exhaust that window, plus existing in-flight
+call/cleanup bounds. Startup's 1,200 s limit remains unchanged. The existing
+228 debug command and passing Rust gates remain reusable for the next capture.
