@@ -49,6 +49,31 @@ pub fn pause(_: &'static str) -> Result<()> {
     Ok(())
 }
 
+/// Independently arm a reactor hang while a payload child holds another pause.
+/// This separate private rendezvous avoids colliding with the child's marker.
+#[cfg(not(feature = "nfs-qualification"))]
+pub fn reactor_pause() -> Result<()> {
+    Ok(())
+}
+
+#[cfg(feature = "nfs-qualification")]
+pub fn reactor_pause() -> Result<()> {
+    let Some(path) = std::env::var_os("FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS") else {
+        return Ok(());
+    };
+    let directory = std::path::Path::new(&path);
+    if directory.join("arm").is_file() && !directory.join("go").exists() {
+        pause_at(
+            directory
+                .to_str()
+                .ok_or(ClaimError::Blocked("qualification UTF-8 path required"))?,
+            "watchdog_reactor",
+            std::time::Duration::from_secs(60),
+        )?;
+    }
+    Ok(())
+}
+
 /// Production never reads these fixture selectors or performs CPU holding.
 #[cfg(not(feature = "nfs-qualification"))]
 pub fn tls_cpu_hold() -> Result<()> {

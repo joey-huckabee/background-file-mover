@@ -227,11 +227,23 @@ fn stuck_auxiliary_connect_has_one_bounded_drain_and_no_custody() {
 #[test]
 fn child_commands_explicitly_remove_manager_notification_environment() {
     let mut command = Command::new("not-executed");
-    for name in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] {
+    for name in [
+        "NOTIFY_SOCKET",
+        "WATCHDOG_USEC",
+        "WATCHDOG_PID",
+        "FILE_MOVER_LAB_STARTUP_TIMINGS",
+        "FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS",
+    ] {
         command.env(name, "SECRET");
     }
     let command = child(command);
-    for name in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] {
+    for name in [
+        "NOTIFY_SOCKET",
+        "WATCHDOG_USEC",
+        "WATCHDOG_PID",
+        "FILE_MOVER_LAB_STARTUP_TIMINGS",
+        "FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS",
+    ] {
         assert!(
             command
                 .get_envs()
@@ -337,4 +349,16 @@ fn watchdog_requires_actual_owner_progress_and_never_follows_stopping() {
     owner.tick();
     drop(guard);
     empty(&receiver);
+}
+
+#[test]
+fn lab_startup_timing_has_only_fixed_phase_and_numeric_microseconds() {
+    assert_eq!(
+        startup_timing_line(StartupPhase::WriterValidation, Duration::from_micros(123)),
+        "file-mover: lab_startup_timing writer_full_validation_us=123"
+    );
+    assert_eq!(
+        startup_timing_line(StartupPhase::ReadPool, Duration::ZERO),
+        "file-mover: lab_startup_timing reader_pool_open_us=0"
+    );
 }

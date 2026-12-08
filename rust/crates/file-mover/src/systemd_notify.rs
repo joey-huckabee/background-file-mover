@@ -17,6 +17,21 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+/// Public, secret-free durations for the opt-in synthetic manager lab only.
+pub(crate) enum StartupPhase {
+    WriterValidation,
+    ReadPool,
+}
+pub(crate) fn startup_timing_line(phase: StartupPhase, elapsed: Duration) -> String {
+    let phase = match phase {
+        StartupPhase::WriterValidation => "writer_full_validation",
+        StartupPhase::ReadPool => "reader_pool_open",
+    };
+    format!(
+        "file-mover: lab_startup_timing {phase}_us={}",
+        elapsed.as_micros()
+    )
+}
 const STARTING: u8 = 0;
 const READY: u8 = 1;
 const STOPPING: u8 = 2;
@@ -336,7 +351,13 @@ impl Drop for Guard {
     }
 }
 pub(crate) fn child(mut command: Command) -> Command {
-    for name in ["NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID"] {
+    for name in [
+        "NOTIFY_SOCKET",
+        "WATCHDOG_USEC",
+        "WATCHDOG_PID",
+        "FILE_MOVER_LAB_STARTUP_TIMINGS",
+        "FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS",
+    ] {
         command.env_remove(name);
     }
     command

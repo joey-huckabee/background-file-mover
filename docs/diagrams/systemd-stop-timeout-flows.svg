@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="855" viewBox="0 0 1320 855" role="img" aria-labelledby="title desc">
+<title id="title">Stop-timeout paths: both timer intervals and version-specific exclusion</title>
+<desc id="desc">Each path starts from Running. Notify-only stop sends no initial signal. Terminate with no SIGKILL proceeds through final SIGTERM and a second timer; final timeout while alive disables automatic restart. 228 may exec a manual contender which the app guard must reject.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#334155"/></marker></defs>
+<rect width="1320" height="855" fill="#ffffff"/>
+<style>
+text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 17px; }
+.title { font-size: 25px; font-weight: bold; }
+.head { font-size: 21px; font-weight: bold; }
+.note { font-size: 16px; }
+.box { fill: #eff6ff; stroke: #334155; stroke-width: 2; }
+.warn { fill: #fff1f2; stroke: #9f1239; stroke-width: 2; }
+.ok { fill: #ecfdf5; stroke: #166534; stroke-width: 2; }
+.line { stroke: #334155; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+.life { stroke: #94a3b8; stroke-width: 2; stroke-dasharray: 6 6; }
+</style>
+<text x="30" y="42" class="title">Stop-timeout paths: both timer intervals and version-specific exclusion</text>
+<text x="30" y="88" class="head">228 unchanged</text>
+<rect class="box" x="30" y="115" width="390" height="88" rx="9"/>
+<text x="46" y="145">Manager stop: initial SIGTERM</text>
+<text x="46" y="172">Notify-only: timer, no signal</text>
+<path class="line" d="M225 203 V232"/>
+<rect class="box" x="30" y="237" width="390" height="88" rx="9"/>
+<text x="46" y="267">First T expires: skip SIGKILL</text>
+<text x="46" y="294">Enter stop-post; Result=timeout</text>
+<path class="line" d="M225 325 V354"/>
+<rect class="box" x="30" y="359" width="390" height="88" rx="9"/>
+<text x="46" y="389">No ExecStopPost: FINAL_SIGTERM</text>
+<text x="46" y="416">Cgroup SIGTERM; re-arm T</text>
+<path class="line" d="M225 447 V476"/>
+<rect class="box" x="30" y="481" width="390" height="88" rx="9"/>
+<text x="46" y="511">Second T expires; process alive</text>
+<text x="46" y="538">failed / timeout; no auto restart</text>
+<path class="line" d="M225 569 V598"/>
+<rect class="box" x="30" y="603" width="390" height="88" rx="9"/>
+<text x="46" y="633">Manual start may exec on 228</text>
+<text x="46" y="660">InstanceGuard must refuse custody</text>
+<text x="465" y="88" class="head">Modern observed: abort</text>
+<rect class="warn" x="465" y="115" width="390" height="88" rx="9"/>
+<text x="481" y="145">Manager stop: initial SIGTERM</text>
+<text x="481" y="172">Notify-only: timer, no signal</text>
+<path class="line" d="M660 203 V232"/>
+<rect class="warn" x="465" y="237" width="390" height="88" rx="9"/>
+<text x="481" y="267">First T expires: abort branch</text>
+<text x="481" y="294">STOP_WATCHDOG sends SIGABRT</text>
+<path class="line" d="M660 325 V354"/>
+<rect class="warn" x="465" y="359" width="390" height="88" rx="9"/>
+<text x="481" y="389">Observed PID 2934 is killed</text>
+<text x="481" y="416">Result=timeout</text>
+<path class="line" d="M660 447 V476"/>
+<rect class="warn" x="465" y="481" width="390" height="88" rx="9"/>
+<text x="481" y="511">Collector outcome unverified</text>
+<text x="481" y="538">No accepted no-core proof</text>
+<path class="line" d="M660 569 V598"/>
+<rect class="warn" x="465" y="603" width="390" height="88" rx="9"/>
+<text x="481" y="633">Resource retirement only</text>
+<text x="481" y="660">Not acceptance evidence</text>
+<text x="900" y="88" class="head">Modern proposed: terminate</text>
+<rect class="ok" x="900" y="115" width="390" height="88" rx="9"/>
+<text x="916" y="145">Manager stop: initial SIGTERM</text>
+<text x="916" y="172">Notify-only: timer, no signal</text>
+<path class="line" d="M1095 203 V232"/>
+<rect class="ok" x="900" y="237" width="390" height="88" rx="9"/>
+<text x="916" y="267">First T expires: skip SIGKILL</text>
+<text x="916" y="294">Enter stop-post; Result=timeout</text>
+<path class="line" d="M1095 325 V354"/>
+<rect class="ok" x="900" y="359" width="390" height="88" rx="9"/>
+<text x="916" y="389">No ExecStopPost: FINAL_SIGTERM</text>
+<text x="916" y="416">Cgroup SIGTERM; re-arm T</text>
+<path class="line" d="M1095 447 V476"/>
+<rect class="ok" x="900" y="481" width="390" height="88" rx="9"/>
+<text x="916" y="511">Second T expires; process alive</text>
+<text x="916" y="538">failed / timeout; no auto restart</text>
+<path class="line" d="M1095 569 V598"/>
+<rect class="ok" x="900" y="603" width="390" height="88" rx="9"/>
+<text x="916" y="633">Manual start blocked on&gt;=246</text>
+<text x="916" y="660">Guard remains an extra protection</text>
+<text x="30" y="755" class="note">T = TimeoutStopSec. With a surviving process, the terminate path spans roughly 2×T.</text>
+<text x="30" y="783" class="note">No ExecStop or ExecStopPost is configured. FINAL_SIGTERM does not reset the app deadline.</text>
+<text x="30" y="820" class="head">Watchdog expiry still uses SIGABRT; target core-privacy approval stays open.</text>
+</svg>

@@ -62,6 +62,7 @@ This is not a claim that every intermediate or future version has been tested.
 | `WatchdogSec=120` | Enables manager watchdog after startup. | Same role; additional modern timeout/failure controls exist. | 120-second proposed profile, not a byte-throughput deadline. |
 | `WatchdogSignal` | Unknown directive; abort signal is fixed SIGABRT. | Supported since 240; default SIGABRT, configurable. | Omit; require effective SIGABRT on both. |
 | `Restart=on-failure` | Failure-based restart, not prompt clean exit. | Same selected policy. | on-failure; keep #134 exit accounting. |
+| `RestartPreventExitStatus=0` | Supported since 189; suppress main-process exit 0 restarts. | Suppresses exit 0 restart even when pre-READY Result=protocol. | **User approved 2026-12-03, option B**; keep exit 1/watchdog restart behavior. |
 | `RestartSec=5` | Fixed restart delay. | Same base delay; modern RestartSteps/RestartMaxDelaySec can add backoff if separately enabled. | 5 seconds; no modern restart/backoff overrides. |
 | `StartLimitInterval=300`, `StartLimitBurst=3` in **[Service]** | Correct section and names. | Accepted compatibility entries mapped to unit rate limits in v262. | Keep this single common spelling/placement. |
 | `StartLimitIntervalSec=300`, `StartLimitBurst=3` in **[Unit]** | Not the 228 spelling/placement. | Canonical newer form. Unit.StartLimitInterval also survives as a compatibility alias. | Document, do not mix into the common unit. |
@@ -458,6 +459,8 @@ capabilities, NoNewPrivileges, UMask and installation target stay unchanged:
 -Restart=no
 +# Preserve guard/worker refusal on every automatic attempt.
 +Restart=on-failure
++# User-approved2026-12-03: exit 0 must not relaunch a pre-READY notify service.
++RestartPreventExitStatus=0
 ```
 
 This is an illustrative diff; the `...` line is not literal unit syntax. Verify
@@ -713,6 +716,134 @@ are removed. Their owner progress probes remain; the tested claim/writer faults
 and existing child copy pause remain. No candidate unit, API deadline, action
 serialization or shutdown-exclusion policy changes in this follow-up.
 
+## PR 3 submitted: common unit and real-manager harness (results pending)
+
+The common candidate now contains the specified notify/watchdog/restart policy;
+it is **not qualified for installation or activation**. Both pinned profile
+matrices, history acceptance, evidence review and separately approved target
+core privacy remain prerequisites. The user's 2026-12-01 collector approval is
+limited to the disposable Podman lab VM, with explicit pattern checking and
+post-abort metadata-only verification; it grants no target approval. Run commands, exact new Fedora image base,
+package/image-freeze policy, case overrides, limits and pending result tables
+are in [the extended lifecycle lab](SYSTEMD-LIFECYCLE-LAB.md#14-notifywatchdogrestart-candidate-acceptance-pr-3-results-pending).
+The 228 bootstrap helpers are reused unchanged; no broader host-cgroup authority
+or real host unit/sysctl change is introduced. Ordinary SLES CI and unpinned WSL
+manager runs do not substitute for either pinned profile.
+
+The history harness measures successful fresh writer-side confirmation/clear
+request intervals and computes a **conservative upper bound** on writer probe
+checkpoint gaps, rather than claiming unexposed exact internal timestamps.
+The writer pulses at command dispatch entry; every such successful request
+therefore encloses an actual checkpoint. Consecutive serial intervals bound the
+inter-checkpoint gap by end(next)-start(previous). Confirmations bracket all
+online clear work, and every bound must stay below 60 seconds, with display
+polling, continuing watchdog receipts, no stale status and exact cleared counts.
+This proves the required freshness inequality without runtime telemetry or a
+new Store path; the lab records the full method and intervals for review.
+Startup writer validation plus reader readiness is externally timed together;
+no unmeasured per-phase breakdown is reported.
+
+**Parallel-delivery limitation:** a scoped file thread hung in non-child work
+can remain degraded while the parent supervisor polls its exit. This is not
+proof that every file-thread logic hang is detected; separate writer and other
+critical-loop freshness still apply. The four PR 2 watchdog API regressions
+are confirmed executed in debug/release nfs-qualification artifacts; they are
+not real-manager acceptance. CTL-011 and CTL-012 stay Open.
+
+### PR 3 review blockers (unapproved; 2026-12-01)
+
+The harness adds action/PID-scoped receipts, live-notifier critical-loop hangs,
+claim/copy/pre-publication interruption, restart-delay measurements, frozen-child
+stop/contender observation, real new-transfer pressure, off/on fixed work and the
+long-lived start-window check. It also adds an independently armed qualification reactor pause for live-notifier
+watchdog tests at the claim/copy/publication boundaries, a qualification-only pause after
+publication but before its receipt, with a real-manager reconciliation case, and
+opt-in fixed secret-safe startup diagnostics separately measuring full writer
+validation and reader-pool opening. These small Rust additions require fresh
+SLES gates; old cd18a95 gates cannot qualify them. No normal non-lab output or
+runtime effect/custody/deadline policy changes.
+
+Full TLS/admin suites under managed fixture lifecycles still need the missing
+adapter identified in lab §14. This remains an explicit unapproved gap and blocks
+PASSED; history HTTPS and transfer load are not substituted for those suites.
+No requirement or acceptance criterion is waived by this documentation.
+
+The exact lab collector decision is SD-LAB-CORE-20261201 (user, 2026-12-01), with
+its whole-pattern hash and fixed rootful VM connection recorded in lab §14. Both
+manager fixtures share the VM collector. The kernel still sends a pipe helper
+the core stream despite RLIMIT_CORE=0; `%c=0` and observed Storage:none address
+storage, not journal metadata exposure. Synthetic environment/cmdline/maps and
+other metadata may remain in the VM journal under this approval; no production
+target policy is approved. The image built against live Rawhide repositories
+cannot be reproduced identically from the Containerfile alone; only its frozen
+image ID and recorded package NEVRAs identify the observed manager profile.
+
+### WSL collector observability blocker (2026-12-01)
+
+The first WSL root entry view has init, not systemd, as PID 1 and cannot reach
+journald/coredump records. The read-only namespace/report probe and explicit
+non-container VM manager namespace selection are documented in lab §14. No
+collector is assumed observable merely from an empty record set or a functioning
+lab manager's journal. Armed and confirmed core-termination states are now
+separate; only proven non-core terminal exits bypass a coredump query. Actual or
+unknown core outcomes retain the strict Storage:none rule. If the VM has no
+observable collector backend, accepting that limitation or a different proof
+method is a new user decision, **not approved by the existing collector flag**.
+No sysctl/config/ACL change, target-policy approval or qualification is inferred.
+
+The returned read-only probe now confirms the VM backend: WSL-entry PID 17 is
+root systemd PID 1 in its own namespace, with active journald/coredump socket;
+the lab managers are distinct excluded containers. Both retained processes did
+terminate with SIGABRT. Queries now explicitly enter the reviewed VM namespace
+and resolve each collector PID through a unique public boot/time/owned-cgroup/
+NSpid identity record before requiring Storage:none. Reachability alone is not
+storage qualification. Missing or ambiguous identity/storage remains blocked;
+this is an observer correction, not a privacy-policy waiver. See lab §14 for the
+cleanup command and recorded distinctions between all three PID views.
+
+### SD-LAB-CORE-20261201: kernel diagnostics declined (user, 2026-12-01)
+
+The user did **not** accept kernel `pipe failed` lines as a second no-core
+proof. The earlier draft amendment is withdrawn. Such lines may be collected
+only as **diagnostic only; not an accepted no-core proof (user declined
+2026-12-01)**. They cannot pass acceptance or strict cleanup. A missing collector
+Storage:none record remains unverifiable and fails closed on this VM.
+
+`core_pattern` belongs to the **shared WSL2 kernel**. The suggestion that crashes
+in other WSL distributions also produce no cores is the reviewer's **unverified
+inference**, not a measured guarantee. Read-only inspection uses the Windows
+WSL entry path and nsenter into the discovered non-container systemd namespace;
+the harness never changes sysctls, collector settings or host configuration.
+
+### Partial WSL matrix (user, 2026-12-01)
+
+`--exclude-watchdog-abort` omits every deliberate watchdog/SIGABRT case, recording
+each as not_run: **user decision 2026-12-01: crash collector unverifiable on shared
+WSL2 kernel; deferred to non-WSL target**. It requires no core-approval token,
+records that no abort was armed, and cannot report PASSED. Successful remaining
+cases yield **PARTIAL: watchdog abort unqualified**; ordinary failures still fail.
+All other tests retain their assertions. Watchdog operation is **NOT qualified**.
+The intended official qualification environment is a forthcoming **non-WSL AWS
+EC2 instance**; no AWS-specific integration is introduced here. Abort cases and
+all other coverage gaps must pass/review there before qualification; this partial
+matrix does not authorize deployment or watchdog activation on a real host.
+
+### Explicit legacy fixture retirement (2026-12-01)
+
+The user authorizes a separate `--cleanup REPORT --retire-pre-snapshot` path for
+known published pre-snapshot failed reports without any arm-time roster field.
+It rechecks the owned container/image/nonce and unchanged approved pattern/boot,
+every SIGABRT PID/comm reported in the old manager journal against exact unique
+kernel pipe-failure lines, no collector records since that report's timestamp,
+and no core files in either VM view. It checkpoints a new cleanup ledger before
+normal owned 228 teardown; the original report stays failed and untouched.
+The result is explicitly **pre-snapshot fixture retired; NOT acceptance evidence;
+arm-time roster unavailable**. Unknown/post-feature sources, any roster field,
+identity mismatch or unverified remaining evidence refuse. This is historical
+resource housekeeping, not a new acceptance proof, a waiver for current runs or
+observed target core-privacy policy. See lab §14 for the command and complete
+record/checkpoint behavior; shared WSL2 sysctls remain unchanged.
+
 ## Decisions (assumed 2026-11-30; user may revise)
 
 Assumed by the coordinator under the user's 2026-11-30 instruction to proceed
@@ -725,7 +856,7 @@ may revise the assumptions later.
 | Decision | Recommendation / assumed answer | Trade-off / alternative |
 |---|---|---|
 | Default `WatchdogSec` | **Assumed answer:** 120 seconds, heartbeat every 30 seconds, freshness 60 seconds. | Conservative control-loop slack; detection can approach 180 seconds from last progress. Shorter values need target/load evidence. |
-| Watchdog enabled by default? | **Assumed answer:** Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain the current unit unchanged. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
+| Watchdog enabled by default? | **Assumed answer:** Yes **in the qualified future candidate**, only after all probes and target cases pass. Until then retain installed/active units unchanged; the unqualified candidate template configures the profile for PR 3 acceptance only. | Earlier detection versus false abort risk on severe CPU/local-storage stalls; alternative is opt-in `WatchdogSec=0` by default. |
 | `RestartSec` | **Assumed answer:** 5 seconds. | Avoid rapid churn; recovery is delayed slightly. Delay never substitutes for worker exclusion. |
 | Start-rate limits | **Assumed answer:** Three starts in 300 seconds, `StartLimitAction=none`. | Persistent faults stop automatic recovery and need operator inspection; larger limits cause more churn. No reboot action. |
 | Watchdog signal | **Assumed answer:** Keep v228's fixed and modern's default SIGABRT by omitting WatchdogSignal; `LimitCORE=0`, current control-group scope and `SendSIGKILL=no`. | Modern can configure it, but doing so breaks this common 228 unit; a different signal requires a separate policy/template decision. Abrupt interruption requires original-state reconciliation. |
@@ -734,7 +865,365 @@ may revise the assumptions later.
 | Startup timeout | **Assumed answer:** Explicit `TimeoutStartSec=0`. | Healthy large-state validation can finish; blocked startup requires investigation rather than a fixed new timeout. Finite startup cutoff needs separate measurement/approval. |
 | Auxiliary notifier drain | **Assumed answer:** At most 250 ms total, within remaining shutdown time; sender owns no custody. | A stuck sender cannot block exit; final notification delivery is best effort. This is a new auxiliary cleanup budget, not a transfer/protocol timeout. |
 | Abort/core privacy | **Assumed answer:** Add `LimitCORE=0`; require a separately approved target dumpability/collector policy before activation. | File-core suppression alone does not stop a piped collector. No host security-policy changes are authorized by this design. |
+| Lab VM collector (decided 2026-12-01) | **User approved:** only disposable rootful podman-machine-default, explicit --approved-lab-core-collector decision-id:exact-pattern-sha256, SD-LAB-CORE-20261201 plus the hash of the entire exact approved pattern, unchanged shared-WSL2-kernel sysctls; verify one accepted proof for every unit-cgroup member after abort. | Require verified collector Storage: none; kernel pipe-failure diagnostics are not an accepted proof (user declined 2026-12-01); stored/unverified core outcome fails and retains all evidence. This does not approve or qualify any production target; its separate core-privacy approval remains mandatory before watchdog activation. |
 
 No new crates or libsystemd linkage are proposed. Any newly required dependency,
 protocol deadline, worker-adoption behavior, filesystem scope or host/cgroup
 change is a separate user question; stop rather than silently expanding scope.
+
+### Partial WSL matrix correction: stop-timeout abort (2026-12-01)
+
+Modern report 61f1753a confirms PID 2934 was killed by SIGABRT after its eight-second
+stop timeout, with Result=timeout. This was not heartbeat expiry. The partial
+exclusion therefore includes incomplete-stop as well as the six watchdog/recovery
+abort kinds, on both managers; all remain not_run, never passed. Remaining tests
+retain their assertions and the result cannot be PASSED. The common candidate's
+SendSIGKILL=no does not override a modern inherited TimeoutStopFailureMode=abort.
+The harness now captures effective failure modes and unit/drop-in definitions;
+no modern-only directive is added to the common candidate. The retained modern
+fixture cannot be strictly cleaned without accepted collector evidence; the
+previous 228-only resource-retirement exception grants no permission here.
+
+## Modern stop-timeout correction — design only (2026-12-02)
+
+**Status:** requested design; review and explicit user sign-off are required
+before implementation or merging a unit/drop-in change. The common candidate
+is unchanged by this section. CTL-011/012 and target core-privacy qualification
+remain open. The prior partial-matrix abort exclusions remain in force until
+the implementation and its effective-policy tests pass.
+
+### Incident, evidence and attribution
+
+Modern report `systemd-20261201T131823Z-61f1753a` establishes the mechanism:
+PID 2934 sent clean STOPPING, entered stop-sigterm, exceeded the test's eight-second
+manager timeout and received SIGABRT; systemd recorded killed/status6 and
+Result=timeout. This is a **stop timeout**, not WatchdogSec expiry. The common
+unit and harness rendering contain no TimeoutStopFailureMode assignment.
+The upstream default is terminate, so the observed abort must not be called
+an upstream default merely because our template omits the directive.
+
+**Installed origin confirmed by the coordinator:**
+`/usr/lib/systemd/system/service.d/10-timeout-abort.conf` assigns
+TimeoutStopFailureMode=abort. The retirement ledger
+`systemd-20261201T131823Z-61f1753a/cleanup-20261203T032732Z-3b523eca.json`
+records effective=abort, that assignment/source, and resolved=true: the last
+cat assignment agrees with show. This is Fedora's **type-wide vendor service.d
+drop-in**, not the common mover unit, harness or upstream manager default.
+Other distributions may ship another value/name or no override; inspect each
+actual target rather than infer behavior from the systemd version alone.
+Modern retirement completed RETIRED/exit 0; this is resource retirement, not
+acceptance evidence. The cat/show/manager/package captures remain in its new
+ledger after container removal.
+
+The [v262 stop-sigterm timeout branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L5250-L5260)
+first tests the abort failure mode and enters SERVICE_STOP_WATCHDOG. Otherwise,
+SendSIGKILL=yes selects SERVICE_STOP_SIGKILL; with SendSIGKILL=no it skips that
+kill and enters stop-post with SERVICE_FAILURE_TIMEOUT. The analogous
+[final-sigterm branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L5311-L5321)
+uses SERVICE_FINAL_SIGKILL. Thus the literal stop-sigterm constant is STOP_SIGKILL,
+not FINAL_SIGKILL; neither branch's no-SIGKILL protection prevents its earlier
+abort branch. This explains why our existing SendSIGKILL=no did not prevent
+PID 2934's abort.
+
+![Stop-timeout state flows](diagrams/systemd-stop-timeout-flows.svg)
+
+### Proposed modern-only drop-in
+
+Keep `scripts/bundle/file-mover.service.in` unchanged **by the stop-timeout fix**.
+The separately approved optionB adds RestartPreventExitStatus=0 to that common
+unit; this restriction does not undo that independent change.
+After approval, add the separately packaged
+`scripts/bundle/file-mover.service.d/99-file-mover-stop-timeout.conf`:
+
+```ini
+[Service]
+TimeoutStopFailureMode=terminate
+```
+
+The directive was introduced in **systemd 246**, confirmed by the
+[v246 NEWS](https://github.com/systemd/systemd/blob/v246/NEWS) and
+[systemd.service version annotation](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#TimeoutStartFailureMode=).
+The version threshold is syntax compatibility, not a claim that every >=246
+target is qualified. Supported qualification profiles remain pinned228 and the
+pinned modern manager, with later non-WSL target evidence still required.
+
+On 228, manually copying the drop-in anyway yields an unknown-directive warning
+and the assignment is ignored; it cannot implement terminate policy there.
+The selector must never select it for 228, and parser warnings must fail acceptance.
+Do not change old manager defaults, insert a newer directive into the common unit,
+or mask/rewrite distribution drop-ins.
+
+### Drop-in precedence (verified against systemd 262)
+
+The [systemd.unit drop-in rules](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)
+separate **same-basename selection** from **application order**:
+
+| Situation | Rule |
+|---|---|
+| Same basename, type-wide versus per-unit | The more specific `file-mover.service.d/` entry takes precedence over `service.d/`. |
+| Same basename/specificity in several roots | `/etc/systemd/system` takes precedence over `/run/systemd/system`, then `/usr/lib/systemd/system`. |
+| Different basenames | Selected files are applied in lexical order across directories; the later scalar assignment wins. Neither `/etc` nor specificity automatically makes an earlier, differently named file last. |
+
+Therefore the old draft `10-stop-timeout.conf` was wrong for this incident:
+it sorts **before** `10-timeout-abort.conf`. Use the proposed per-unit
+`99-file-mover-stop-timeout.conf`, provisioned under
+`/etc/systemd/system/file-mover.service.d/`, to follow Fedora's confirmed `10-timeout-abort.conf`. This 99 name follows the
+only vendor timeout-mode file confirmed in the captured ledger; it is not a
+guarantee about unknown vendor/site filenames.
+A per-unit file with the **same** basename as a vendor type-wide file would
+instead replace that basename's selection, but this design does not mask/replace
+the vendor file. Another later file can still override 99. Inspect cat/DropInPaths
+and require effective terminate; do not silently defeat site policy.
+
+Acceptance must include the observed type-wide vendor 10/per-unit 99 combination, a
+same-basename specificity/root case, and an intentionally later `99-zz-site-policy.conf` abort override
+that blocks the timeout test. A same-specificity `/etc/10-early.conf` versus
+`/usr/lib/99-late.conf` case must prove that directory priority does not reorder
+different basenames. These remain future **real-manager** tests. The portable
+`scripts/test_systemd_dropin_design.py` now creates the type-wide vendor abort
+file and the proposed per-unit 99 fixture, checks lexical application, reproduces
+the losing10 name, and demonstrates a later site override. This is not a systemd
+merge/qualification pass or an installed drop-in.
+
+### Bundle and installation selection
+
+The current `scripts/bundle/install.sh` only copies a verified bundle into a new
+versioned directory; it does not provision a host unit. Preserve that boundary.
+The implementation should package both templates and a new std/shell-only
+`systemd/stage-unit.sh` in the bundle's hash inventory. The installer copies that
+verified material unchanged. **Selection belongs to the target provisioning
+stage**, not the image builder, developer workstation or gate manager:
+
+1. The host administrator invokes the installed staging helper on the target,
+   with a new absolute output directory outside the verified bundle. It refuses
+   existing outputs/symlink parents using the installation path rules. No `/etc`
+   writes, daemon reload, start or enable occur in this helper.
+2. Query the **running target manager** with `systemctl show --property=Version`
+   (works without modern `--value`); parse one strict numeric major from Version=.
+   Missing manager, ambiguous output or parse failure refuses selection, rather
+   than guessing from the container/build host or the systemctl client binary.
+3. Below246: stage only the common unit template. At246 or later: stage that
+   same template plus `file-mover.service.d/99-file-mover-stop-timeout.conf`. Record manager
+   version, selected paths and hashes in a new selection manifest. Stage outside
+   the checksummed bundle so generated files do not invalidate its inventory.
+4. Host administrators separately authorize/render the template's existing
+   user/install/config placeholders and provision the unit plus selected drop-in.
+   No service account, state or certificate provisioning is added to this change.
+5. Before starting, verify the rendered unit, inspect `systemctl cat` and check
+   effective TimeoutStopFailureMode=terminate on modern after daemon reload.
+   Another local drop-in can override policy; a wrong effective value blocks
+   acceptance/activation. Report the conflicting source; never edit it silently.
+6. Repeat selection and effective-policy verification after **every manager or
+   distribution upgrade**, including same-major package updates and drop-in
+   changes. Record the new version/package set and assignments; the manifest is
+   a point-in-time observation, not a permanent compatibility approval.
+
+This is an implementation description, not an implemented selector or permission
+to provision any host. The bundle builder/installer/helper changes form a later
+reviewed PR; this PR adds no drop-in or installation behavior.
+
+![Install-time drop-in selection](diagrams/systemd-drop-in-selection.svg)
+
+### Timeout, restart and custody semantics
+
+The following paths start from **Running**. Pre-READY handling is separate
+(optionB below). Set `T = TimeoutStopSec`; there is no ExecStop or ExecStopPost
+in this candidate.
+
+1. **Manager-initiated stop:** `systemctl stop` sends the initial cgroup SIGTERM.
+   The app starts shutdown and sends STOPPING. The original app deadline is fixed.
+2. **Notify-initiated stop:** an operator-only or error stop starts in the app,
+   which sends STOPPING. On both versions,
+   [stop_by_notify](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2714-L2728)
+   arms the first timer and enters stop-sigterm **without sending SIGTERM**
+   ([228 source](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1573-L1586)).
+3. With terminate (or 228's unchanged branch) and SendSIGKILL=no, the first timer
+   expiry skips SIGKILL and enters stop-post with timeout recorded. With no
+   ExecStopPost, [stop_post](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2619-L2645)
+   immediately enters **FINAL_SIGTERM**, sends another SIGTERM to the cgroup and
+   [re-arms T](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2672-L2698).
+   This is the **second** SIGTERM for a manager stop, but the **first** manager
+   SIGTERM for a notify-only stop. Neither may reset the app's first deadline.
+4. If the process survives the **second** timer, the no-SIGKILL
+   [final-sigterm branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L5311-L5321)
+   calls `service_enter_dead(..., FAILURE_TIMEOUT, false)`: failed/Result=timeout,
+   **no automatic restart scheduled**. The process can remain alive with custody.
+   The [228 final branch](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L2919-L2930)
+   has the same no-restart outcome. Thus roughly **2×T**, plus scheduling overhead,
+   elapses if the process survives both intervals; the app budget is not extended.
+
+This surviving-through-final-timeout route does **not** schedule retry attempts
+or a deferred restart when the process later exits. A successful earlier exit
+can take another path governed by its real exit status/result; clean exit 0 is
+protected by approved optionB. An explicit manager stop independently suppresses
+automatic restart. Do not confuse these cases.
+
+While the old process remains after failed/timeout, the test contender is a
+**manual `systemctl start`**. On >=246,
+[adverse_to_leftover_processes](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2914-L2933)
+refuses ExecStart for this control-group/SendSIGKILL=no unit
+([already present in246](https://github.com/systemd/systemd/blob/v246/src/core/service.c#L2080-L2100)).
+On 228, [service_enter_start](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1710-L1745)
+has **no such manager refusal**: it may exec a second coordinator in the populated
+cgroup. InstanceGuard/worker exclusion must refuse that contender before custody
+or payload effects. Do not assert no ExecStart on 228; assert no new admitted
+instance/READY/effects and unchanged original state/epoch. A rejected contender
+may exit 1 and hit the existing start limit; it is not adopted as the old owner.
+
+Inspect the original PID/cgroup and application status until actual exit, even
+if unit MainPID becomes0 or ActiveState becomes failed. Timeout is not worker
+exit, rollback or guard release. No process is adopted, killed manually or
+repaired to force a pass.
+
+**Unchanged:** real liveness-watchdog expiry still uses SIGABRT because
+WatchdogSignal remains omitted. LimitCORE=0, KillMode=control-group,
+SendSIGKILL=no, all app/API budgets, STOPPING ordering and first deadline remain
+unchanged. LimitCORE=0 is not sufficient privacy proof for a piped collector.
+Production core-privacy approval and non-WSL abort qualification are still
+required before watchdog activation. This fix does not qualify the shared WSL2
+collector, revive the declined kernel proof, or authorize a real-host install.
+The separate pre-READY Result=protocol/restart issue is addressed by approved
+option B below; real-manager acceptance remains pending.
+
+![Stop sequence and timeout outcomes](diagrams/systemd-stop-timeout-sequence.svg)
+
+### Acceptance before re-enabling modern incomplete-stop
+
+Implementation tests must cover all of the following, without broadening the
+partial matrix's permission to cause SIGABRT:
+
+- Portable selector boundaries245/246/228/262; unknown/absent manager; no overwrite
+  or symlink acceptance; correct bundle hashes and no host-unit activation.
+- Pinned228: no modern drop-in staged/installed, directive absent, original parser,
+  effective settings, incomplete-stop behavior and worker exclusion unchanged.
+- Pinned modern: cat shows the selected unit-specific drop-in and effective
+  TimeoutStopFailureMode=terminate; deliberately conflicting local policy refuses
+  the test before inducing a timeout. No directive is silently assumed effective.
+- Only after that verified precondition, re-enable **modern incomplete-stop** in
+  partial mode. Keep it excluded when missing/wrong; record not_run, not pass.
+  228 remains on its unchanged acceptance path, with any future un-exclusion
+  separately explicit in the harness; do not infer it from a modern pass.
+- Capture arm-time cgroup/PID identities and core-store baseline even though no
+  crash is intended. Exercise **manager stop and notify-only operator/error stop
+  separately**. For the notify-only path, prove STOPPING begins the timer with no
+  initial manager SIGTERM; for manager stop, record its initial SIGTERM.
+- Cross the first T, require stop-post→FINAL_SIGTERM, the final cgroup SIGTERM and
+  a second T. Query status after each signal and repeat private stop: the original
+  app deadline/instance/epoch must not change. The final signal is the second
+  SIGTERM for manager stop and the first for notify-only stop. Poll transitions
+  and retain manager timestamps rather than assume one fixed sleep covers both.
+- Keep the original process paused alive through **both** timers. Require
+  failed/Result=timeout, no SIGABRT/SIGKILL, unchanged custody and no newly
+  collected/stored core. Wait at least RestartSec plus observation slack **after
+  failed** and prove no automatic restart was scheduled: unchanged invocation
+  timestamps, no new manager fork/start and original PID still alive. Include
+  notify-only stop so this is not masked by an explicit stop job's restart ban.
+  Query failures remain unverified; this is not crash-collector Storage:none proof.
+- Only then issue a manual start contender. On >=246, assert **no new successful
+  ExecStart** while the old cgroup is populated. On 228, expect a contender may
+  exec but must fail instance admission before READY/payload effects; preserve
+  the original guard/state/epoch. Record the refusal and any start-limit effects.
+  Release only the fixture pause, await actual process/worker exit, and require a
+  new explicit start for recovery after the no-restart terminal timeout route.
+- Check READY/STOPPING ordering and byte subset, health/transfer load, and the
+  unchanged watchdog-expiry SIGABRT path on an approved non-WSL fixture. Normal
+  SLES gates or a partial WSL run do not substitute for those manager cases.
+
+### SD-LAB-RETIRE-MODERN-20261202 — user-approved resource retirement
+
+User decision dated **2026-12-02**: retire exactly container prefix 1e902042b9b3,
+bound to report `systemd-20261201T131823Z-61f1753a` and its full immutable
+container/image IDs. Preserve journal, unit/cat, systemctl-show and collector
+outputs before removing **only that container**; no image, volume, legacy
+hierarchy or other resource operation is allowed. Save a new fsynced cleanup
+JSON; never modify the original failed report. Label **resource retirement, NOT
+acceptance evidence**. An unavailable collector remains unavailable; kernel
+pipe-failure lines remain diagnostic-only. This permission is not a new no-core
+proof or permission to retire any other incident, including interrupted 228 run
+3a2156ab. The command and portable checks are in the lifecycle lab doc.
+
+The completed retirement ledger `cleanup-20261203T032732Z-3b523eca.json`
+predates the container-wide `ps` roster guard added in e2aacd60. It must not be
+described as containing that later capture. The current tool requires the roster
+(PID/PPID/UID/GID/state/comm) before any removal; its portable tests do not
+retroactively add evidence to the completed run.
+
+## Pre-READY clean stop — option B approved (2026-12-03)
+
+Coordinator modern debug run `systemd-20261203T025002Z-f4f2f625` again observed
+exit 0 before READY becoming Result=protocol, then restarting. In
+[v262's notify startup exit branch](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L4881-L4890),
+a successful process exit still becomes a protocol failure when no READY was
+received. **User approved option B on 2026-12-03.** The common candidate now includes
+RestartPreventExitStatus=0 for 228 and modern. This is a separate implementation
+commit from the stop-timeout proposal. The application readiness/exit behavior
+is unchanged; manager restart policy changes as approved. Modern Result=protocol
+remains an explicitly recorded expected result for private pre-READY exit 0.
+
+| Option | Compatibility and cost |
+|---|---|
+| A. Send READY before a clean early exit | Both versions understand READY, but it would falsely announce readiness before the approved startup barrier. It must also precede STOPPING on modern. This reopens a safety contract; **not recommended**. |
+| B. Add `RestartPreventExitStatus=0` (**user approved 2026-12-03**) | Supported since 189, so usable on 228 and modern. Both source restart evaluators check the actual main-process exit status before result-based restart policy. This prevents re-launch after intentional exit 0 while preserving exit 1 and watchdog-signal restarts. Modern may still display failed/Result=protocol: it fixes restart, not manager success classification. It also suppresses restarts for any unintended exit 0, so the existing errors-exit 1 contract stays essential. |
+| C. Accept manager-specific restart expectations | No product/unit change;228 keeps no-restart and modern may restart after pre-READY private stop. Cheapest, but changes the promised meaning of stopping during startup and may consume the start budget. **Not recommended** without explicit scope acceptance. |
+
+`SuccessExitStatus=0` alone does not fix this:0 is already a successful process
+exit; the notify protocol failure is separate. Do not mark exit 1 successful.
+The [modern](https://github.com/systemd/systemd/blob/v262/src/core/service.c#L2420-L2460)
+and [228](https://github.com/systemd/systemd/blob/v228/src/core/service.c#L1379-L1405)
+restart-prevention checks support optionB; real-manager acceptance of this
+implementation is still required. Directive availability is recorded in
+[systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RestartPreventExitStatus=).
+If a clean manager Result is mandatory, a separate operational alternative is
+to require `systemctl stop` during startup; it cancels restart on both managers,
+but leaves private early-stop semantics requiring an explicit user decision.
+
+OptionB is implemented separately; the modern stop-timeout drop-in remains
+**Design-only in #139; implementation approved 2026-12-08 as post-merge queue item B, after startup-speed item A (Podman lab only).** The harness now tests both: no READY, one clean STOPPING, exit 0, no new
+start after RestartSec, and explicit modern Result=protocol reporting. Also test
+pre-READY error exit 1 still restarts, Running clean stop does not, and approved
+non-WSL watchdog SIGABRT still restarts. Do not alter the current readiness line,
+first shutdown deadline or custody exclusion. It deliberately waits for two
+distinct pre-READY exit 1 invocations before cancelling further retries, proving
+that exit 1 still restarts. Per-PID fork/exit/notify evidence is required; duplicate
+receipts, missing exits or an earlier-than5s restart fail. Each clean stop then
+waits6s and requires unchanged main-start timestamp/restart count, no MainPID,
+normal exit 0 and unchanged Result. Running clean stop still requires success.
+The modern private pre-READY test requires protocol as its recorded Result;
+it never sends a false READY or marks an error exit as successful. No new
+SuccessExitStatus mapping is installed.
+
+## SD-HISTORY-DEFER-20261204 — "Defer + fix next" (user decision)
+
+On 2026-12-04 the user approved marking SD-WD-HISTORY-10K256 `not_run` for
+both managers and all selected profiles/artifact types, with the exact reason:
+
+> known product startup limit; writer_full_validation ~589 s measured + 5 preflight sweeps; evidence in docs/STARTUP-PREFLIGHT-COST.md
+
+This makes #139 eligible for a PARTIAL merge after its ordinary cases pass;
+it does not qualify large-history, watchdog abort, activation or deployment.
+The 1,200-second bound remains unchanged. Prior failures remain failed.
+After merge, the next separate PR from main is single-pass startup preflight
+without repeated full validation, with before/after READ_STARTUP measurements,
+then the original large-history acceptance rerun. Preserve all validation and
+custody checks. [Accounting and product evidence](STARTUP-PREFLIGHT-COST.md);
+[unchanged run commands and current case counts](SYSTEMD-LIFECYCLE-LAB.md).
+
+## Post-merge decisions (2026-12-08)
+
+The user retains display polling in SD-WD-HISTORY-10K256; it is deferred with
+the whole case in #139 and must be restored through authenticated admin HTTPS
+display reads, never native producer ingress, in the startup-speed PR. No
+history harness behavior changes in #139 for this decision.
+
+After #139 merges: A, the already approved startup-speed fix and full-history
+rerun; then B, implementation of the reviewed >=246 stop-timeout drop-in and
+effective-value refusal; then C, TLS/admin manager-owned suite adapter. Each is
+a separate fresh-main small PR. B and C are approved for implementation as of
+2026-12-08, **Podman lab only**, with no real-host authorization. The modern
+drop-in is not implemented by #139. Full acceptance, watchdog activation and
+core-privacy qualification stay open.
+
+The four f7b2df57 partial runs and supplemental fcbfc5a1 journal recheck are
+[recorded in the lab](SYSTEMD-LIFECYCLE-LAB.md#final-partial-run-record-relayed-2026-12-08).
+PARTIAL headlines must name every outstanding coverage-gap ID in the report;
+no absence of a gap from the headline may imply qualification.

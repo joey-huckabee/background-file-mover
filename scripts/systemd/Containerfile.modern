@@ -1,0 +1,16 @@
+# New disposable test fixture, not a deployment image. Official Fedora Rawhide
+# amd64 manifest resolved 2026-11-30 (multiarch index 7b567d5ce86445b47e894ca43a66c7791bd8188722d8f38f0adccfe5cbe7716f).
+FROM registry.suse.com/suse/sles12sp5@sha256:4c7d476a692d4da927397d7fe4e6e9aaa93a2dea6927a69a45cb9a1fcd56ba35 AS sles
+FROM quay.io/fedora/fedora@sha256:b2c3801cd30486a10b95a6cc8e1de0d4b5f41d0bca5527569ddc76638551f838
+LABEL file-mover.manager-base="quay.io/fedora/fedora@sha256:b2c3801cd30486a10b95a6cc8e1de0d4b5f41d0bca5527569ddc76638551f838"
+ENV container=podman
+# Repositories are used only while constructing this fixture. Freeze/reuse the
+# resulting local image ID; the runner records all RPM NEVRAs and never updates it.
+RUN dnf -y --setopt=install_weak_deps=False install systemd dbus util-linux procps-ng openssl bash coreutils shadow-utils findutils && dnf clean all && test "$(/usr/lib/systemd/systemd --version | head -1 | cut -d' ' -f2 | sed 's/[^0-9].*//')" -ge 262
+# Keep manager boot from touching VM-global kernel/device/clock/core policy.
+# These masks exist only in the new disposable image, never on the real host.
+RUN mkdir -p /etc/systemd/system && for unit in systemd-sysctl.service systemd-modules-load.service systemd-udev-trigger.service systemd-udevd.service systemd-random-seed.service systemd-timesyncd.service systemd-vconsole-setup.service systemd-remount-fs.service systemd-coredump.socket systemd-coredump@.service; do ln -sf /dev/null /etc/systemd/system/$unit; done
+COPY --from=sles / /sles/
+RUN groupadd -g 1000 mover && useradd -u 1000 -g 1000 -m mover && mkdir -p /sles/proc /sles/dev /sles/sys /sles/run /sles/tmp/local && chmod 1777 /sles/tmp && chown 1000:1000 /sles/tmp/local && chmod 700 /sles/tmp/local
+STOPSIGNAL SIGRTMIN+3
+CMD ["/usr/lib/systemd/systemd", "--system"]

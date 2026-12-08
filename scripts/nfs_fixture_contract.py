@@ -27,7 +27,7 @@ def validate_producer_response(code, response, request):
         assert int(response['job_id']) <= 2**63-1
         assert response['accepted'] is True and response['source_paths_released'] is True
         assert response == dict(job_id=response['job_id'], recording_id=request['recording_id'],
-                                accepted=True, source_paths_released=True)
+                                accepted=True, source_paths_released=True), f'producer 202 identity/shape mismatch: expected_recording_id={request["recording_id"]!r} public_response={response!r}'
     else:
         assert set(response) == {'recording_id', 'error', 'retryable', 'retry_after_seconds', 'source_paths_released'}
         assert response['recording_id'] in (None, request['recording_id'])
