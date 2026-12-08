@@ -2385,18 +2385,21 @@ fn inspect_compatible_state(
     if Path::new(&c.state_database).try_exists()?
         && (!initialize || std::fs::metadata(&c.state_database)?.len() != 0)
     {
-        let snapshot = mover_store::StateInspection::open_current_with(&c.state_database, |job, manifest, transfers, instance_id| {
-            mover_fs::validate_inspected_manifest(job, manifest, transfers, instance_id)?;
-            if job.context.destination_binding.is_none() {
-                return Err(StoreError::DestinationEnrollmentRequired);
-            }
-            if job.recording.submission().producer().is_none()
-                && job.recording.handoff() != Handoff::Ready202
-            {
-                return Err(StoreError::UnsupportedIdentity);
-            }
-            Ok(())
-        })?;
+        let snapshot = mover_store::StateInspection::open_current_with(
+            &c.state_database,
+            |job, manifest, transfers, instance_id| {
+                mover_fs::validate_inspected_manifest(job, manifest, transfers, instance_id)?;
+                if job.context.destination_binding.is_none() {
+                    return Err(StoreError::DestinationEnrollmentRequired);
+                }
+                if job.recording.submission().producer().is_none()
+                    && job.recording.handoff() != Handoff::Ready202
+                {
+                    return Err(StoreError::UnsupportedIdentity);
+                }
+                Ok(())
+            },
+        )?;
         mover_fs::validate_inspected_pairing(&snapshot)?;
         if snapshot.summary().retained_jobs > 0 && snapshot.enrollment()?.is_none() {
             return Err(StoreError::SourceEnrollmentRequired.into());
@@ -2586,15 +2589,23 @@ async fn serve_inner(
                 let inspected = inspect_compatible_state(&startup_config, &instance, false)
                     .map_err(|e| e.to_string())?;
                 let mut account_scope = if startup_config.admin_ingress.is_some() {
-                    Some(account_cli::account_scope_from_inspected(
-                        &startup_config, &instance,
-                        inspected.as_ref().ok_or("validated state missing")?,
-                    ).map_err(|e| e.to_string())?)
-                } else { None };
+                    Some(
+                        account_cli::account_scope_from_inspected(
+                            &startup_config,
+                            &instance,
+                            inspected.as_ref().ok_or("validated state missing")?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
                 // Close the inspection connection before bootstrap/Store writes.
                 // Only scope strings survive, under the same guard.
                 drop(inspected);
-                instance.validate_database(&startup_config.state_database).map_err(|e| e.to_string())?;
+                instance
+                    .validate_database(&startup_config.state_database)
+                    .map_err(|e| e.to_string())?;
                 startup_lifecycle.startup_timing(
                     systemd_notify::StartupPhase::DaemonPreflight,
                     preflight_started.elapsed(),
@@ -2622,12 +2633,12 @@ async fn serve_inner(
                     .admin_ingress
                     .as_ref()
                     .map(|a| {
-                        let (instance_id, excluded) = account_scope.as_ref()
+                        let (instance_id, excluded) = account_scope
+                            .as_ref()
                             .ok_or("validated account scope missing")?;
-                        let record = account_cli::load_record(
-                            instance_id, excluded, &a.account_directory,
-                        )
-                        .map_err(|e| format!("admin_ingress.account_directory: {e}"))?;
+                        let record =
+                            account_cli::load_record(instance_id, excluded, &a.account_directory)
+                                .map_err(|e| format!("admin_ingress.account_directory: {e}"))?;
                         admin::Prepared::load(&startup_config, a, record)
                     })
                     .transpose()
@@ -2636,7 +2647,8 @@ async fn serve_inner(
                 // with the dashboard (design: PASSWORD-ACTIVATION-DESIGN).
                 let account_control = match (&admin_ingress, &startup_config.admin_ingress) {
                     (Some(prepared), Some(a)) => {
-                        let (instance_id, excluded) = account_scope.take()
+                        let (instance_id, excluded) = account_scope
+                            .take()
                             .ok_or("validated account scope missing")?;
                         Some(
                             account_ipc::Server::start(

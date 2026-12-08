@@ -19,20 +19,37 @@ fn daemon_preflight_at_ten_thousand_jobs_keeps_corrupt_last_row_refusal() {
     let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts");
     let seeded = Command::new("python3").args(["-c", "import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from systemd_history import populate; c=json.loads(Path(sys.argv[2]).read_text()); populate(Path(c['state_database']),c)"])
         .arg(&scripts).arg(&config_path).output().unwrap();
-    assert!(seeded.status.success(), "{}", String::from_utf8_lossy(&seeded.stderr));
+    assert!(
+        seeded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seeded.stderr)
+    );
     let config: file_mover::Config = serde_json::from_value(json).unwrap();
     let instance = mover_fs::InstanceGuard::for_database(&config.state_database).unwrap();
     let began = Instant::now();
     file_mover::check_state_compatibility(&config, &instance, false).unwrap();
-    eprintln!("DAEMON_PREFLIGHT jobs=10000 files=2560000 elapsed={:?} scope=actual-compatibility-preflight-no-admin-credentials", began.elapsed());
+    eprintln!(
+        "DAEMON_PREFLIGHT jobs=10000 files=2560000 elapsed={:?} scope=actual-compatibility-preflight-no-admin-credentials",
+        began.elapsed()
+    );
     // The guarded offline test owns the state, with no daemon/Store writer.
     // Corrupt the final job only after the successful inspection has closed.
     let damaged = Command::new("python3").args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE jobs SET file_count=255 WHERE job_id=10000'); c.commit(); c.close()"])
         .arg(&config.state_database).output().unwrap();
-    assert!(damaged.status.success(), "{}", String::from_utf8_lossy(&damaged.stderr));
+    assert!(
+        damaged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&damaged.stderr)
+    );
     let began = Instant::now();
-    assert!(file_mover::check_state_compatibility(&config, &instance, false).is_err(), "last retained row corruption must refuse before bootstrap/READY");
-    eprintln!("DAEMON_PREFLIGHT corrupt_last_job_refused={:?}", began.elapsed());
+    assert!(
+        file_mover::check_state_compatibility(&config, &instance, false).is_err(),
+        "last retained row corruption must refuse before bootstrap/READY"
+    );
+    eprintln!(
+        "DAEMON_PREFLIGHT corrupt_last_job_refused={:?}",
+        began.elapsed()
+    );
     // Instance/epoch exclusion is retained through all SQL closure and teardown.
     drop(instance);
 }

@@ -240,7 +240,9 @@ pub(crate) fn account_scope_from_inspected(
     if state.summary().schema_version != 18
         || mover_fs::validate_inspected_pairing(state)? != "RecordedActive"
     {
-        return Err("initialized current state with recorded active source pairing required".into());
+        return Err(
+            "initialized current state with recorded active source pairing required".into(),
+        );
     }
     let instance_id = state.summary().instance_id.clone();
     let mut excluded = state.payload_roots()?;

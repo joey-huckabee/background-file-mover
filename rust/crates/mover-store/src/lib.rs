@@ -1025,8 +1025,14 @@ fn validate_contents_with(
         return Err(StoreError::CorruptState);
     }
     for id in ids {
-        let loaded = load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
-        visit(&loaded.job, loaded.manifest.as_ref(), &loaded.transfers, &instance)?;
+        let loaded =
+            load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
+        visit(
+            &loaded.job,
+            loaded.manifest.as_ref(),
+            &loaded.transfers,
+            &instance,
+        )?;
     }
     Ok(instance)
 }
@@ -1460,7 +1466,11 @@ fn load(connection: &Connection, job_id: i64) -> Result<Option<Accepted>> {
     Ok(load_records(connection, job_id, true)?.map(|loaded| loaded.job))
 }
 
-fn load_records(connection: &Connection, job_id: i64, uuid_schema: bool) -> Result<Option<loaded::Loaded>> {
+fn load_records(
+    connection: &Connection,
+    job_id: i64,
+    uuid_schema: bool,
+) -> Result<Option<loaded::Loaded>> {
     #[cfg(test)]
     JOB_LOADS.with(|count| count.set(count.get() + 1));
     let header = connection.query_row("SELECT generator_id,submission_id,source_directory,source_root_id,source_root_path,source_relative_directory,destination_id,destination_path,group_by_generator,delete_source_after_commit,missing_retry_seconds,file_count FROM jobs WHERE job_id=?1",
@@ -1570,7 +1580,9 @@ fn load_records(connection: &Connection, job_id: i64, uuid_schema: bool) -> Resu
     for (intent, done) in loaded::claims(connection, job_id)? {
         validate_claim(&result, &intent)?;
         if done {
-            result.recording.confirm_claim(intent.file_index, intent.source.size)?;
+            result
+                .recording
+                .confirm_claim(intent.file_index, intent.source.size)?;
         }
     }
     let transfers = loaded::transfers(connection, &result)?;
@@ -1593,7 +1605,11 @@ fn load_records(connection: &Connection, job_id: i64, uuid_schema: bool) -> Resu
             result.recording.confirm_source_removed(index, true)?;
         }
     }
-    Ok(Some(loaded::Loaded { job: result, manifest, transfers }))
+    Ok(Some(loaded::Loaded {
+        job: result,
+        manifest,
+        transfers,
+    }))
 }
 
 fn validate_transfer(job: &Accepted, t: &Transfer) -> Result<()> {

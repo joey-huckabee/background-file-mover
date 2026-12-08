@@ -37,7 +37,9 @@ impl StateInspection {
         Self::open_validated(path.as_ref(), true, true, visit)
     }
     fn open_validated(
-        path: &Path, source: bool, current: bool,
+        path: &Path,
+        source: bool,
+        current: bool,
         visit: impl FnMut(&Accepted, Option<&ManifestRecord>, &[Option<Transfer>], &str) -> Result<()>,
     ) -> Result<Self> {
         let c = Connection::open_with_flags(

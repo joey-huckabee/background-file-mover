@@ -5039,26 +5039,39 @@ fn startup_validation_loads_each_job_once_without_per_file_claim_queries() {
     let job = ready_job(&store);
     drop(store);
     let store = Store::open(f.db()).unwrap();
-    assert_eq!(store.call(|_| Ok((JOB_LOADS.with(std::cell::Cell::get),
-        CONTENT_VALIDATIONS.with(std::cell::Cell::get), CLAIM_POINT_LOADS.with(std::cell::Cell::get)))).unwrap(), (1, 1, 0));
+    assert_eq!(
+        store
+            .call(|_| Ok((
+                JOB_LOADS.with(std::cell::Cell::get),
+                CONTENT_VALIDATIONS.with(std::cell::Cell::get),
+                CLAIM_POINT_LOADS.with(std::cell::Cell::get)
+            )))
+            .unwrap(),
+        (1, 1, 0)
+    );
     drop(store);
     let before = JOB_LOADS.with(std::cell::Cell::get);
     let points = CLAIM_POINT_LOADS.with(std::cell::Cell::get);
     let mut visited = Vec::new();
-    let state = StateInspection::open_current_with(f.db(), |accepted, manifest, transfers, instance| {
-        assert_eq!(instance.len(), 32);
-        assert!(manifest.is_none());
-        assert_eq!(accepted.recording.handoff(), Handoff::Ready202);
-        assert_eq!(transfers.len(), 2);
-        assert!(transfers.iter().all(Option::is_none));
-        visited.push(accepted.job_id);
-        Ok(())
-    }).unwrap();
+    let state =
+        StateInspection::open_current_with(f.db(), |accepted, manifest, transfers, instance| {
+            assert_eq!(instance.len(), 32);
+            assert!(manifest.is_none());
+            assert_eq!(accepted.recording.handoff(), Handoff::Ready202);
+            assert_eq!(transfers.len(), 2);
+            assert!(transfers.iter().all(Option::is_none));
+            visited.push(accepted.job_id);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(visited, vec![job.job_id]);
     assert_eq!(JOB_LOADS.with(std::cell::Cell::get) - before, 1);
     assert_eq!(CLAIM_POINT_LOADS.with(std::cell::Cell::get), points);
     drop(state);
-    assert!(matches!(StateInspection::open_current_with(f.db(), |_, _, _, _| Err(StoreError::CorruptState)), Err(StoreError::CorruptState)));
+    assert!(matches!(
+        StateInspection::open_current_with(f.db(), |_, _, _, _| Err(StoreError::CorruptState)),
+        Err(StoreError::CorruptState)
+    ));
 }
 
 #[test]
@@ -5069,15 +5082,25 @@ fn streamed_startup_keeps_last_claim_and_request_digest_corruption_refusals() {
         let job = if column == "source_identity" {
             ready_job(&store)
         } else {
-            store.accept(&uuid_input("g", &["a", "b"], None), &context()).unwrap()
+            store
+                .accept(&uuid_input("g", &["a", "b"], None), &context())
+                .unwrap()
         };
         drop(store);
         let c = Connection::open(f.db()).unwrap();
         if column == "source_identity" {
-            c.execute("UPDATE claims SET source_identity='invalid' WHERE job_id=?1 AND file_index=1", [job.job_id]).unwrap();
+            c.execute(
+                "UPDATE claims SET source_identity='invalid' WHERE job_id=?1 AND file_index=1",
+                [job.job_id],
+            )
+            .unwrap();
         } else {
             // Preserve strict UUID digest validation in the combined pass.
-            c.execute("UPDATE jobs SET request_identity_sha256=zeroblob(32) WHERE job_id=?1", [job.job_id]).unwrap();
+            c.execute(
+                "UPDATE jobs SET request_identity_sha256=zeroblob(32) WHERE job_id=?1",
+                [job.job_id],
+            )
+            .unwrap();
         }
         drop(c);
         assert!(Store::open(f.db()).is_err());
@@ -5091,16 +5114,35 @@ fn batch_transfer_loading_matches_latest_point_lookup_and_refuses_bad_latest_ide
     let store = Store::open(f.db()).unwrap();
     let mut context = context();
     context.policy.group_by_generator = false;
-    let input = Submission::new("g", "batch", "/mnt/recordings/current", vec![FileSpec::new("data", None).unwrap()]).unwrap();
+    let input = Submission::new(
+        "g",
+        "batch",
+        "/mnt/recordings/current",
+        vec![FileSpec::new("data", None).unwrap()],
+    )
+    .unwrap();
     let job = store.accept(&input, &context).unwrap();
     let intent = intent_for(&job, 0, 3);
     store.begin_claim(&intent).unwrap();
     store.finish_claim(&intent).unwrap();
-    let mut transfer = Transfer { job_id: job.job_id, recording_directory: job.job_id.to_string(), file_index: 0,
-        attempt: 1, destination_root: context.destination_path, relative_name: "data".into(),
-        root: intent.root.clone(), area: intent.area.clone(), parent: intent.parent.clone(),
-        staging_directory: intent.area.clone(), stage: ObjectIdentity { size: 0, ..intent.source.clone() },
-        sha256: None, phase: TransferPhase::Intent };
+    let mut transfer = Transfer {
+        job_id: job.job_id,
+        recording_directory: job.job_id.to_string(),
+        file_index: 0,
+        attempt: 1,
+        destination_root: context.destination_path,
+        relative_name: "data".into(),
+        root: intent.root.clone(),
+        area: intent.area.clone(),
+        parent: intent.parent.clone(),
+        staging_directory: intent.area.clone(),
+        stage: ObjectIdentity {
+            size: 0,
+            ..intent.source.clone()
+        },
+        sha256: None,
+        phase: TransferPhase::Intent,
+    };
     store.save_transfer(&transfer).unwrap();
     transfer.attempt = 2;
     transfer.stage.inode += 1;
@@ -5111,9 +5153,20 @@ fn batch_transfer_loading_matches_latest_point_lookup_and_refuses_bad_latest_ide
     let batch = loaded::transfers(&c, &job).unwrap();
     assert_eq!(batch[0], load_transfer(&c, job.job_id, 0).unwrap());
     assert_eq!(batch[0].as_ref().unwrap().attempt, 2);
-    c.execute("UPDATE transfers SET root_identity='invalid' WHERE job_id=?1 AND attempt=1", [job.job_id]).unwrap();
-    assert!(load(&c, job.job_id).is_ok(), "old attempts have the same latest-only rule");
-    c.execute("UPDATE transfers SET root_identity='invalid' WHERE job_id=?1 AND attempt=2", [job.job_id]).unwrap();
+    c.execute(
+        "UPDATE transfers SET root_identity='invalid' WHERE job_id=?1 AND attempt=1",
+        [job.job_id],
+    )
+    .unwrap();
+    assert!(
+        load(&c, job.job_id).is_ok(),
+        "old attempts have the same latest-only rule"
+    );
+    c.execute(
+        "UPDATE transfers SET root_identity='invalid' WHERE job_id=?1 AND attempt=2",
+        [job.job_id],
+    )
+    .unwrap();
     assert!(load(&c, job.job_id).is_err());
 }
 
@@ -5194,8 +5247,18 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
     let started = Instant::now();
     let writer = Store::open(f.db()).unwrap();
     let validation = started.elapsed();
-    assert_eq!(writer.call(|_| Ok(JOB_LOADS.with(std::cell::Cell::get))).unwrap(), 10_000);
-    assert_eq!(writer.call(|_| Ok(CLAIM_POINT_LOADS.with(std::cell::Cell::get))).unwrap(), 0);
+    assert_eq!(
+        writer
+            .call(|_| Ok(JOB_LOADS.with(std::cell::Cell::get)))
+            .unwrap(),
+        10_000
+    );
+    assert_eq!(
+        writer
+            .call(|_| Ok(CLAIM_POINT_LOADS.with(std::cell::Cell::get)))
+            .unwrap(),
+        0
+    );
     writer.configure_limits(10_000, u64::MAX).unwrap();
     let context = writer.read_context().unwrap();
     assert_eq!(writer.job_count().unwrap(), 10_000);
@@ -5237,9 +5300,16 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
     drop(writer);
     let started = Instant::now();
     let mut visited = 0;
-    let inspection = StateInspection::open_current_with(f.db(), |_, _, _, _| { visited += 1; Ok(()) }).unwrap();
+    let inspection = StateInspection::open_current_with(f.db(), |_, _, _, _| {
+        visited += 1;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(visited, 10_000);
-    eprintln!("READ_PREFLIGHT jobs=10000 files=2560000 typed_inspection={:?} scope=store-only-not-full-daemon", started.elapsed());
+    eprintln!(
+        "READ_PREFLIGHT jobs=10000 files=2560000 typed_inspection={:?} scope=store-only-not-full-daemon",
+        started.elapsed()
+    );
     drop(inspection);
     {
         let connection = Connection::open(f.db()).unwrap();
@@ -5254,10 +5324,18 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
     assert!(StateInspection::open_current_with(f.db(), |_, _, _, _| Ok(())).is_err());
     {
         let c = Connection::open(f.db()).unwrap();
-        c.execute("UPDATE jobs SET file_count=256 WHERE job_id=10000", []).unwrap();
-        c.execute("UPDATE claims SET source_identity='invalid' WHERE job_id=10000 AND file_index=255", []).unwrap();
+        c.execute("UPDATE jobs SET file_count=256 WHERE job_id=10000", [])
+            .unwrap();
+        c.execute(
+            "UPDATE claims SET source_identity='invalid' WHERE job_id=10000 AND file_index=255",
+            [],
+        )
+        .unwrap();
     }
-    assert!(Store::open(f.db()).is_err(), "typed corruption in the last file must still refuse");
+    assert!(
+        Store::open(f.db()).is_err(),
+        "typed corruption in the last file must still refuse"
+    );
     assert!(StateInspection::open_current_with(f.db(), |_, _, _, _| Ok(())).is_err());
 }
 
