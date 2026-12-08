@@ -775,10 +775,10 @@ and incomplete-stop (stop-timeout abort-capable) for both debug/release and prod
 with reason **user decision 2026-12-01: crash collector unverifiable on shared WSL2
 kernel; deferred to non-WSL target**. No excluded case is credited as passed.
 No core-approval token is needed in this mode; the report records no deliberate
-abort armed. With the approved history deferral, 24 executable cases across
-both profiles (12 per profile) keep their normal strict assertions.
+abort armed. With history restored after #140, 28 executable cases across
+both profiles (14 per profile) keep their normal strict assertions.
 An attempt to arm an abort in this mode fails before arming.
-Successful completion reports **PARTIAL: watchdog abort and large-history and
+Successful completion reports **PARTIAL: watchdog abort and
 SD-GAP-TLS-ADMIN-SUITES unqualified** (plus any other coverage-gap IDs or
 unselected profile), never PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
 TLS/admin-under-manager coverage gap also remains explicit and unqualified.
@@ -947,7 +947,7 @@ eighteen declared production fault omissions, per manager.
 | Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. A separate long-window case keeps a healthy service for 301 seconds, then permits three new starts without reload/reset-failed, proving the old successful start aged out. | PENDING | PENDING |
 | Load | Six simultaneous paced senders make up to four new transfers each, then replay; status/health polls continue for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. All accepted new jobs must commit with unique IDs; the separate fixed-work off/on comparison transfers three MiB per mode and is descriptive, not a statistical performance bound. The full TLS/admin suites remain an explicit unapproved gap, distinct from history HTTPS checks. | PENDING | PENDING |
 | Incomplete stop | Qualification shutdown_drain with app wait 2/fixture manager timeout 8: ShutdownIncomplete/2, old PID/epoch survives, restart cannot change it; release and confirm actual exit. Original application deadline is never reset. | PENDING | PENDING |
-| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. **Display polling is retained: deferred with the whole case in #139; restored through the explicit admin HTTPS display path in the startup-speed PR (user decision 2026-12-08).** | NOT RUN (approved deferral) | NOT RUN (approved deferral) |
+| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. **Re-enabled after #140: authenticated admin HTTPS display polling is mandatory alongside online clear; startup bound 1,200 s and /proc samples unchanged.** | PENDING rerun | PENDING rerun |
 
 For every executed case keep parser stdout/stderr, rendered unit, effective
 systemctl settings, manager debug notification receipts, final Result,
@@ -1120,8 +1120,9 @@ instance/source enrollment and original state. It uses the existing Rust 10K256
 regression's synthetic claim identity/size shape and the seven-vector-tested UUID
 request framing; these identities never authorize payload effects. All jobs are
 settled Cancelled. No physical 2,560,000-file tree is created. A pristine copy is
-kept; a damaged final-job control is tested first, then the pristine data is
-restored only while there is no active owner.
+kept; valid startup and online clear run first, then the damaged-final-job
+control runs last. Database replacement occurs only with confirmed closed
+ownership and no SQLite sidecars; failed-startup residue is never deleted.
 
 Private local CA/server credentials and an application account are disposable.
 The account password travels through explicit --stdin, never argv/environment.
@@ -1146,12 +1147,17 @@ pulses can only reduce the actual maximum gap. The first confirmation precedes
 the first clear, and a final fresh confirmation follows completion, bracketing
 the whole online-clear window. The report retains every interval and the maximum
 upper bound. Additional stale STATUS, watchdog expiry, skipped clear or failed
-display read still fails when the full case is restored. The current dormant
-private `--status` poll is not a display query or a substitute for this criterion.
-The startup-speed PR must restore authenticated display polling via the admin
-HTTPS listener (for example `GET /api/v2/admin/jobs`), never native producer
-ingress, before re-enabling the case. This is documentation only in #139; the
-deferred harness behavior is unchanged. Startup has a combined external duration plus the separately measured
+display read still fails. The restored poll is authenticated admin HTTPS
+`GET /api/v2/admin/jobs?limit=1`, a Page read through ReadStore, never native
+producer ingress or private `--status`. A completed successful sample must fall
+inside the online-clear window and samples must overlap a POST clear request.
+All reads must return 200 (including an empty page after clear); no retries turn
+storage_unavailable, service_busy or authentication failures into passes.
+Reports retain sample intervals, p50/p95/p99/max and clear-window bounds, with
+end-to-end TLS/Podman overhead explicitly included. Session/CSRF values and page
+bodies never enter reports. The poll thread keeps its operation diagnostics
+local until joined; it never checkpoints the shared report concurrently with
+action requests. Main-thread account/action evidence remains checkpointed. Startup has a combined external duration plus the separately measured
 writer-full-validation and reader-pool-open diagnostics described above; timing
 includes the named operations, not an invented finer breakdown. No before-READY 60-second startup deadline is introduced.
 
@@ -1698,3 +1704,55 @@ branch and small PR, in this order:
 
 This record starts none of these tasks before merge and grants no deployment,
 watchdog activation or real-host authorization.
+
+## A2 — restored 10K256 acceptance after #140
+
+Product #140 is merged at **a7589ed**, with coordinator SLES gates green and
+independent review approved. This Python/docs follow-up supersedes the
+SD-HISTORY-DEFER-20261204 exclusion for **new runs only**. Every selected profile
+and both production/qualification artifacts must execute and pass large-history
+on 228 and modern. Missing/failed history or an obsolete not_run entry fails
+matrix accounting. Old partial/failed reports and the original deferral decision
+are preserved as history. No new real-manager result is claimed here.
+
+History now uses the authenticated admin display poll described above, alongside
+the original 32-job action batches, writer freshness witnesses, startup/reader
+timings, corrupt-final-job refusal, no-restart checks and final zero-row audits.
+The 1,200-second startup waits and bounded /proc StartupProbe are unchanged.
+The common unit, Rust, manager images and approved VM bootstrap boundary are
+unchanged. Stop-timeout B and manager-owned TLS/admin suites C remain separate.
+
+With `--exclude-watchdog-abort`, both profiles execute **28 cases per manager**,
+including four history cases, plus 28 explicit abort-related not_run rows. A
+single profile executes **14 cases**, including two history cases, plus 14
+explicit abort-related not_run rows. Production fault-not-applicable annotations
+remain separate from these counts. After history passes, it is no longer named
+in PARTIAL: outstanding watchdog abort and every coverage-gap ID (including
+SD-GAP-TLS-ADMIN-SUITES) remain, plus an unselected-profile qualifier when applicable.
+An ordinary failure remains FAILED; partial success remains nonzero and is not
+watchdog activation/deployment approval. Full-history results await review.
+
+### Run commands — PowerShell, sequential fixtures
+
+Set `$ProductionGate` and `$QualificationGate` to the **passing #140** production
+and nfs-qualification validation directories. #139 binaries lack the startup
+fix and are not usable. This follow-up changes no Rust, so those #140 gated
+artifacts are reusable; the runner still compares every Rust archive input and
+refuses stale sources. Use the existing pinned manager images. No core-approval
+flag is needed while abort cases are excluded. Run one fixture at a time,
+especially the 228 legacy hierarchy; use separate profile invocations to keep
+long runs manageable. Large metadata construction and 313 clear batches take
+time/disk; no additional job-limit or timeout change is implied.
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles release
+```
+
+Expected successful single-profile status is
+`PARTIAL: watchdog abort and SD-GAP-TLS-ADMIN-SUITES and unselected artifact profile unqualified`.
+Keep report.json, unit journals, all three startup timings, display samples/
+distribution, writer checkpoint bound, and cleanup_errors for coordinator review.
+No install/enable or changes to any real host are authorized by these commands.

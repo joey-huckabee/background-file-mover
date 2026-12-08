@@ -92,12 +92,31 @@ def populate(path, config, jobs=JOBS, files=FILES):
                 state='settled Cancelled; synthetic identities, no physical payloads')
 
 
-def private_running_status(c, execute):
-    response = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
-    assert response.returncode == 0, 'history private --status failed'
-    status = json.loads(response.stdout)
-    assert status['phase'] == 'Running', 'history private --status is not Running'
-    return status
+def admin_display_poll(stdin_exec, manager_creds, cookie, csrf):
+    """Real display Page query over admin HTTPS; credentials stay on stdin."""
+    assert cookie and csrf and not any(c in cookie+csrf for c in '\r\n'), 'invalid fixture session headers'
+    raw = (f'GET /api/v2/admin/jobs?limit=1 HTTP/1.1\r\n'
+           f'Host: localhost:19880\r\nOrigin: https://localhost:19880\r\nConnection: close\r\n'
+           f'Cookie: {cookie}\r\nMover-CSRF-Token: {csrf}\r\nContent-Length: 0\r\n\r\n').encode()
+    reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost',
+                       raw, manager=True, phase='history-display-poll', timeout=20, record_operation=False)
+    code, _, body = parse_http(reply)
+    assert code == 200, f'history admin display read failed ({code}; body withheld)'
+    assert isinstance(body, dict) and body.keys() >= {'items','next_cursor','confirmation'} and isinstance(body.get('items'), list) and len(body['items']) <= 1, 'invalid history display page (body withheld)'
+    assert body.get('confirmation') is None, 'display poll must not request action confirmation'
+    return dict(http_status=code, item_count=len(body['items']))
+
+
+def display_poll_evidence(samples, witnesses, clear_started, clear_finished):
+    assert samples and all(s['http_status'] == 200 and s['end'] >= s['start'] for s in samples), 'missing or failed admin display samples'
+    assert any(s['start'] >= clear_started and s['end'] <= clear_finished for s in samples), 'no complete admin display poll during online clear'
+    assert any(s['start'] < w['end'] and s['end'] > w['start'] for s in samples for w in witnesses if w['kind'] == 'POST'), 'admin display polls did not overlap a clear request'
+    values=sorted(s['end']-s['start'] for s in samples)
+    def percentile(fraction):
+        import math
+        return values[max(0, math.ceil(len(values)*fraction)-1)]
+    return dict(count=len(values),p50=percentile(.5),p95=percentile(.95),p99=percentile(.99),maximum=values[-1],
+                scope='end-to-end admin HTTPS incl. TLS client/Podman overhead; not isolated SQL latency')
 
 
 def checkpoint_gap_bound(intervals):
@@ -240,22 +259,34 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     from concurrent.futures import ThreadPoolExecutor
     import threading
     poll_done = threading.Event()
+    poll_ready = threading.Event()
+    # Freeze the authenticated read-only client credentials after login. Neither
+    # polling nor action responses need to mutate them during this fixture.
+    poll_cookie, poll_csrf = cookie, csrf
     def poll():
-        times = []
+        samples = []
         while not poll_done.is_set():
             began = time.monotonic()
-            private_running_status(c, execute)
-            times.append(time.monotonic()-began)
+            sample = admin_display_poll(stdin_exec, manager_creds, poll_cookie, poll_csrf)
+            sample.update(start=began, end=time.monotonic())
+            samples.append(sample)
+            poll_ready.set()
             poll_done.wait(.1)
-        return times
-    c.result['history_poll_scope'] = 'private --status lifecycle/control responsiveness during online clear; NOT ReadStore display-query latency'
+        return samples
+    c.result['history_poll_scope'] = 'authenticated admin HTTPS GET /api/v2/admin/jobs?limit=1; display Page through ReadStore, concurrent with writer clear'
     cleared, latencies = 0, []
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(poll)
         try:
+            ready_until = time.monotonic()+30
+            while not poll_ready.wait(.05):
+                if pending.done(): pending.result() # propagate the actual refusal
+                assert time.monotonic() < ready_until, 'history display poll did not become ready'
+            clear_started = time.monotonic()
             # 32 stays within the existing 256-selection bound and the unchanged
             # five-second admin request deadline; no runtime limit is increased.
             for first in range(1, JOBS+1, 32):
+                if pending.done(): pending.result() # stop actions promptly after a display refusal
                 ids = list(range(first, min(JOBS+1, first+32)))
                 query = ','.join(map(str, ids))
                 confirmation = request('GET', '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, witness=True)
@@ -268,9 +299,14 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                 same_owner()
             # Bracket completion with another fresh writer-side scope lookup.
             request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True)
+            clear_finished = time.monotonic()
         finally:
             poll_done.set()
-        c.result['history_status_poll_seconds'] = pending.result()
+        samples = pending.result()
+        c.result['history_display_poll_distribution_seconds'] = display_poll_evidence(samples,witnesses,clear_started,clear_finished)
+        c.result['history_display_poll_samples'] = samples
+        c.result['history_status_poll_seconds'] = [s['end']-s['start'] for s in samples]
+        c.result['history_display_poll_clear_window'] = dict(start=clear_started,end=clear_finished)
     cookie, csrf = None, None
     bound = checkpoint_gap_bound(witnesses)
     assert bound < 60, 'writer checkpoint interval upper bound reached freshness'

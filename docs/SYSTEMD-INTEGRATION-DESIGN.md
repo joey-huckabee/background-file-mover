@@ -1227,3 +1227,15 @@ The four f7b2df57 partial runs and supplemental fcbfc5a1 journal recheck are
 [recorded in the lab](SYSTEMD-LIFECYCLE-LAB.md#final-partial-run-record-relayed-2026-12-08).
 PARTIAL headlines must name every outstanding coverage-gap ID in the report;
 no absence of a gap from the headline may imply qualification.
+
+## A2 history acceptance restored after #140
+
+#140 merged at a7589ed with green SLES gates and review approval. The next
+Python/docs slice removes the 10K256 deferral from new matrix runs and restores
+authenticated admin HTTPS Page reads concurrent with online clear. The exact
+case/timeout/data/freshness obligations stay intact; /proc samples stay bounded.
+History is mandatory on both managers and all selected profiles/artifacts and
+vanishes from the PARTIAL headline only because it executed and passed. Abort
+exclusions and every remaining coverage-gap ID still prevent qualification.
+[Updated run commands/counts/evidence](SYSTEMD-LIFECYCLE-LAB.md#a2--restored-10k256-acceptance-after-140).
+Actual manager reruns remain pending. B/C are not implemented in this slice.

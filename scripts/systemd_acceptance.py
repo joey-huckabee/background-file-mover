@@ -29,18 +29,6 @@ ABORT_KINDS = frozenset({'watchdog-recovery', 'crash-claim', 'crash-publish',
 ABORT_EXCLUSION_REASON = ('user decision 2026-12-01: crash collector unverifiable on shared WSL2 kernel; '
                           'deferred to non-WSL target')
 
-HISTORY_DEFERRAL_REASON = ('known product startup limit; writer_full_validation ~589 s measured + 5 preflight sweeps; '
-                           'evidence in docs/STARTUP-PREFLIGHT-COST.md')
-HISTORY_DEFERRAL_DATE = '2026-12-04'
-
-
-def deferred_history(kind, profile, production):
-    if kind != 'large-history':
-        return None
-    return dict(case=kind, profile=profile, production=production, status='not_run',
-                reason=HISTORY_DEFERRAL_REASON, decision='Defer + fix next',
-                decision_date=HISTORY_DEFERRAL_DATE, acceptance_evidence=False)
-
 
 def excluded_abort(kind, exclude):
     return exclude and kind in ABORT_KINDS
@@ -206,7 +194,6 @@ def assert_process_held(c, pid, label):
 
 def matrix_status(report):
     excluded = set(ABORT_KINDS) if report.get('exclude_watchdog_abort') else set()
-    excluded.add('large-history') # User-approved deferral; remove only with the follow-up acceptance.
     kinds = set(KINDS) - excluded
     expected = {(kind, profile, production) for production in (False, True)
                 for profile in selected_profiles(report) for kind in kinds
@@ -214,23 +201,18 @@ def matrix_status(report):
     actual = [(c['case'], c['profile'], c['production']) for c in report['cases']]
     assert len(actual) == len(expected) and set(actual) == expected, 'matrix case coverage differs'
     assert all(c['passed'] for c in report['cases']), 'ordinary matrix case failed'
-    if excluded:
-        skipped = [r for r in report.get('not_run', []) if r.get('status') == 'not_run']
-        wanted = {(k,p,b) for k in excluded for p in selected_profiles(report) for b in (False,True)}
-        assert len(skipped) == len(wanted) and {(r['case'],r['profile'],r['production']) for r in skipped} == wanted
-        assert all(r['reason'] == (HISTORY_DEFERRAL_REASON if r['case'] == 'large-history' else ABORT_EXCLUSION_REASON) for r in skipped)
-        assert all(r == deferred_history(r['case'], r['profile'], r['production']) for r in skipped if r['case'] == 'large-history')
+    skipped = [r for r in report.get('not_run', []) if r.get('status') == 'not_run']
+    wanted = {(k,p,b) for k in excluded for p in selected_profiles(report) for b in (False,True)}
+    assert len(skipped) == len(wanted) and {(r['case'],r['profile'],r['production']) for r in skipped} == wanted, 'unexpected or missing not_run case'
+    assert all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped)
+    pending = ['watchdog abort'] if excluded else []
+    pending.extend(gap['id'] for gap in report.get('unapproved_coverage_gaps', []))
+    if selected_profiles(report) != ['debug','release']:
+        pending.append('unselected artifact profile')
+    if pending:
         report['acceptance_evidence'] = False
-        pending = ['watchdog abort'] if report.get('exclude_watchdog_abort') else []
-        pending.append('large-history')
-        pending.extend(gap['id'] for gap in report.get('unapproved_coverage_gaps', []))
-        if selected_profiles(report) != ['debug','release']:
-            pending.append('unselected artifact profile')
         return 'PARTIAL: ' + ' and '.join(pending) + ' unqualified'
     require_coverage_complete(report)
-    if selected_profiles(report) != ['debug','release']:
-        report['acceptance_evidence'] = False
-        return 'PARTIAL: unselected artifact profile unqualified'
     return 'PASSED'
 
 
@@ -1030,12 +1012,6 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
     for production in (False, True):
         for profile in selected_profiles(report):
             for kind in KINDS:
-                deferred = deferred_history(kind, profile, production)
-                if deferred:
-                    report.setdefault('not_run', []).append(deferred)
-                    if checkpoint:
-                        checkpoint()
-                    continue
                 if excluded_abort(kind, report.get('exclude_watchdog_abort', False)):
                     report.setdefault('not_run', []).append(dict(case=kind, profile=profile,
                         production=production, status='not_run', reason=ABORT_EXCLUSION_REASON))
