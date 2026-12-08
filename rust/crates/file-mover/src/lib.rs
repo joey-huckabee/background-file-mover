@@ -2396,8 +2396,12 @@ fn inspect_compatible_state(
             |job, manifest, transfers, instance_id| {
                 if manifest_refusal.is_none() {
                     manifest_refusal = mover_fs::validate_inspected_manifest(
-                        job, manifest, transfers, instance_id,
-                    ).err();
+                        job,
+                        manifest,
+                        transfers,
+                        instance_id,
+                    )
+                    .err();
                 }
                 if policy_refusal.is_none() {
                     if job.context.destination_binding.is_none() {
