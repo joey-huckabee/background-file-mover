@@ -15,6 +15,35 @@ import uuid
 
 JOBS = 10_000
 FILES = 256
+CLEAR_BATCH = 32
+
+
+def clear_batches(jobs=JOBS):
+    for first in range(1, jobs+1, CLEAR_BATCH):
+        yield list(range(first, min(jobs+1, first+CLEAR_BATCH)))
+
+
+def safe_error_code(body):
+    # Never echo an arbitrary response string, even if it looks like an identifier.
+    allowed = {'storage_unavailable', 'service_busy', 'service_stopping',
+               'recording_blocked', 'authentication_required', 'admin_request_forbidden',
+               'invalid_selection', 'invalid_confirmation', 'invalid_http',
+               'invalid_query', 'unexpected_body', 'request_timeout',
+               'request_too_large', 'request_headers_too_large', 'internal_error',
+               'invalid_cursor', 'method_not_allowed'}
+    value = body.get('error') if isinstance(body, dict) else None
+    return value if isinstance(value, str) and value in allowed else 'unrecognized_error_code'
+
+
+def admin_outcome(entry, code, body, started):
+    entry.update(http_status=code, elapsed_seconds=round(time.monotonic()-started, 6))
+    if code != 200:
+        entry['error_code'] = safe_error_code(body)
+
+
+def require_admin_success(entry):
+    assert entry['http_status'] == 200, f'private admin request failed ({entry}; body and headers withheld)'
+
 
 
 def identity_digest(generator, recording, directory, files, sizes=None):
@@ -101,7 +130,7 @@ def admin_display_poll(stdin_exec, manager_creds, cookie, csrf):
     reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost',
                        raw, manager=True, phase='history-display-poll', timeout=20, record_operation=False)
     code, _, body = parse_http(reply)
-    assert code == 200, f'history admin display read failed ({code}; body withheld)'
+    assert code == 200, f'history admin display read failed (status={code} error_code={safe_error_code(body)}; body withheld)'
     assert isinstance(body, dict) and body.keys() >= {'items','next_cursor','confirmation'} and isinstance(body.get('items'), list) and len(body['items']) <= 1, 'invalid history display page (body withheld)'
     assert body.get('confirmation') is None, 'display poll must not request action confirmation'
     return dict(http_status=code, item_count=len(body['items']))
@@ -234,7 +263,27 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     c.result['startup_validation_and_readers_seconds'] = time.monotonic()-began
     cookie, csrf = None, None
     witnesses = []
-    def request(method, path, data=None, proof=None, witness=False):
+    def capture_failure():
+        if 'history_admin_failure_proc' in c.result:
+            return
+        from systemd_startup_probe import proc_command, MAX_BYTES
+        evidence = {}
+        c.result['history_admin_failure_proc'] = evidence
+        try:
+            current = props(c.unit)
+            evidence['manager'] = {k: current.get(k) for k in
+                ('MainPID', 'ActiveState', 'SubState', 'Result', 'ExecMainCode', 'ExecMainStatus')}
+            if current['MainPID'] == pid:
+                sample = host(proc_command(pid), check=False, timeout=3)
+                evidence.update(returncode=sample.returncode, stdout=sample.stdout[:MAX_BYTES],
+                                stderr=sample.stderr[:1024])
+            else:
+                evidence['capture_skipped'] = 'original main PID no longer owns unit'
+        except Exception as error:
+            evidence['capture_error'] = type(error).__name__
+        if checkpoint: checkpoint()
+
+    def request(method, path, data=None, proof=None, witness=False, selection=None):
         nonlocal cookie, csrf
         payload = b'' if data is None else json.dumps(data).encode()
         headers = [f'{method} {path} HTTP/1.1', 'Host: localhost:19880', 'Connection: close',
@@ -245,12 +294,27 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
             headers.append('Mover-Confirmation: '+proof)
         raw = ('\r\n'.join(headers)+'\r\n\r\n').encode()+payload
         started = time.monotonic()
-        reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost', raw, manager=True, phase='history-admin-'+method+'-'+('login' if path.endswith('/login') else 'clear' if method == 'POST' else 'confirmation'), timeout=20)
-        code, h, body = parse_http(reply)
+        operation = 'login' if path.endswith('/login') else 'clear' if method == 'POST' else 'confirmation'
+        entry = dict(sequence=len(c.result.setdefault('history_admin_requests', []))+1,
+                     operation=operation, start=started, request_target_bytes=len(path.encode()))
+        if selection is not None:
+            entry.update(selection_count=len(selection), first_job=selection[0], last_job=selection[-1])
+        c.result['history_admin_requests'].append(entry)
+        try:
+            reply = stdin_exec(f'openssl s_client -quiet -ign_eof -no_ticket -tls1_2 -alpn http/1.1 -verify_return_error -CAfile {manager_creds}/ca.pem -connect 127.0.0.1:19880 -servername localhost', raw, manager=True, phase='history-admin-'+method+'-'+operation, timeout=20)
+            code, h, body = parse_http(reply)
+            admin_outcome(entry, code, body, started)
+        except Exception as error:
+            entry.update(transport_error=type(error).__name__, elapsed_seconds=round(time.monotonic()-started, 6))
+            capture_failure()
+            raise
+        if checkpoint: checkpoint()
+        if code != 200:
+            capture_failure()
+        require_admin_success(entry)
         if b'set-cookie' in h:
             cookie = h[b'set-cookie'].decode().split(';', 1)[0]
             csrf = h[b'mover-csrf-token'].decode()
-        assert code == 200, f'private admin request failed ({code}; body withheld)'
         if witness:
             witnesses.append(dict(start=started, end=time.monotonic(), kind=method))
         return body
@@ -283,22 +347,21 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                 if pending.done(): pending.result() # propagate the actual refusal
                 assert time.monotonic() < ready_until, 'history display poll did not become ready'
             clear_started = time.monotonic()
-            # 32 stays within the existing 256-selection bound and the unchanged
-            # five-second admin request deadline; no runtime limit is increased.
-            for first in range(1, JOBS+1, 32):
+            # Confirmation uses the unchanged 2 s observer deadline; clear
+            # stays on the writer. Selection remains below the 256-ID limit.
+            for ids in clear_batches():
                 if pending.done(): pending.result() # stop actions promptly after a display refusal
-                ids = list(range(first, min(JOBS+1, first+32)))
                 query = ','.join(map(str, ids))
-                confirmation = request('GET', '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, witness=True)
+                confirmation = request('GET', '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, witness=True, selection=ids)
                 began = time.monotonic()
                 result = request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': list(map(str, ids))},
-                                 confirmation['confirmation']['token'], witness=True)
+                                 confirmation['confirmation']['token'], witness=True, selection=ids)
                 assert result['cleared_count'] == len(ids), 'online clear skipped history'
                 cleared += result['cleared_count']
                 latencies.append(time.monotonic()-began)
                 same_owner()
             # Bracket completion with another fresh writer-side scope lookup.
-            request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True)
+            request('GET', f'/api/v2/admin/jobs?confirm_action=clear-history&job_ids={JOBS}', witness=True, selection=[JOBS])
             clear_finished = time.monotonic()
         finally:
             poll_done.set()

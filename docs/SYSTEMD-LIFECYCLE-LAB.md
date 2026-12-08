@@ -1756,3 +1756,14 @@ Expected successful single-profile status is
 Keep report.json, unit journals, all three startup timings, display samples/
 distribution, writer checkpoint bound, and cleanup_errors for coordinator review.
 No install/enable or changes to any real host are authorized by these commands.
+
+### PR #141: first restored large-history run (2026-12-08)
+
+The 228 debug run `systemd-20261208T152946Z-e8d19949` passed 12/14 cases;
+both large-history cases reached READY but failed an online confirmation with
+503. This is failed acceptance, not a new exclusion. The harness sends 32 IDs,
+not all 10,000; confirmation scope remains on the writer, separate from the
+ReadStore display poll. See [the 503 investigation](SYSTEMD-HISTORY-503-ANALYSIS.md)
+for measured startup results, code-path evidence, the unmeasured retry-discovery
+hypothesis and the bounded next-run diagnostics. Python/docs-only diagnostic
+changes preserve the two passing Rust gate inputs; manager reruns remain needed.

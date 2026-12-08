@@ -1177,6 +1177,34 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metadata(bad, '9001')
 
+    def test_history_clear_selection_is_batched_not_one_10000_id_request(self):
+        from systemd_history import clear_batches
+        batches=list(clear_batches())
+        self.assertEqual(len(batches),313)
+        self.assertEqual([i for batch in batches for i in batch],list(range(1,10001)))
+        self.assertTrue(all(0 < len(batch) <= 32 for batch in batches))
+        self.assertLess(max(len('/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+','.join(map(str,batch))) for batch in batches),256)
+
+    def test_history_error_diagnostics_allow_only_public_codes_and_safe_metadata(self):
+        from systemd_history import admin_outcome, require_admin_success, safe_error_code
+        from unittest.mock import patch
+        for code in ('storage_unavailable','service_busy'):
+            entry=dict(operation='confirmation',selection_count=32,first_job=1,last_job=32)
+            with patch('systemd_history.time.monotonic',return_value=12.125):
+                admin_outcome(entry,503,{'error':code,'token':'PRIVATE_TOKEN','detail':'PRIVATE_BODY'},10)
+            self.assertEqual(entry['elapsed_seconds'],2.125)
+            self.assertEqual(entry['error_code'],code)
+            with self.assertRaises(AssertionError) as error:require_admin_success(entry)
+            self.assertIn(code,str(error.exception))
+            self.assertNotIn('PRIVATE',str(error.exception))
+        for body in (None,[],{'error':[]},{'error':'PRIVATE_IDENTIFIER'},{'error':{'token':'PRIVATE'}}):
+            self.assertEqual(safe_error_code(body),'unrecognized_error_code')
+        entry={}
+        with patch('systemd_history.time.monotonic',return_value=11):
+            admin_outcome(entry,200,{'cookie':'PRIVATE'},10)
+        require_admin_success(entry)
+        self.assertEqual(entry,dict(http_status=200,elapsed_seconds=1))
+
     def test_history_poller_authenticates_only_on_admin_https_and_refuses_errors(self):
         from systemd_history import admin_display_poll
         calls=[]
