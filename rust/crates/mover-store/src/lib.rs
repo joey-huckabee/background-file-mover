@@ -1009,7 +1009,7 @@ fn validate_contents_with(
         return Err(StoreError::CorruptState);
     }
     let ids: Vec<i64> = connection
-        .prepare("SELECT job_id FROM jobs")?
+        .prepare("SELECT job_id FROM jobs ORDER BY job_id")?
         .query_map([], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
     let instance: String = connection.query_row(

@@ -57,3 +57,22 @@ deferral and restore authenticated admin HTTPS display polling before the
 coordinator reruns full 10K256 on 228/modern. This PR leaves that deferral,
 the 1,200-second wait and all unqualified labels intact. Stop-timeout and
 TLS/admin-manager queue items B/C are not started by this slice.
+
+## Coordinator results and refusal precedence follow-up
+
+At b6be093 (including the coordinator's plain-prepare correction and fmt),
+idle WSL/gate SQLite measurements show writer validation 515.6→57.5 s debug
+and 160.7→16.1 s release versus main f8575f4. READ_PREFLIGHT is 76.1/22.1 s
+debug/release; DAEMON_PREFLIGHT 74.7/22.5 s; corrupt-final-job refusal 23.5/8.3 s.
+These are developer measurements, not manager or SLES qualification. Detailed
+scopes and raw values are in STARTUP-PREFLIGHT-COST.md. No new cache feature or
+crate is enabled: plain prepare works with the existing rusqlite feature set.
+
+Coordinator reports fmt/clippy OK; mover-store 122, file-mover lib 161 and TLS 35
+pass; API 155 pass and one deterministic error-precedence regression. All three
+new store tests pass both profiles. The following fix preserves the existing API
+expectation, deferring logical manifest/policy errors until pairing/source checks
+at their original priority. Typed corruption remains immediate, job order is
+explicit and only two error values are retained. The original API test and new
+combined-condition API regression must be rerun on this fix; they were not run
+in the author environment. No timing/suite result is attributed to the new head.

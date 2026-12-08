@@ -2385,24 +2385,41 @@ fn inspect_compatible_state(
     if Path::new(&c.state_database).try_exists()?
         && (!initialize || std::fs::metadata(&c.state_database)?.len() != 0)
     {
+        // Preserve pre-optimization refusal precedence without rescanning:
+        // typed store corruption, pairing, manifest, enrollment, then policy.
+        // Keep only the first error of each deferred class; later typed rows
+        // must still be validated before either deferred error can be returned.
+        let mut manifest_refusal = None;
+        let mut policy_refusal = None;
         let snapshot = mover_store::StateInspection::open_current_with(
             &c.state_database,
             |job, manifest, transfers, instance_id| {
-                mover_fs::validate_inspected_manifest(job, manifest, transfers, instance_id)?;
-                if job.context.destination_binding.is_none() {
-                    return Err(StoreError::DestinationEnrollmentRequired);
+                if manifest_refusal.is_none() {
+                    manifest_refusal = mover_fs::validate_inspected_manifest(
+                        job, manifest, transfers, instance_id,
+                    ).err();
                 }
-                if job.recording.submission().producer().is_none()
-                    && job.recording.handoff() != Handoff::Ready202
-                {
-                    return Err(StoreError::UnsupportedIdentity);
+                if policy_refusal.is_none() {
+                    if job.context.destination_binding.is_none() {
+                        policy_refusal = Some(StoreError::DestinationEnrollmentRequired);
+                    } else if job.recording.submission().producer().is_none()
+                        && job.recording.handoff() != Handoff::Ready202
+                    {
+                        policy_refusal = Some(StoreError::UnsupportedIdentity);
+                    }
                 }
                 Ok(())
             },
         )?;
         mover_fs::validate_inspected_pairing(&snapshot)?;
+        if let Some(error) = manifest_refusal {
+            return Err(error.into());
+        }
         if snapshot.summary().retained_jobs > 0 && snapshot.enrollment()?.is_none() {
             return Err(StoreError::SourceEnrollmentRequired.into());
+        }
+        if let Some(error) = policy_refusal {
+            return Err(error.into());
         }
         let roots = snapshot.payload_roots()?;
         for root in &roots {
