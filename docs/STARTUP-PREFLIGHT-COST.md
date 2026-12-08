@@ -167,7 +167,9 @@ PR: single-pass preflight/no repeated full validation, preserving every existing
 identity, contents, manifest, schema, integrity and custody check. Record
 before/after READ_STARTUP measurements (including contention/profile limits),
 then re-enable and rerun the original large-history acceptance on both managers
-and required profiles. No startup bound increase is authorized. Streaming typed
+and required profiles. User decision 2026-12-08 retains its display-read check:
+restore authenticated admin HTTPS display polling (not native ingress); the
+current dormant private --status poll is not a substitute. No startup bound increase is authorized. Streaming typed
 validation and indexed batched claim/latest-transfer reads are candidates as
 described above; an index/schema change still needs query-plan evidence and
 compatibility review. Do not start this product PR before #139 merges.

@@ -1178,7 +1178,7 @@ to require `systemctl stop` during startup; it cancels restart on both managers,
 but leaves private early-stop semantics requiring an explicit user decision.
 
 OptionB is implemented separately; the modern stop-timeout drop-in remains
-**DESIGN ONLY, not approved for implementation**. The harness now tests both: no READY, one clean STOPPING, exit 0, no new
+**Design-only in #139; implementation approved 2026-12-08 as post-merge queue item B, after startup-speed item A (Podman lab only).** The harness now tests both: no READY, one clean STOPPING, exit 0, no new
 start after RestartSec, and explicit modern Result=protocol reporting. Also test
 pre-READY error exit 1 still restarts, Running clean stop does not, and approved
 non-WSL watchdog SIGABRT still restarts. Do not alter the current readiness line,
@@ -1207,3 +1207,23 @@ without repeated full validation, with before/after READ_STARTUP measurements,
 then the original large-history acceptance rerun. Preserve all validation and
 custody checks. [Accounting and product evidence](STARTUP-PREFLIGHT-COST.md);
 [unchanged run commands and current case counts](SYSTEMD-LIFECYCLE-LAB.md).
+
+## Post-merge decisions (2026-12-08)
+
+The user retains display polling in SD-WD-HISTORY-10K256; it is deferred with
+the whole case in #139 and must be restored through authenticated admin HTTPS
+display reads, never native producer ingress, in the startup-speed PR. No
+history harness behavior changes in #139 for this decision.
+
+After #139 merges: A, the already approved startup-speed fix and full-history
+rerun; then B, implementation of the reviewed >=246 stop-timeout drop-in and
+effective-value refusal; then C, TLS/admin manager-owned suite adapter. Each is
+a separate fresh-main small PR. B and C are approved for implementation as of
+2026-12-08, **Podman lab only**, with no real-host authorization. The modern
+drop-in is not implemented by #139. Full acceptance, watchdog activation and
+core-privacy qualification stay open.
+
+The four f7b2df57 partial runs and supplemental fcbfc5a1 journal recheck are
+[recorded in the lab](SYSTEMD-LIFECYCLE-LAB.md#final-partial-run-record-relayed-2026-12-08).
+PARTIAL headlines must name every outstanding coverage-gap ID in the report;
+no absence of a gap from the headline may imply qualification.

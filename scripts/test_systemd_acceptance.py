@@ -59,7 +59,7 @@ class Acceptance(unittest.TestCase):
             matrix_status(report) # ordinary failures never become a successful partial matrix
         for row in report['cases']:
             row['passed'] = True
-        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort and large-history unqualified')
+        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort and large-history and SD-GAP-TLS-ADMIN-SUITES unqualified')
         self.assertFalse(report['acceptance_evidence'])
         report['cases'].append(dict(case='critical-writer', profile='debug', production=False, passed=True))
         with self.assertRaises(AssertionError):
@@ -157,6 +157,23 @@ class Acceptance(unittest.TestCase):
                 if mutate=='ordinary-failure':bad['cases'][0]['passed']=False
                 if mutate=='sneaked-history':bad['cases'].append(dict(case='large-history',profile='debug',production=False,passed=True))
                 with self.subTest(manager=manager,mutate=mutate),self.assertRaises(AssertionError):matrix_status(bad)
+
+    def test_partial_headline_names_every_unapproved_coverage_gap(self):
+        from systemd_acceptance import matrix_status, KINDS, FAULTS, ABORT_KINDS, deferred_history, ABORT_EXCLUSION_REASON
+        for exclude_abort in (False,True):
+            excluded=set(ABORT_KINDS) if exclude_abort else set()
+            r=dict(profiles=['debug','release'],exclude_watchdog_abort=exclude_abort,
+                   unapproved_coverage_gaps=[{'id':'SD-GAP-TLS-ADMIN-SUITES'},{'id':'SD-GAP-SECOND'}],
+                   cases=[dict(case=k,profile=p,production=b,passed=True) for p in ('debug','release')
+                          for b in (False,True) for k in KINDS if k not in excluded|{'large-history'} and not (b and k in FAULTS)],
+                   not_run=[deferred_history('large-history',p,b) for p in ('debug','release') for b in (False,True)] +
+                           [dict(case=k,profile=p,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
+                            for k in excluded for p in ('debug','release') for b in (False,True)])
+            status=matrix_status(r)
+            self.assertTrue(status.startswith('PARTIAL: '))
+            self.assertIn('SD-GAP-TLS-ADMIN-SUITES',status)
+            self.assertIn('SD-GAP-SECOND',status)
+            self.assertFalse(r['acceptance_evidence'])
 
     def test_history_account_is_provisioned_before_large_dataset(self):
         from unittest.mock import patch

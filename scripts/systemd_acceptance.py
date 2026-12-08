@@ -223,6 +223,7 @@ def matrix_status(report):
         report['acceptance_evidence'] = False
         pending = ['watchdog abort'] if report.get('exclude_watchdog_abort') else []
         pending.append('large-history')
+        pending.extend(gap['id'] for gap in report.get('unapproved_coverage_gaps', []))
         if selected_profiles(report) != ['debug','release']:
             pending.append('unselected artifact profile')
         return 'PARTIAL: ' + ' and '.join(pending) + ' unqualified'

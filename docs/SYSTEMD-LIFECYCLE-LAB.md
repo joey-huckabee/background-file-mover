@@ -775,10 +775,12 @@ and incomplete-stop (stop-timeout abort-capable) for both debug/release and prod
 with reason **user decision 2026-12-01: crash collector unverifiable on shared WSL2
 kernel; deferred to non-WSL target**. No excluded case is credited as passed.
 No core-approval token is needed in this mode; the report records no deliberate
-abort armed. The other 28 executable cases keep their normal strict assertions.
+abort armed. With the approved history deferral, 24 executable cases across
+both profiles (12 per profile) keep their normal strict assertions.
 An attempt to arm an abort in this mode fails before arming.
-Successful completion reports **PARTIAL: watchdog abort and large-history unqualified**, never
-PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
+Successful completion reports **PARTIAL: watchdog abort and large-history and
+SD-GAP-TLS-ADMIN-SUITES unqualified** (plus any other coverage-gap IDs or
+unselected profile), never PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
 TLS/admin-under-manager coverage gap also remains explicit and unqualified.
 The command exits nonzero for PARTIAL so it cannot be mistaken for a passed gate.
 
@@ -945,7 +947,7 @@ eighteen declared production fault omissions, per manager.
 | Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. A separate long-window case keeps a healthy service for 301 seconds, then permits three new starts without reload/reset-failed, proving the old successful start aged out. | PENDING | PENDING |
 | Load | Six simultaneous paced senders make up to four new transfers each, then replay; status/health polls continue for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. All accepted new jobs must commit with unique IDs; the separate fixed-work off/on comparison transfers three MiB per mode and is descriptive, not a statistical performance bound. The full TLS/admin suites remain an explicit unapproved gap, distinct from history HTTPS checks. | PENDING | PENDING |
 | Incomplete stop | Qualification shutdown_drain with app wait 2/fixture manager timeout 8: ShutdownIncomplete/2, old PID/epoch survives, restart cannot change it; release and confirm actual exit. Original application deadline is never reset. | PENDING | PENDING |
-| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. | PENDING | PENDING |
+| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. **Display polling is retained: deferred with the whole case in #139; restored through the explicit admin HTTPS display path in the startup-speed PR (user decision 2026-12-08).** | NOT RUN (approved deferral) | NOT RUN (approved deferral) |
 
 For every executed case keep parser stdout/stderr, rendered unit, effective
 systemctl settings, manager debug notification receipts, final Result,
@@ -1144,7 +1146,12 @@ pulses can only reduce the actual maximum gap. The first confirmation precedes
 the first clear, and a final fresh confirmation follows completion, bracketing
 the whole online-clear window. The report retains every interval and the maximum
 upper bound. Additional stale STATUS, watchdog expiry, skipped clear or failed
-display read still fails. Startup has a combined external duration plus the separately measured
+display read still fails when the full case is restored. The current dormant
+private `--status` poll is not a display query or a substitute for this criterion.
+The startup-speed PR must restore authenticated display polling via the admin
+HTTPS listener (for example `GET /api/v2/admin/jobs`), never native producer
+ingress, before re-enabling the case. This is documentation only in #139; the
+deferred harness behavior is unchanged. Startup has a combined external duration plus the separately measured
 writer-full-validation and reader-pool-open diagnostics described above; timing
 includes the named operations, not an invented finer breakdown. No before-READY 60-second startup deadline is introduced.
 
@@ -1626,10 +1633,11 @@ lines and intervals are retained in the proof. No service, unit, timing or
 fixture behavior changes. The completed modern retirement predates the later
 required ps-roster guard; that historical ledger is not claimed to contain it.
 
-The coordinator reports 228 debug/release and modern debug partial runs on
-f7b2df57 successful, with modern release still running. To apply the strengthened
-assertion to saved evidence without repeating managers, run from PowerShell
-(replace the paths with the four completed runs):
+The coordinator now reports all four partial runs on f7b2df57 successful
+(228 and modern, debug and release); see the final evidence table below. The
+fcbfc5a1 offline recheck completed with exit 0. The read-only command below is
+retained for reproducing that supplemental check (replace paths with the four
+completed reports):
 
 ```powershell
 python scripts/check-systemd-restart-evidence.py 'rust/validation/<228-debug>/report.json' 'rust/validation/<228-release>/report.json' 'rust/validation/<modern-debug>/report.json' 'rust/validation/<modern-release>/report.json'
@@ -1642,3 +1650,51 @@ keep the original reports/head labels and attach the recheck output as supplemen
 evidence. A missing journal/timestamp/PID or interval below five seconds fails;
 do not credit that run under the stronger assertion. This is not new qualification
 or a rewrite of old results. Product Rust artifacts and gates are unchanged.
+
+### Final partial-run record (relayed 2026-12-08)
+
+The coordinator reports the following completed runs at **f7b2df57**. IDs below
+are the supplied unique run suffixes; full local reports/journals remain in the
+coordinator's validation directories and are not copied into Git.
+
+| Manager | Profile | Run ID suffix | Original result | Ordinary cases | cleanup_errors |
+|---|---|---|---|---|---|
+| 228 | debug | c7ba0f56 | PARTIAL | 12/12 | [] |
+| 228 | release | 47a054c5 | PARTIAL | 12/12 | [] |
+| modern | debug | 0a18515a | PARTIAL | 12/12 | [] |
+| modern | release | 55255515 | PARTIAL | 12/12 | [] |
+
+The **fcbfc5a1 offline recheck exited 0** against the saved evidence; the reported
+exit1-to-next-fork interval was **5.106 s** (required >=5 s). Full per-PID
+intervals/hashes remain in the coordinator's recheck output; no additional
+interval values are inferred here. This is **supplemental assertion evidence,
+not qualification or a new manager run**. Original reports retain f7b2df57 and
+their original status strings; none is rewritten. Watchdog abort, large-history
+and full TLS/admin-under-manager evidence remain unqualified.
+
+The final status-only P2 fix appends **every** `unapproved_coverage_gaps[].id`
+to the generated PARTIAL headline, including SD-GAP-TLS-ADMIN-SUITES, even when
+abort cases are not excluded. It changes neither cases nor service behavior and
+requires no manager rerun. An ordinary failure still fails the matrix. The
+2026-12-08 user decision retains the deferred display-read obligation above.
+
+### Approved post-merge queue (user decisions 2026-12-08)
+
+Only after #139 merges, each item starts from current main on its own short-lived
+branch and small PR, in this order:
+
+1. **A — Startup speed** (approved 2026-12-04): single-pass preflight/no repeated
+   full validation, writer/preflight before-after READ_STARTUP measurements, then
+   re-enable original 10K256 **including restored authenticated admin display
+   polling**. Coordinator runs 228 and modern; bound stays 1,200 s.
+2. **B — Stop-timeout drop-in** (implementation approved 2026-12-08): reviewed
+   `99-file-mover-stop-timeout.conf`, TimeoutStopFailureMode=terminate, selected
+   only for systemd >=246; installer verifies effective terminate and refuses
+   otherwise. Re-enable incomplete-stop in partial mode on both managers only
+   where no abort path is possible. **Podman lab only; no real-host action**.
+3. **C — TLS/admin suites under the manager** (approved 2026-12-08): implement
+   and run the fixture adapter; close SD-GAP-TLS-ADMIN-SUITES only after its
+   evidence is reviewed. Approval to implement does not qualify the gap.
+
+This record starts none of these tasks before merge and grants no deployment,
+watchdog activation or real-host authorization.
