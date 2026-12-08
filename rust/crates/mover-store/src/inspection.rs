@@ -23,6 +23,23 @@ impl StateInspection {
         Self::open_mode(path.as_ref(), true)
     }
     pub(super) fn open_mode(path: &Path, source: bool) -> Result<Self> {
+        Self::open_validated(path, source, false, |_, _, _, _| Ok(()))
+    }
+    /// Current daemon state only. Consumers validate the same typed job records
+    /// during the single full scan, before credentials, bootstrap or READY.
+    /// Caller retains InstanceGuard and excludes all other writers throughout.
+    /// The visitor must only validate; a later job may still fail. It must not
+    /// authorize or perform any effect before this method succeeds.
+    pub fn open_current_with(
+        path: impl AsRef<Path>,
+        visit: impl FnMut(&Accepted, Option<&ManifestRecord>, &[Option<Transfer>], &str) -> Result<()>,
+    ) -> Result<Self> {
+        Self::open_validated(path.as_ref(), true, true, visit)
+    }
+    fn open_validated(
+        path: &Path, source: bool, current: bool,
+        visit: impl FnMut(&Accepted, Option<&ManifestRecord>, &[Option<Transfer>], &str) -> Result<()>,
+    ) -> Result<Self> {
         let c = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -36,10 +53,10 @@ impl StateInspection {
         if application != APPLICATION_ID || !(11..=18).contains(&version) {
             return Err(StoreError::UnsupportedSchema);
         }
-        validate_schema_for(&c, version)?;
-        if version >= 12 {
-            validate_identities(&c)?;
+        if current && (11..=17).contains(&version) {
+            return Err(StoreError::MigrationRequired);
         }
+        validate_schema_for(&c, version)?;
         check_sqlite_options(&c)?;
         let journal: String = c.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
         if source && journal != "wal" {
@@ -52,7 +69,7 @@ impl StateInspection {
             return Err(StoreError::CorruptState);
         }
         validate_job_sequence(&c)?;
-        let instance_id = validate_contents(&c, version)?;
+        let instance_id = validate_contents_with(&c, version, visit)?;
         let retained_jobs = c.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
         Ok(Self {
             connection: c,
@@ -102,17 +119,9 @@ impl StateInspection {
         let mut rows = s.query([])?;
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
-            let job = if self.summary.schema_version == 11 {
-                load_legacy(&self.connection, id)?
-            } else {
-                load(&self.connection, id)?
-            }
-            .ok_or(StoreError::CorruptState)?;
-            let manifest = load_manifest(&self.connection, id)?;
-            let transfers = (0..job.recording.submission().files().len())
-                .map(|i| load_transfer(&self.connection, id, i))
-                .collect::<Result<Vec<_>>>()?;
-            visit(&job, manifest.as_ref(), &transfers)?;
+            let loaded = load_records(&self.connection, id, self.summary.schema_version != 11)?
+                .ok_or(StoreError::CorruptState)?;
+            visit(&loaded.job, loaded.manifest.as_ref(), &loaded.transfers)?;
         }
         Ok(())
     }

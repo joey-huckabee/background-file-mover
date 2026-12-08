@@ -10,7 +10,7 @@ use std::{
 type BackupResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Stored evidence only. Does not inspect or activate source enrollment.
-pub fn validate_inspected_state(state: &StateInspection) -> BackupResult<&'static str> {
+pub fn validate_inspected_pairing(state: &StateInspection) -> BackupResult<&'static str> {
     let enrollment = state.enrollment()?;
     let ownership = state.ownership()?;
     let pairing = match (enrollment, ownership) {
@@ -48,6 +48,12 @@ pub fn validate_inspected_state(state: &StateInspection) -> BackupResult<&'stati
             }
         }
     };
+    Ok(pairing)
+}
+/// Full offline validation; daemon startup streams manifest validation while
+/// StateInspection opens, then uses validate_inspected_pairing without a rescan.
+pub fn validate_inspected_state(state: &StateInspection) -> BackupResult<&'static str> {
+    let pairing = validate_inspected_pairing(state)?;
     state.visit_jobs(|job, m, t| {
         super::manifest::validate_inspected_manifest(job, m, t, &state.summary().instance_id)
     })?;

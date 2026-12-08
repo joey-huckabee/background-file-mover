@@ -514,10 +514,11 @@ class Acceptance(unittest.TestCase):
         modern = old.replace('Changed failed -> auto-restart', 'Changed failed-before-auto-restart -> auto-restart')
         self.assertEqual(watchdog_outcome(modern+replacement, 'fm-notify-2.service', '748')['result'], 'watchdog')
 
-    def test_startup_phase_times_require_the_action_main_pid_and_both_phases(self):
-        text = ('fm.service[41]: file-mover: lab_startup_timing writer_full_validation_us=123\n'
+    def test_startup_phase_times_require_the_action_main_pid_and_all_three_phases(self):
+        text = ('fm.service[41]: file-mover: lab_startup_timing daemon_preflight_us=789\n'
+                'fm.service[41]: file-mover: lab_startup_timing writer_full_validation_us=123\n'
                 'fm.service[41]: file-mover: lab_startup_timing reader_pool_open_us=456\n')
-        self.assertEqual(startup_timings(text, 41), {'writer_full_validation': .000123, 'reader_pool_open': .000456})
+        self.assertEqual(startup_timings(text, 41), {'daemon_preflight': .000789, 'writer_full_validation': .000123, 'reader_pool_open': .000456})
         for bad, pid in ((text, 42), (text.splitlines()[0], 41), (text+text, 41)):
             with self.assertRaises(AssertionError):
                 startup_timings(bad, pid)

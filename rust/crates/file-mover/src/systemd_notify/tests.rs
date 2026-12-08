@@ -354,6 +354,10 @@ fn watchdog_requires_actual_owner_progress_and_never_follows_stopping() {
 #[test]
 fn lab_startup_timing_has_only_fixed_phase_and_numeric_microseconds() {
     assert_eq!(
+        startup_timing_line(StartupPhase::DaemonPreflight, Duration::from_micros(456)),
+        "file-mover: lab_startup_timing daemon_preflight_us=456"
+    );
+    assert_eq!(
         startup_timing_line(StartupPhase::WriterValidation, Duration::from_micros(123)),
         "file-mover: lab_startup_timing writer_full_validation_us=123"
     );

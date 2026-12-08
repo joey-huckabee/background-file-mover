@@ -173,3 +173,62 @@ current dormant private --status poll is not a substitute. No startup bound incr
 validation and indexed batched claim/latest-transfer reads are candidates as
 described above; an index/schema change still needs query-plan evidence and
 compatibility review. Do not start this product PR before #139 merges.
+
+## Implementation A1 — product slice (2026-12-08, after #139)
+
+See [increment 174](RUST-INCREMENT-174.md). Current-state writer open now performs
+one typed full-state pass instead of two; current daemon preflight performs one
+streamed typed pass, with manifest/compatibility checks consuming those same
+records. Account setup derives scope from this already inspected state. The
+writer still independently validates its connection; no unguarded validation
+cache is transferred across it. All original checks remain explicit.
+Claims and latest transfers are batched per job using existing primary keys;
+no new index/schema or crate is added. The host SQLite plan smoke check uses
+the complete `(job_id,file_index,attempt)` lookup for each selected latest row;
+this is not evidence from the pinned SLES SQLite build. Rust tests are pending.
+
+This is intentionally split from harness re-enable: **SD-WD-HISTORY-10K256 stays
+not_run in A1**. The following harness PR restores authenticated display reads
+through admin HTTPS and removes the deferral before manager acceptance. Neither
+the 1,200-second wait nor the original maximum-history obligation is reduced.
+
+| Measurement | Before | After A1 |
+|---|---|---|
+| READ_STARTUP writer, 10K256, WSL debug | 588.684335341 s, concurrent modern lab | **PENDING coordinator execution** |
+| Reader groups 1 / 2 / 8 | 50.348922 / 93.750893 / 353.903293 ms | **PENDING** |
+| READ_PREFLIGHT store-only typed inspection | Not measured independently | **PENDING** |
+| DAEMON_PREFLIGHT actual compatibility routine | No isolated baseline; earlier full daemon run exceeded 1,200 s before READY | **PENDING** |
+
+No after speedup or full-daemon startup duration is inferred. The scale tests
+also check final-row corruption; successful timing alone is not acceptance.
+The new daemon_preflight lab diagnostic includes compatibility/account-scope
+checks and guard revalidation, before credentials/bootstrap, and is emitted only
+with NOTIFY_SOCKET and FILE_MOVER_LAB_STARTUP_TIMINGS=1. Existing historical
+reports are not rewritten; new binaries require fresh gates and three timing
+fields in new manager reports.
+
+### Exact local WSL commands (existing gate SQLite environment)
+
+Run the expensive scale measurements sequentially, without a concurrent lab or
+full suite if possible. They create millions of synthetic rows and need disk
+space/time. Keep the existing namespace and SQLite build flags; do not change
+the product busy timeout or protocol deadlines. From the repository root:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib startup_validation_loads_each_job_once -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib streamed_startup_keeps_last_claim -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib batch_transfer_loading_matches -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation -- --ignored --nocapture --test-threads=1
+cargo build --manifest-path rust/Cargo.toml -p file-mover
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api daemon_preflight_at_ten_thousand_jobs_keeps_corrupt_last_row_refusal -- --ignored --nocapture --test-threads=1
+```
+
+If using CARGO_TARGET_DIR, point FILE_MOVER_TEST_EXECUTABLE to that build's
+file-mover instead. It must be built from this PR, never a stale #139 executable.
+The ignored API benchmark requires host python3 and uses only the disposable
+Fixture's state; it never accepts an operational database/config path. Its
+DAEMON_PREFLIGHT scope is the actual check_state_compatibility routine, including
+stored-manifest/pairing/scope checks, **without admin credentials or full daemon
+startup**. READ_PREFLIGHT is a narrower store-only measurement. Preserve these
+labels when reporting numbers. Repeat with `--release` (also use the release
+executable) to establish release behavior; do not mix profiles in comparisons.

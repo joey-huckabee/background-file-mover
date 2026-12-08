@@ -393,11 +393,11 @@ def startup_timings(text, pid):
     for line in text.splitlines():
         if '['+str(pid)+']:' not in line:
             continue
-        match = re.search(r'file-mover: lab_startup_timing (writer_full_validation|reader_pool_open)_us=([0-9]+)$', line)
+        match = re.search(r'file-mover: lab_startup_timing (daemon_preflight|writer_full_validation|reader_pool_open)_us=([0-9]+)$', line)
         if match:
             assert match[1] not in found, 'duplicate startup phase timing'
             found[match[1]] = int(match[2]) / 1_000_000
-    assert set(found) == {'writer_full_validation', 'reader_pool_open'}, 'separate startup timing records missing for main PID'
+    assert set(found) == {'daemon_preflight', 'writer_full_validation', 'reader_pool_open'}, 'separate startup timing records missing for main PID'
     return found
 
 

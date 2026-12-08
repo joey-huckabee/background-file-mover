@@ -36,6 +36,7 @@ pub use problems::{JobProblem, ProblemStage, valid_diagnostic};
 mod history;
 pub use history::ClearOutcome;
 mod inspection;
+mod loaded;
 mod migration;
 pub use admin_retry::{MAX_RETRY_CONTEXTS_PER_JOB, RetryOccurrence, RetryOutcome, RetryResult};
 pub use inspection::{InspectedEnrollment, InspectionSummary, StateInspection};
@@ -985,9 +986,18 @@ fn validate_job_sequence(connection: &Connection) -> Result<()> {
 
 #[cfg(test)]
 std::thread_local! {
+    static JOB_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CLAIM_POINT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONTENT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 fn validate_contents(connection: &Connection, version: i64) -> Result<String> {
+    validate_contents_with(connection, version, |_, _, _, _| Ok(()))
+}
+fn validate_contents_with(
+    connection: &Connection,
+    version: i64,
+    mut visit: impl FnMut(&Accepted, Option<&ManifestRecord>, &[Option<Transfer>], &str) -> Result<()>,
+) -> Result<String> {
     #[cfg(test)]
     CONTENT_VALIDATIONS.with(|count| count.set(count.get() + 1));
     let damaged: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.file_count != (SELECT count(*) FROM files f WHERE f.job_id=j.job_id) OR (SELECT count(*) FROM reservations r WHERE r.job_id=j.job_id) != CASE WHEN j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) THEN 0 ELSE j.file_count END) OR EXISTS(SELECT 1 FROM reservations r JOIN jobs j ON j.job_id=r.job_id JOIN files f ON f.job_id=r.job_id AND f.file_index=r.file_index WHERE r.source_root_id != j.source_root_id OR r.source_relative_path != CASE WHEN j.source_relative_directory='' THEN f.relative_path ELSE j.source_relative_directory || '/' || f.relative_path END)", [], |r| r.get(0))?;
@@ -1002,13 +1012,6 @@ fn validate_contents(connection: &Connection, version: i64) -> Result<String> {
         .prepare("SELECT job_id FROM jobs")?
         .query_map([], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
-    for id in ids {
-        if version == 11 {
-            load_legacy(connection, id)?;
-        } else {
-            load(connection, id)?;
-        }
-    }
     let instance: String = connection.query_row(
         "SELECT value FROM metadata WHERE key='instance_id'",
         [],
@@ -1020,6 +1023,10 @@ fn validate_contents(connection: &Connection, version: i64) -> Result<String> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err(StoreError::CorruptState);
+    }
+    for id in ids {
+        let loaded = load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
+        visit(&loaded.job, loaded.manifest.as_ref(), &loaded.transfers, &instance)?;
     }
     Ok(instance)
 }
@@ -1102,8 +1109,10 @@ impl Database {
         }
         connection.pragma_update(None, "trusted_schema", "OFF")?;
         if !fresh {
-            validate_identities(&connection)?;
             validate_job_sequence(&connection)?;
+            // load_records validates identities AND all typed file state in one
+            // pass. Keep it before writable settings, as identity refusal was.
+            validate_contents(&connection, SCHEMA_VERSION)?;
         }
         if !read_only {
             connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -1135,7 +1144,9 @@ impl Database {
             )?
             .sync_all()?;
         }
-        validate_contents(&connection, SCHEMA_VERSION)?;
+        if fresh {
+            validate_contents(&connection, SCHEMA_VERSION)?;
+        }
         Ok(Self {
             path: path.to_owned(),
             connection,
@@ -1446,13 +1457,12 @@ impl Database {
 }
 
 fn load(connection: &Connection, job_id: i64) -> Result<Option<Accepted>> {
-    load_state(connection, job_id, true)
+    Ok(load_records(connection, job_id, true)?.map(|loaded| loaded.job))
 }
 
-fn load_legacy(connection: &Connection, job_id: i64) -> Result<Option<Accepted>> {
-    load_state(connection, job_id, false)
-}
-fn load_state(connection: &Connection, job_id: i64, uuid_schema: bool) -> Result<Option<Accepted>> {
+fn load_records(connection: &Connection, job_id: i64, uuid_schema: bool) -> Result<Option<loaded::Loaded>> {
+    #[cfg(test)]
+    JOB_LOADS.with(|count| count.set(count.get() + 1));
     let header = connection.query_row("SELECT generator_id,submission_id,source_directory,source_root_id,source_root_path,source_relative_directory,destination_id,destination_path,group_by_generator,delete_source_after_commit,missing_retry_seconds,file_count FROM jobs WHERE job_id=?1",
         [job_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, AcceptanceContext {
             source_root_id: r.get(3)?, source_root_path: r.get(4)?, source_relative_directory: r.get(5)?,
@@ -1557,26 +1567,24 @@ fn load_state(connection: &Connection, job_id: i64, uuid_schema: bool) -> Result
         context,
         replay: false,
     };
-    for index in 0..result.recording.submission().files().len() {
-        if let Some((intent, done)) = load_claim(connection, job_id, index)? {
-            validate_claim(&result, &intent)?;
-            if done {
-                result.recording.confirm_claim(index, intent.source.size)?;
-            }
+    for (intent, done) in loaded::claims(connection, job_id)? {
+        validate_claim(&result, &intent)?;
+        if done {
+            result.recording.confirm_claim(intent.file_index, intent.source.size)?;
         }
     }
-    for index in 0..result.recording.submission().files().len() {
-        if let Some(t) = load_transfer(connection, job_id, index)? {
-            validate_transfer(&result, &t)?;
-            if t.phase >= TransferPhase::Verified {
-                result.recording.confirm_verification(index)?;
-            }
-            if t.phase == TransferPhase::Published {
-                result.recording.confirm_publication(index)?;
-            }
+    let transfers = loaded::transfers(connection, &result)?;
+    for t in transfers.iter().flatten() {
+        validate_transfer(&result, t)?;
+        if t.phase >= TransferPhase::Verified {
+            result.recording.confirm_verification(t.file_index)?;
+        }
+        if t.phase == TransferPhase::Published {
+            result.recording.confirm_publication(t.file_index)?;
         }
     }
-    if let Some(m) = load_manifest(connection, job_id)?
+    let manifest = load_manifest(connection, job_id)?;
+    if let Some(m) = &manifest
         && m.phase == 4
     {
         result.recording.confirm_commit()?;
@@ -1585,7 +1593,7 @@ fn load_state(connection: &Connection, job_id: i64, uuid_schema: bool) -> Result
             result.recording.confirm_source_removed(index, true)?;
         }
     }
-    Ok(Some(result))
+    Ok(Some(loaded::Loaded { job: result, manifest, transfers }))
 }
 
 fn validate_transfer(job: &Accepted, t: &Transfer) -> Result<()> {
@@ -1713,6 +1721,8 @@ fn load_claim(
     job_id: i64,
     file_index: usize,
 ) -> Result<Option<(ClaimIntent, bool)>> {
+    #[cfg(test)]
+    CLAIM_POINT_LOADS.with(|count| count.set(count.get() + 1));
     let row = connection.query_row("SELECT root_path,source_name,private_name,root_identity,parent_identity,area_identity,source_identity,done FROM claims WHERE job_id=?1 AND file_index=?2",
         params![job_id, i64::try_from(file_index).map_err(|_| StoreError::InvalidContext)?], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,bool>(7)?))).optional()?;
     row.map(

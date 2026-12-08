@@ -62,7 +62,7 @@ fn encode(job: &Accepted, files: Vec<Entry>, instance: String) -> ManifestResult
 
 /// Checks immutable stored v1 bytes against stored identities/evidence only.
 /// It intentionally does not open published files or claim directories.
-pub(crate) fn validate_inspected_manifest(
+pub fn validate_inspected_manifest(
     job: &Accepted,
     record: Option<&ManifestRecord>,
     transfers: &[Option<mover_core::Transfer>],

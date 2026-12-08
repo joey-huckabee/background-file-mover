@@ -1,3 +1,6 @@
+#[path = "support/startup_preflight.rs"]
+mod startup_preflight;
+
 mod isolation {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
