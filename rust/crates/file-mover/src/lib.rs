@@ -2368,49 +2368,92 @@ pub fn check_state_compatibility(
     instance: &mover_fs::InstanceGuard,
     initialize: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let inspected = inspect_compatible_state(c, instance, initialize)?;
+    drop(inspected);
+    instance.validate_database(&c.state_database)?;
+    Ok(())
+}
+
+fn inspect_compatible_state(
+    c: &Config,
+    instance: &mover_fs::InstanceGuard,
+    initialize: bool,
+) -> Result<Option<mover_store::StateInspection>, Box<dyn std::error::Error>> {
     instance.validate_database(&c.state_database)?;
     instance.prepare_workers()?;
-    Store::check_compatibility(&c.state_database, initialize)?;
+    let mut inspected = None;
     if Path::new(&c.state_database).try_exists()?
         && (!initialize || std::fs::metadata(&c.state_database)?.len() != 0)
     {
-        let snapshot = mover_store::StateInspection::open(&c.state_database)?;
-        mover_fs::validate_inspected_state(&snapshot)?;
+        // Preserve pre-optimization refusal precedence without rescanning:
+        // typed store corruption, pairing, manifest, enrollment, then policy.
+        // Keep only the first error of each deferred class; later typed rows
+        // must still be validated before either deferred error can be returned.
+        let mut manifest_refusal = None;
+        let mut policy_refusal = None;
+        let snapshot = mover_store::StateInspection::open_current_with(
+            &c.state_database,
+            |job, manifest, transfers, instance_id| {
+                if manifest_refusal.is_none() {
+                    manifest_refusal = mover_fs::validate_inspected_manifest(
+                        job,
+                        manifest,
+                        transfers,
+                        instance_id,
+                    )
+                    .err();
+                }
+                if policy_refusal.is_none() {
+                    if job.context.destination_binding.is_none() {
+                        policy_refusal = Some(StoreError::DestinationEnrollmentRequired);
+                    } else if job.recording.submission().producer().is_none()
+                        && job.recording.handoff() != Handoff::Ready202
+                    {
+                        policy_refusal = Some(StoreError::UnsupportedIdentity);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        mover_fs::validate_inspected_pairing(&snapshot)?;
+        if let Some(error) = manifest_refusal {
+            return Err(error.into());
+        }
         if snapshot.summary().retained_jobs > 0 && snapshot.enrollment()?.is_none() {
             return Err(StoreError::SourceEnrollmentRequired.into());
         }
-        snapshot.visit_jobs(|job, _, _| {
-            if job.context.destination_binding.is_none() {
-                return Err(StoreError::DestinationEnrollmentRequired);
-            }
-            if job.recording.submission().producer().is_none()
-                && job.recording.handoff() != Handoff::Ready202
-            {
-                return Err(StoreError::UnsupportedIdentity);
-            }
-            Ok(())
-        })?;
-        for root in snapshot.payload_roots()? {
-            c.logging.exclude(&root)?;
+        if let Some(error) = policy_refusal {
+            return Err(error.into());
+        }
+        let roots = snapshot.payload_roots()?;
+        for root in &roots {
+            c.logging.exclude(root)?;
         }
         if let Some(ingress) = &c.protected_ingress {
-            for root in snapshot.payload_roots()? {
-                ingress.validate_payload_root(&root)?;
+            for root in &roots {
+                ingress.validate_payload_root(root)?;
             }
         }
         if let Some(ingress) = &c.native_ingress {
-            for root in snapshot.payload_roots()? {
-                ingress.validate_payload_root(&root)?;
+            for root in &roots {
+                ingress.validate_payload_root(root)?;
             }
         }
         if let Some(ingress) = &c.admin_ingress {
-            for root in snapshot.payload_roots()? {
-                ingress.validate_payload_root(&root)?;
+            for root in &roots {
+                ingress.validate_payload_root(root)?;
             }
         }
+        inspected = Some(snapshot);
+    } else {
+        // Preserve fresh/missing/empty initialization refusal without scanning
+        // existing state a second time. No fresh database is created here.
+        Store::check_compatibility(&c.state_database, initialize)?;
     }
-    instance.validate_database(&c.state_database)?;
-    Ok(())
+    // Avoid raw open/close of a SQLite file while the inspection connection
+    // is alive: closing another fd could release process-wide SQLite locks.
+    instance.validate_reader_database(&c.state_database)?;
+    Ok(inspected)
 }
 
 /// Caller may bind port zero for tests. Reject non-loopback listeners/configs.
@@ -2563,8 +2606,31 @@ async fn serve_inner(
                     None
                 };
                 let reload_plan = reload::plan(&startup_config).map_err(|e| e.to_string())?;
-                check_state_compatibility(&startup_config, &instance, false)
+                let preflight_started = std::time::Instant::now();
+                let inspected = inspect_compatible_state(&startup_config, &instance, false)
                     .map_err(|e| e.to_string())?;
+                let mut account_scope = if startup_config.admin_ingress.is_some() {
+                    Some(
+                        account_cli::account_scope_from_inspected(
+                            &startup_config,
+                            &instance,
+                            inspected.as_ref().ok_or("validated state missing")?,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
+                // Close the inspection connection before bootstrap/Store writes.
+                // Only scope strings survive, under the same guard.
+                drop(inspected);
+                instance
+                    .validate_database(&startup_config.state_database)
+                    .map_err(|e| e.to_string())?;
+                startup_lifecycle.startup_timing(
+                    systemd_notify::StartupPhase::DaemonPreflight,
+                    preflight_started.elapsed(),
+                );
                 let native_policy = startup_config
                     .native_ingress
                     .as_ref()
@@ -2588,12 +2654,12 @@ async fn serve_inner(
                     .admin_ingress
                     .as_ref()
                     .map(|a| {
-                        let record = account_cli::load_record(
-                            &startup_config,
-                            &instance,
-                            &a.account_directory,
-                        )
-                        .map_err(|e| format!("admin_ingress.account_directory: {e}"))?;
+                        let (instance_id, excluded) = account_scope
+                            .as_ref()
+                            .ok_or("validated account scope missing")?;
+                        let record =
+                            account_cli::load_record(instance_id, excluded, &a.account_directory)
+                                .map_err(|e| format!("admin_ingress.account_directory: {e}"))?;
                         admin::Prepared::load(&startup_config, a, record)
                     })
                     .transpose()
@@ -2602,9 +2668,9 @@ async fn serve_inner(
                 // with the dashboard (design: PASSWORD-ACTIVATION-DESIGN).
                 let account_control = match (&admin_ingress, &startup_config.admin_ingress) {
                     (Some(prepared), Some(a)) => {
-                        let (instance_id, excluded) =
-                            account_cli::account_scope(&startup_config, &instance)
-                                .map_err(|e| e.to_string())?;
+                        let (instance_id, excluded) = account_scope
+                            .take()
+                            .ok_or("validated account scope missing")?;
                         Some(
                             account_ipc::Server::start(
                                 instance.clone(),

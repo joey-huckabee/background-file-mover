@@ -173,3 +173,101 @@ current dormant private --status poll is not a substitute. No startup bound incr
 validation and indexed batched claim/latest-transfer reads are candidates as
 described above; an index/schema change still needs query-plan evidence and
 compatibility review. Do not start this product PR before #139 merges.
+
+## Implementation A1 — product slice (2026-12-08, after #139)
+
+See [increment 174](RUST-INCREMENT-174.md). Current-state writer open now performs
+one typed full-state pass instead of two; current daemon preflight performs one
+streamed typed pass, with manifest/compatibility checks consuming those same
+records. Account setup derives scope from this already inspected state. The
+writer still independently validates its connection; no unguarded validation
+cache is transferred across it. All original checks remain explicit.
+Claims and latest transfers are batched per job using existing primary keys;
+no new index/schema or crate is added. The host SQLite plan smoke check uses
+the complete `(job_id,file_index,attempt)` lookup for each selected latest row;
+this is not evidence from the pinned SLES SQLite build. Coordinator results
+at b6be093 and the subsequent precedence-fix validation status are recorded below.
+
+This is intentionally split from harness re-enable: **SD-WD-HISTORY-10K256 stays
+not_run in A1**. The following harness PR restores authenticated display reads
+through admin HTTPS and removes the deferral before manager acceptance. Neither
+the 1,200-second wait nor the original maximum-history obligation is reduced.
+
+The coordinator measured these on **idle WSL with gate SQLite flags**. Baseline
+is **main f8575f4**; after is **b6be093** (32a2e153 plus coordinator's
+`prepare_cached` → `prepare` correction and cargo fmt). rusqlite's statement-cache
+feature is disabled; the implementation uses plain prepare with per-job batches,
+not a new cache dependency. These are WSL development results, not SLES/manager
+qualification. The later refusal-precedence fix has not yet been rerun.
+
+| Measurement, 10K jobs / 2.56M files | Idle main f8575f4 | b6be093 |
+|---|---:|---:|
+| READ_STARTUP writer, debug | 515.6 s | 57.5 s |
+| READ_STARTUP writer, release | 160.7 s | 16.1 s |
+| READ_PREFLIGHT store-only inspection, debug | Not separately measured | 76.1 s |
+| READ_PREFLIGHT store-only inspection, release | Not separately measured | 22.1 s |
+| DAEMON_PREFLIGHT compatibility routine, debug | Not separately measured | 74.7 s |
+| DAEMON_PREFLIGHT compatibility routine, release | Not separately measured | 22.5 s |
+| Corrupt final job refused, daemon preflight, debug | Not separately measured | 23.5 s |
+| Corrupt final job refused, daemon preflight, release | Not separately measured | 8.3 s |
+
+Writer open improved by approximately **9.0× debug / 10.0× release** in these
+reported comparisons. These are measurements, not statistical performance bounds.
+The earlier 588.684335341 s concurrent-load debug result remains historical
+above; it is not the idle paired baseline. Updated reader-group timings were
+not supplied, so none are inferred. DAEMON_PREFLIGHT times the actual compatibility
+routine, not full daemon startup or credential setup; READ_PREFLIGHT is narrower.
+The earlier manager startup timeout is not an isolated baseline for either.
+
+Coordinator at b6be093: fmt/clippy OK; mover-store 122 pass, file-mover lib 161
+pass, TLS 35 pass, API 155 pass / one deterministic failure (2/2 reproductions).
+The three new store regressions pass in debug and release. The API failure was
+`populated_unenrolled_state_refuses_service_startup_and_preserves_source`: a
+streamed per-job policy error masked the higher-priority SourceEnrollmentRequired.
+Its existing expectation is unchanged.
+
+The follow-up keeps two bounded deferred refusals (first manifest and first
+job-policy error), while typed corruption still aborts the scan. After the
+scan it preserves main's order: source pairing → manifest validation → source
+enrollment → first job-policy refusal. Job traversal is explicitly by job ID,
+as the old visit_jobs pass was. Logical manifest refusals must wait for pairing;
+they still outrank source enrollment and policy, and later typed corruption
+still outranks them. No second sweep or cached job set is introduced. A new API
+regression combines absent/bad pairing, source enrollment, malformed manifest,
+missing destination binding and incomplete legacy handoff, preserving files and
+asserting which error wins. That regression and the original failing API test
+await coordinator execution on the follow-up; no new-head suite pass is claimed.
+
+The scale tests also check final-row corruption; successful timing alone is
+not acceptance. No full-manager/READY/online-clear pass is inferred here.
+The new daemon_preflight lab diagnostic includes compatibility/account-scope
+checks and guard revalidation, before credentials/bootstrap, and is emitted only
+with NOTIFY_SOCKET and FILE_MOVER_LAB_STARTUP_TIMINGS=1. Existing historical
+reports are not rewritten; new binaries require fresh gates and three timing
+fields in new manager reports.
+
+### Exact local WSL commands (existing gate SQLite environment)
+
+Run the expensive scale measurements sequentially, without a concurrent lab or
+full suite if possible. They create millions of synthetic rows and need disk
+space/time. Keep the existing namespace and SQLite build flags; do not change
+the product busy timeout or protocol deadlines. From the repository root:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib startup_validation_loads_each_job_once -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib streamed_startup_keeps_last_claim -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib batch_transfer_loading_matches -- --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation -- --ignored --nocapture --test-threads=1
+cargo build --manifest-path rust/Cargo.toml -p file-mover
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api daemon_preflight_at_ten_thousand_jobs_keeps_corrupt_last_row_refusal -- --ignored --nocapture --test-threads=1
+```
+
+If using CARGO_TARGET_DIR, point FILE_MOVER_TEST_EXECUTABLE to that build's
+file-mover instead. It must be built from this PR, never a stale #139 executable.
+The ignored API benchmark requires host python3 and uses only the disposable
+Fixture's state; it never accepts an operational database/config path. Its
+DAEMON_PREFLIGHT scope is the actual check_state_compatibility routine, including
+stored-manifest/pairing/scope checks, **without admin credentials or full daemon
+startup**. READ_PREFLIGHT is a narrower store-only measurement. Preserve these
+labels when reporting numbers. Repeat with `--release` (also use the release
+executable) to establish release behavior; do not mix profiles in comparisons.

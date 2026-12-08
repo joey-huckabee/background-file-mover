@@ -1,3 +1,6 @@
+#[path = "support/startup_preflight.rs"]
+mod startup_preflight;
+
 mod isolation {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1055,6 +1058,139 @@ fn populated_unenrolled_state_refuses_service_startup_and_preserves_source() {
         b"legacy source"
     );
 }
+#[test]
+fn startup_preflight_refusals_preserve_pairing_enrollment_and_job_policy_precedence() {
+    for (scenario, expected) in [
+        ("unenrolled", "SourceEnrollmentRequired"),
+        ("bad-pairing", "invalid source binding"),
+        ("unenrolled-manifest", "CorruptState"),
+        ("bad-pairing-manifest", "invalid source binding"),
+        ("destination-first", "DestinationEnrollmentRequired"),
+        ("legacy-first", "UnsupportedIdentity"),
+    ] {
+        let f = Fixture::uninitialized(300);
+        f.write("data-0", b"original zero");
+        f.write("data-1", b"original one");
+        let path = f.root.join("state/jobs.sqlite");
+        let store = mover_store::Store::open(&path).unwrap();
+        if !scenario.starts_with("unenrolled") {
+            let mut source = binding();
+            if scenario.starts_with("bad-pairing") {
+                source.version = 99;
+            }
+            store
+                .enroll_source(
+                    f.root.join("source").to_str().unwrap(),
+                    &source.encode(),
+                    "observed",
+                )
+                .unwrap();
+        }
+        for index in 0..2 {
+            let destination_present = match scenario {
+                "destination-first" => index == 1,
+                "legacy-first" => index == 0,
+                _ => false,
+            };
+            let input = mover_core::Submission::new(
+                "recorder",
+                format!("precedence-{index}"),
+                f.root.join("source/current").to_str().unwrap(),
+                vec![mover_core::FileSpec::new(format!("data-{index}"), None).unwrap()],
+            )
+            .unwrap();
+            let context = mover_store::AcceptanceContext {
+                source_root_id: "local-source".into(),
+                source_root_path: f.root.join("source").to_str().unwrap().into(),
+                source_relative_directory: "current".into(),
+                destination_path: f.root.join("destination").to_str().unwrap().into(),
+                destination_binding: destination_present.then(|| destination_binding().encode()),
+                missing_retry_seconds: 300,
+                policy: mover_core::DeliveryPolicy {
+                    destination_id: "configured-local".into(),
+                    group_by_generator: false,
+                    delete_source_after_commit: false,
+                },
+            };
+            let job = store.accept(&input, &context).unwrap();
+            if index == 0 && scenario.ends_with("manifest") {
+                // Synthetic historical receipts only: no filesystem effect.
+                // The manifest has valid store framing but invalid JSON, so
+                // typed store validation succeeds and manifest inspection fails.
+                let object = mover_core::ObjectIdentity {
+                    device: 1,
+                    inode: 2,
+                    uid: 1000,
+                    size: 13,
+                    modified_seconds: 0,
+                    modified_nanos: 0,
+                    links: 1,
+                };
+                let intent = mover_core::ClaimIntent {
+                    job_id: job.job_id,
+                    file_index: 0,
+                    root_path: context.source_root_path.clone(),
+                    source_name: "current/data-0".into(),
+                    private_name: format!("{}-0", job.job_id),
+                    root: object.clone(),
+                    parent: object.clone(),
+                    area: object.clone(),
+                    source: object.clone(),
+                };
+                store.begin_claim(&intent).unwrap();
+                store.finish_claim(&intent).unwrap();
+                let mut transfer = mover_core::Transfer {
+                    job_id: job.job_id,
+                    file_index: 0,
+                    recording_directory: job.job_id.to_string(),
+                    attempt: 1,
+                    destination_root: context.destination_path.clone(),
+                    relative_name: "data-0".into(),
+                    root: object.clone(),
+                    area: object.clone(),
+                    parent: object.clone(),
+                    staging_directory: object.clone(),
+                    stage: mover_core::ObjectIdentity { size: 0, ..object },
+                    sha256: None,
+                    phase: mover_core::TransferPhase::Intent,
+                };
+                store.save_transfer(&transfer).unwrap();
+                transfer.stage.size = 13;
+                transfer.sha256 = Some("a".repeat(64));
+                for phase in [
+                    mover_core::TransferPhase::Copied,
+                    mover_core::TransferPhase::Verified,
+                    mover_core::TransferPhase::PublishIntent,
+                    mover_core::TransferPhase::Published,
+                ] {
+                    transfer.phase = phase;
+                    store.save_transfer(&transfer).unwrap();
+                }
+                store
+                    .save_manifest(&mover_core::ManifestRecord {
+                        job_id: job.job_id,
+                        bytes: "not-json".into(),
+                        sha256: "a".repeat(64),
+                        phase: 0,
+                        object: None,
+                    })
+                    .unwrap();
+            }
+        }
+        drop(store); // Never run a second writer alongside the daemon.
+        let log = refused_start(&f.root.join("config.json"));
+        assert!(log.contains(expected), "scenario={scenario}: {log}");
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/data-0")).unwrap(),
+            b"original zero"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/data-1")).unwrap(),
+            b"original one"
+        );
+    }
+}
+
 #[test]
 fn executable_identifies_its_compiled_filesystem_capability() {
     let result = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())

@@ -225,8 +225,20 @@ pub(crate) fn account_scope(
     instance: &mover_fs::InstanceGuard,
 ) -> Result<(String, Vec<String>)> {
     let state = mover_store::StateInspection::open(&config.state_database)?;
+    mover_fs::validate_inspected_state(&state)?;
+    account_scope_from_inspected(config, instance, &state)
+}
+
+/// Scope derivation after job/manifest validation. Daemon startup reuses its
+/// streamed inspection; offline callers retain their full inspection above.
+/// The same InstanceGuard remains held; no worker or credential effect ran yet.
+pub(crate) fn account_scope_from_inspected(
+    config: &Config,
+    instance: &mover_fs::InstanceGuard,
+    state: &mover_store::StateInspection,
+) -> Result<(String, Vec<String>)> {
     if state.summary().schema_version != 18
-        || mover_fs::validate_inspected_state(&state)? != "RecordedActive"
+        || mover_fs::validate_inspected_pairing(state)? != "RecordedActive"
     {
         return Err(
             "initialized current state with recorded active source pairing required".into(),
@@ -265,19 +277,18 @@ pub(crate) fn account_scope(
 /// Daemon startup: read and validate the provisioned record. The account lock
 /// is released again; InstanceGuard keeps account commands out while running.
 pub(crate) fn load_record(
-    config: &Config,
-    instance: &mover_fs::InstanceGuard,
+    instance_id: &str,
+    excluded: &[String],
     directory: &str,
 ) -> Result<Record> {
-    let (instance_id, excluded) = account_scope(config, instance)?;
-    let area = mover_fs::account_file::open(directory, &excluded).map_err(storage_error)?;
+    let area = mover_fs::account_file::open(directory, excluded).map_err(storage_error)?;
     let bytes = Zeroizing::new(
         area.read()
             .map_err(storage_error)?
             .ok_or("admin_ingress requires a provisioned admin account")?,
     );
     drop(area);
-    Ok(Record::decode(&bytes, &instance_id)?)
+    Ok(Record::decode(&bytes, instance_id)?)
 }
 
 fn worker_inner(config: Config, action: Action, args: Vec<String>) -> Result<()> {

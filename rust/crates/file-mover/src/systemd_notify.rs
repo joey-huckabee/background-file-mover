@@ -19,11 +19,13 @@ use std::{
 };
 /// Public, secret-free durations for the opt-in synthetic manager lab only.
 pub(crate) enum StartupPhase {
+    DaemonPreflight,
     WriterValidation,
     ReadPool,
 }
 pub(crate) fn startup_timing_line(phase: StartupPhase, elapsed: Duration) -> String {
     let phase = match phase {
+        StartupPhase::DaemonPreflight => "daemon_preflight",
         StartupPhase::WriterValidation => "writer_full_validation",
         StartupPhase::ReadPool => "reader_pool_open",
     };
