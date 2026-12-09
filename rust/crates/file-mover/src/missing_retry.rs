@@ -100,6 +100,15 @@ struct JobState {
     seen: HashMap<usize, Seen>,
 }
 
+// Includes early error returns: scheduling from pass start made an expensive
+// discovery already due again on completion, continually occupying the writer.
+struct DiscoveryCompleted<'a>(&'a mut Option<Instant>);
+impl Drop for DiscoveryCompleted<'_> {
+    fn drop(&mut self) {
+        *self.0 = Some(Instant::now());
+    }
+}
+
 pub(crate) struct Retry {
     settle: Duration,
     jobs: HashMap<i64, JobState>,
@@ -201,7 +210,7 @@ impl Retry {
         let now = Instant::now();
         let wall = crate::now();
         self.check_clock(store, wall, now);
-        self.discovered = Some(now);
+        let _completed = DiscoveryCompleted(&mut self.discovered);
         crate::logging::emit(crate::logging::Level::Debug, "retry_discovery_started");
         let found = match store.missing_retry_jobs() {
             Ok(found) => found,
@@ -621,6 +630,25 @@ mod tests {
         ));
         assert!(!settled(None, &id(7), t0 + Duration::from_secs(60), settle));
     }
+    #[test]
+    fn discovery_interval_starts_at_pass_completion_including_error_returns() {
+        let mut retry = Retry::new(Duration::from_secs(5));
+        let old_start = Instant::now() - Duration::from_secs(60);
+        retry.discovered = Some(old_start);
+        let before_finish = Instant::now();
+        let failed: Result<(), ()> = {
+            let _completed = DiscoveryCompleted(&mut retry.discovered);
+            Err(()) // same scope exit as a failed store discovery
+        };
+        assert!(failed.is_err());
+        let finished = retry.discovered.unwrap();
+        assert!(finished >= before_finish);
+        assert!(!retry.due(finished));
+        assert!(!retry.due(finished + DISCOVERY - Duration::from_millis(1)));
+        assert!(retry.due(finished + DISCOVERY));
+        assert_eq!(retry.wait(finished), DISCOVERY);
+    }
+
     #[test]
     fn scheduling_waits_until_the_earliest_due_job_or_discovery() {
         let mut r = Retry::new(Duration::from_secs(5));
