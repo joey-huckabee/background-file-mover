@@ -28,8 +28,7 @@ pub(super) const DISCOVERY_PAGE_JOBS: i64 = 32;
 // Probe the canonical first file through that existing index. Startup proves
 // the ledger is all-files-or-empty, so this is equivalent to EXISTS by job ID
 // without scanning unrelated live reservations or changing the schema.
-pub(super) const DISCOVERY_CANDIDATE: &str =
-    "SELECT EXISTS(SELECT 1 FROM jobs j \
+pub(super) const DISCOVERY_CANDIDATE: &str = "SELECT EXISTS(SELECT 1 FROM jobs j \
      JOIN files f ON f.job_id=j.job_id AND f.file_index=0 \
      JOIN reservations r ON r.source_root_id=j.source_root_id \
       AND r.source_relative_path=CASE WHEN j.source_relative_directory='' \
@@ -53,14 +52,18 @@ fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(
     PAGE_PAUSE.with(|pause| {
         if let Some((reached, resume)) = pause.borrow_mut().take() {
             reached.send(()).unwrap();
-            resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
         }
     });
     let ids = {
         let mut statement = db.connection.prepare(
             "SELECT job_id FROM jobs WHERE job_id>?1 AND job_id<=?2 ORDER BY job_id LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![after, through, DISCOVERY_PAGE_JOBS], |row| row.get::<_, i64>(0))?;
+        let rows = statement.query_map(params![after, through, DISCOVERY_PAGE_JOBS], |row| {
+            row.get::<_, i64>(0)
+        })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     let last = ids.last().copied().unwrap_or(after);
@@ -70,10 +73,11 @@ fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(
         // has a confirmed claim. finish_claim removes the entire ledger in the
         // same transaction as the last receipt. Pending/settled cancellations
         // do not remove it. This avoids scanning millions of completed claims.
-        let candidate: bool = db.connection.query_row(
-            DISCOVERY_CANDIDATE, [id], |row| row.get(0),
-        )?;
-        if candidate && let Some(job) = load(&db.connection, id)?
+        let candidate: bool = db
+            .connection
+            .query_row(DISCOVERY_CANDIDATE, [id], |row| row.get(0))?;
+        if candidate
+            && let Some(job) = load(&db.connection, id)?
             && job.recording.handoff() != mover_core::Handoff::Ready202
         {
             out.push((id, missing_resets::epoch(&db.connection, id)?));
@@ -115,7 +119,8 @@ impl Store {
 
     #[cfg(test)]
     pub(super) fn missing_retry_jobs_with_page_hook(
-        &self, page_finished: impl FnMut(i64),
+        &self,
+        page_finished: impl FnMut(i64),
     ) -> Result<Vec<(i64, u32)>> {
         self.discover_missing_jobs(page_finished)
     }
