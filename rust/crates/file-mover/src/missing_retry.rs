@@ -659,7 +659,6 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut found = vec![(2, 0), (3, 0), (4, 0), (5, 0)];
         let mut served = Vec::new();
-        let mut opportunities = Vec::new();
         for _ in 0..4 {
             let now = Instant::now();
             {
@@ -672,7 +671,6 @@ mod tests {
                     now,
                     |id, state, budget| {
                         served.push(id);
-                        opportunities.push("timer");
                         // One four-file claim consumes the 16-operation pass.
                         *budget = 0;
                         state.due = now + FIRST;
@@ -680,7 +678,6 @@ mod tests {
                 );
             }
             found.retain(|(id, _)| !served.contains(id)); // ready handoff, next discovery
-            opportunities.push("producer"); // real loop allows one producer between passes
             if !found.is_empty() {
                 let end = retry.discovered.unwrap();
                 assert!(
@@ -691,12 +688,8 @@ mod tests {
             }
         }
         assert_eq!(served, vec![2, 3, 4, 5]);
-        assert_eq!(
-            opportunities,
-            vec![
-                "timer", "producer", "timer", "producer", "timer", "producer", "timer", "producer"
-            ]
-        );
+        // Producer alternation is owned by the claim-thread loop. Do not
+        // fabricate a dispatch sequence here: this test verifies due work.
         // No work remains: idle discovery still waits 2 s from the END.
         visit_discovered(
             &mut retry.jobs,

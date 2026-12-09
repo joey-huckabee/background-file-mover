@@ -167,3 +167,39 @@ are not a claim that the real sustained-load test passed. Its assertions and
 client pacing are unchanged. No store SQL, page bound, queue yielding, custody
 check or scale benchmark is changed; repeat the existing benchmark to confirm
 its timing range and rerun the isolated and full API load cases locally.
+
+### Remaining failure after 4012c8ed: capture before another product change
+
+Coordinator rerun (including fmt): two isolated sustained-load passes and one
+failure with the same no-late-handoff assertion; the backlog correction is
+therefore **not sufficient**. The remaining cause is unconfirmed. No further
+scheduler change is claimed in this diagnostic update. The clippy
+`same_item_push` failure is fixed by removing the fabricated producer/timer
+string sequence from the unit test: it did not execute producer dispatch and
+could not prove alternation. The actual budget/due assertions remain.
+
+Code inspection establishes two useful exclusions: the 29-job fixture fits in
+one nonempty header page, and `Store::missing_retry_jobs` loops through its
+captured high-water synchronously before returning to producer dispatch.
+Producer arrivals cannot restart a page round midway. Existing cached job due
+times are independent of the idle-discovery timestamp, but the current pass
+still finishes its discovery calls before visiting those jobs. Whether writer
+queueing, overdue/settling work, an in-flight child or delivery/receipt timing
+consumes the remaining window needs observation, not another inferred fix.
+
+The logging-OFF load monitor now saves a bounded test-side progress tail: 256
+rows, at most 4 KiB each, printed only under `SUSTAINED_FAILURE`. It reuses the
+existing late-job status responses to capture per-job phase, release status,
+missing/last-seen/deadline data, response latency and total claimed-file counts.
+Snapshots use the existing monitor loop at 1 s intervals (plus claim/handoff
+changes); they do not add a sleep. Every 5 s it also reads bounded `/proc` comm/stat/wchan for the test-owned main,
+claim, writer, reader and observer threads (at most 32 task entries examined). CPU ticks
+are cumulative, including startup. No environ/cmdline/stack, extra service
+request, server logging, file write, wait or product counter is introduced.
+Read failures are diagnostic omissions, not service failures. This captures the
+ordering of status polls and child/receipt progress that the terminal panic
+snapshot loses. Logging configuration and all safety/timing assertions stay
+unchanged. A Rust regression checks tail bounds and oversized-row
+omission; its execution, the five-run load rerun and full API run remain pending
+because Cargo cannot be run here. Store code and the scale benchmark are
+unchanged. Keep the complete progress tail from any failed rerun for attribution.

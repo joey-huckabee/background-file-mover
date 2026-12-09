@@ -7855,7 +7855,17 @@ mod sustained_sender_load {
             let mut claimed_files = 0;
             let mut last_claim_progress = None;
             let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
+            let mut next_thread_sample = started;
+            let mut next_progress_sample = started;
             while Instant::now() < load_until {
+                let capture_progress = Instant::now() >= next_progress_sample;
+                if capture_progress {
+                    next_progress_sample = Instant::now()+Duration::from_secs(1);
+                }
+                if Instant::now() >= next_thread_sample {
+                    diagnostics.progress_threads(f.child.as_ref().unwrap().id(), started.elapsed());
+                    next_thread_sample = Instant::now()+Duration::from_secs(5);
+                }
                 assert!(!poller.is_finished(), "status poller exited during load");
                 assert!(
                     handles.iter().all(|handle| !handle.is_finished()),
@@ -7897,6 +7907,11 @@ mod sustained_sender_load {
                             }
                         }
                     }
+                    if capture_progress || claimed != claimed_files {
+                        diagnostics.progress(json!({"kind":"late-claims","load_ms":started.elapsed().as_millis(),
+                            "since_written_ms":written.elapsed().as_millis(),"claimed_files":claimed,
+                            "observed_handoffs":observed}));
+                    }
                     assert!(claimed >= claimed_files, "late claim progress regressed");
                     let last_progress = last_claim_progress.get_or_insert(written);
                     if claimed > claimed_files {
@@ -7912,7 +7927,18 @@ mod sustained_sender_load {
                     );
                     for (index, (id, _)) in expected.iter().enumerate() {
                         if !observed[index] {
+                            let queried = Instant::now();
                             let (code, body) = status(&f, id);
+                            if capture_progress || handed_off(&body) != observed[index] {
+                                diagnostics.progress(json!({"kind":"late-status","job":id,"http":code,
+                                    "load_ms":started.elapsed().as_millis(),"status_latency_ms":queried.elapsed().as_millis(),
+                                    "released":body["source_paths_released"],"state":body["state"],
+                                    "condition":body["details"]["condition"],"missing":body["details"]["missing"],
+                                    "problem":body["details"]["problem"],
+                                    "files":body["details"]["files"].as_array().map(|files|files.iter().take(LATE_FILES).map(|f|
+                                        json!({"file_id":f["file_id"],"phase":f["phase"],"attempt":f["attempt"],
+                                               "transfer_phase":f["transfer_phase"]})).collect::<Vec<_>>())}));
+                            }
                             assert_eq!(code, 200, "{body}");
                             assert_ne!(body["details"]["condition"], "ReviewRequired", "{body}");
                             observed[index] = handed_off(&body);
