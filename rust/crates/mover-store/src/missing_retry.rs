@@ -68,8 +68,15 @@ fn discovery_page(db: &Database, after: i64, through: Option<i64>) -> Result<Dis
     // call here adds another queue wait behind unrelated durable writes.
     let through = match through {
         Some(through) => through,
-        None => db.connection.query_row("SELECT seq FROM sqlite_sequence WHERE name='jobs'", [], |row| row.get(0))
-            .optional()?.unwrap_or(0),
+        None => db
+            .connection
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='jobs'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0),
     };
     let ids = {
         let mut statement = db.connection.prepare(
@@ -100,7 +107,12 @@ fn discovery_page(db: &Database, after: i64, through: Option<i64>) -> Result<Dis
             out.push((id, missing_resets::epoch(&db.connection, id)?));
         }
     }
-    Ok(DiscoveryPage { through, last, complete, jobs: out })
+    Ok(DiscoveryPage {
+        through,
+        last,
+        complete,
+        jobs: out,
+    })
 }
 
 impl Store {

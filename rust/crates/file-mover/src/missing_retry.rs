@@ -665,32 +665,47 @@ mod tests {
             let run = |frozen: bool| {
                 let mut retry = Retry::new(Duration::from_secs(1));
                 // Existing retry deadlines, not newly registered candidates.
-                visit_discovered(&mut retry.jobs, &mut retry.last_job, &[(2,0),(3,0)], &stop,
-                    || start, |id,state,_| {
-                        state.due = if id == 2 { start } else { start+Duration::from_millis(500) };
-                    });
+                visit_discovered(
+                    &mut retry.jobs,
+                    &mut retry.last_job,
+                    &[(2, 0), (3, 0)],
+                    &stop,
+                    || start,
+                    |id, state, _| {
+                        state.due = if id == 2 {
+                            start
+                        } else {
+                            start + Duration::from_millis(500)
+                        };
+                    },
+                );
                 retry.last_job = 0;
-                let time = Cell::new(start+discovery_delay);
+                let time = Cell::new(start + discovery_delay);
                 let mut visited = Vec::new();
                 let mut used = 0;
-                visit_discovered(&mut retry.jobs, &mut retry.last_job, &[(2,0),(3,0)], &stop,
+                visit_discovered(
+                    &mut retry.jobs,
+                    &mut retry.last_job,
+                    &[(2, 0), (3, 0)],
+                    &stop,
                     || if frozen { start } else { time.get() },
-                    |id,state,budget| {
+                    |id, state, budget| {
                         visited.push(id);
                         assert!(*budget >= 8);
                         *budget -= 8;
                         used += 8;
-                        time.set(time.get()+Duration::from_secs(1)); // real child/store time
-                        state.due = time.get()+FIRST;
-                    });
-                (visited,used)
+                        time.set(time.get() + Duration::from_secs(1)); // real child/store time
+                        state.due = time.get() + FIRST;
+                    },
+                );
+                (visited, used)
             };
             // The old pass-start snapshot skips job 3 despite spare budget and
             // its deadline having elapsed while discovery/another visit ran.
-            assert_eq!(run(true),(vec![2],8));
+            assert_eq!(run(true), (vec![2], 8));
             // The production loop's live clock uses the SAME 16-op budget and
             // avoids another producer + discovery turn to visit that due job.
-            assert_eq!(run(false),(vec![2,3],16));
+            assert_eq!(run(false), (vec![2, 3], 16));
         }
     }
 
