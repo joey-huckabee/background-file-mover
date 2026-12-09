@@ -131,3 +131,39 @@ Once this product PR merges, update #141 from main and rerun its strict 228 and
 modern matrices in debug and release with newly matching gate artifacts. Do not
 waive a first confirmation refusal, clear skip, display error, watchdog freshness
 miss or corrupted-last-row control. No real-host activation is authorized.
+
+## Sustained-load scheduling regression (252f632; fix submitted)
+
+Coordinator results: the sustained timer-load test failed 3/3 isolated runs on
+252f632 and passed 2/2 on main a7589ed. The terminal assertion was no late
+whole-set handoff during load. Store 128, file-mover library 162 and TLS 35
+passed locally; four other full-API failures passed in isolation. Those results
+do not qualify this correction; Cargo and the load rerun remain pending.
+
+The load fixture retains at most 29 jobs (seed + four late + 24 producer jobs),
+so it cannot be stuck traversing multiple nonempty 32-header pages. The relevant
+code-level scheduling gap is in `Retry::pass`: it previously created `JobState`
+only after the child-budget check in the visit loop. Candidates after an
+exhausted budget had no cached state and hence no due timestamp. `due()` and
+`wait()` inspect only cached states and the discovery timer. Moving that timer
+to pass completion exposed the unrepresented backlog to another full idle
+interval, including producer work before the next due check. Writer paging
+cannot repair this claim-thread scheduling gap.
+
+The visit loop now registers **all discovered candidates as due before any
+visit can exhaust the budget**. Unvisited work therefore remains due for the
+next timer opportunity, with the existing one-producer alternation between
+passes. Existing jobs retain their actual backoff/settle deadlines; ordinary
+rediscovery does not reset them. Reviewed epochs still wake a job immediately.
+When no retry work is due, idle discovery remains scheduled from pass END.
+
+The production registration/pruning/round-robin/due/budget loop is shared with
+new deterministic regressions. A four-job case consumes the entire 16-operation
+budget on each visited job and checks that the remaining discoveries keep the
+next pass due immediately after completion. The pre-fix lazy registration fails
+that assertion. Another regression proves backoff is retained and a reviewed
+reset is visited. Filesystem visits are substituted in these unit tests; they
+are not a claim that the real sustained-load test passed. Its assertions and
+client pacing are unchanged. No store SQL, page bound, queue yielding, custody
+check or scale benchmark is changed; repeat the existing benchmark to confirm
+its timing range and rerun the isolated and full API load cases locally.
