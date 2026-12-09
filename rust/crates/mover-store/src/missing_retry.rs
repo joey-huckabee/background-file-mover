@@ -47,7 +47,14 @@ thread_local! {
     pub(super) static PAGE_PAUSE: std::cell::RefCell<Option<PagePause>> = const { std::cell::RefCell::new(None) };
 }
 
-fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(i64, u32)>)> {
+struct DiscoveryPage {
+    through: i64,
+    last: i64,
+    complete: bool,
+    jobs: Vec<(i64, u32)>,
+}
+
+fn discovery_page(db: &Database, after: i64, through: Option<i64>) -> Result<DiscoveryPage> {
     #[cfg(test)]
     PAGE_PAUSE.with(|pause| {
         if let Some((reached, resume)) = pause.borrow_mut().take() {
@@ -57,6 +64,13 @@ fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(
                 .unwrap();
         }
     });
+    // Capture the round fence INSIDE the first page command. A separate owner
+    // call here adds another queue wait behind unrelated durable writes.
+    let through = match through {
+        Some(through) => through,
+        None => db.connection.query_row("SELECT seq FROM sqlite_sequence WHERE name='jobs'", [], |row| row.get(0))
+            .optional()?.unwrap_or(0),
+    };
     let ids = {
         let mut statement = db.connection.prepare(
             "SELECT job_id FROM jobs WHERE job_id>?1 AND job_id<=?2 ORDER BY job_id LIMIT ?3",
@@ -67,6 +81,9 @@ fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
     let last = ids.last().copied().unwrap_or(after);
+    // A short page or reaching the fence proves completion without queueing
+    // an empty owner command (a third queue wait for a small discovery round).
+    let complete = ids.len() < DISCOVERY_PAGE_JOBS as usize || last >= through;
     let mut out = Vec::new();
     for id in ids {
         // Full startup validation proves reservations are empty iff every file
@@ -83,7 +100,7 @@ fn discovery_page(db: &Database, after: i64, through: i64) -> Result<(i64, Vec<(
             out.push((id, missing_resets::epoch(&db.connection, id)?));
         }
     }
-    Ok((last, out))
+    Ok(DiscoveryPage { through, last, complete, jobs: out })
 }
 
 impl Store {
@@ -101,19 +118,21 @@ impl Store {
         // Finite round even if producers continuously append jobs. New jobs are
         // considered next round; IDs never return after a clear. A page result
         // is only a hint: visit() still rechecks current writer state/custody.
-        let through = self.job_id_high_water()?;
+        let mut through = None;
         let mut after = 0;
         let mut out = Vec::new();
         loop {
-            let (last, found) = self.call(move |db| discovery_page(db, after, through))?;
-            if last == after {
+            let page = self.call(move |db| discovery_page(db, after, through))?;
+            out.extend(page.jobs);
+            if page.last != after {
+                after = page.last;
+                // The owner is released before this callback and the next page.
+                page_finished(after);
+            }
+            if page.complete {
                 return Ok(out);
             }
-            out.extend(found);
-            after = last;
-            // The owner command has returned: queued commands get their FIFO
-            // turn before the next page, without an off-writer authorization.
-            page_finished(last);
+            through = Some(page.through);
         }
     }
 

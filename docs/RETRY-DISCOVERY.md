@@ -203,3 +203,44 @@ unchanged. A Rust regression checks tail bounds and oversized-row
 omission; its execution, the five-run load rerun and full API run remain pending
 because Cargo cannot be run here. Store code and the scale benchmark are
 unchanged. Keep the complete progress tail from any failed rerun for attribution.
+
+### Resumed throughput correction (2026-12-09; execution pending)
+
+The user confirmed the fifth diagnostic run passed: **2 failures / 3 passes**.
+In the failures, claims progressed throughout the window, reaching 14/16 and
+15/16 by its end, with three handoffs observed. The remaining assertion is a
+throughput/window miss, not proof discovery never ran. Writer samples include
+`jbd2_log_wait_commit` / `folio_wait_bit_common`; the claim thread is waiting or
+supervising, rather than CPU-spinning. These observations do not isolate an
+individual pass's duration, but show why extra writer queue turns are costly.
+
+Two code paths now have deterministic regressions:
+
+- **Restore main's one writer queue turn for a one-page round.** #142 previously
+  did a separate high-water command, the data page and an empty terminal page:
+  three opportunities to wait behind delivery/producer persistence, versus
+  main's one. High-water is now captured within the first page command; a short
+  page or reaching its fence proves completion without another queue turn.
+  Full pages still release the owner between commands, and holes/appends retain
+  the same finite-round semantics. A test counts actual owner commands at
+  0/29/32/33/64/70 jobs; 29 and 32 must take one, 33/64 two, and 70 three. The
+  former three-turn implementation fails this check. The counter is test-only.
+- **Use each job's actual dispatch time.** The visit loop previously compared
+  all due times with a single instant captured before discovery. A deadline
+  that elapsed during a queued store call or earlier child's work was skipped
+  even if child budget remained. The next attempt then paid another producer
+  opportunity and discovery round. This frozen-clock behavior also existed on
+  main; #142's extra queue barriers increased the time it could hide. Production
+  now samples monotonic time when each candidate is reached. The shared-loop
+  test advances an injected clock for discovery/child delay: frozen checks visit
+  one job/use 8 operations; current dispatch-time checks visit both jobs/use the
+  same allowed 16. No extra child budget or priority is granted.
+
+Pass-end idle discovery, filtering, backoff/settling and custody gates remain.
+The scale benchmark setup and output definitions are unchanged; new discovery
+has two fewer queue turns over 10K256, with no additional typed history work.
+Only local timing results can establish the performance range and sustained
+acceptance. The partial progress rows cannot prove that these two costs alone
+account for every second of the failed runs. Run the new unit regressions, five
+isolated sustained runs, full API and the existing debug/release benchmark;
+no Cargo or qualified performance result is claimed here. #141 stays unchanged.

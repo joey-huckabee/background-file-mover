@@ -108,9 +108,10 @@ fn visit_discovered(
     last_job: &mut i64,
     found: &[(i64, u32)],
     stop: &AtomicBool,
-    now: Instant,
+    mut clock: impl FnMut() -> Instant,
     mut visit_one: impl FnMut(i64, &mut JobState, &mut u32),
 ) {
+    let now = clock();
     let ids: Vec<i64> = found.iter().map(|(id, _)| *id).collect();
     for &(id, epoch) in found {
         // Discovery is work registration, not a child operation. Register ALL
@@ -150,7 +151,9 @@ fn visit_discovered(
             break;
         }
         let state = jobs.get_mut(&id).expect("discovered retry job registered");
-        if state.due > now {
+        // Discovery and previous child visits can outlive another job's
+        // deadline. Compare with dispatch time, never the pass-start snapshot.
+        if state.due > clock() {
             crate::logging::context(
                 crate::logging::Level::Debug,
                 "retry_job_not_due",
@@ -310,7 +313,7 @@ impl Retry {
             &mut self.last_job,
             &found,
             stop,
-            now,
+            Instant::now,
             |id, state, budget| {
                 visit(
                     store,
@@ -654,6 +657,44 @@ mod tests {
         assert!(!settled(None, &id(7), t0 + Duration::from_secs(60), settle));
     }
     #[test]
+    fn due_during_discovery_or_previous_visit_is_serviced_in_this_pass() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let stop = AtomicBool::new(false);
+        for discovery_delay in [Duration::ZERO, Duration::from_millis(600)] {
+            let run = |frozen: bool| {
+                let mut retry = Retry::new(Duration::from_secs(1));
+                // Existing retry deadlines, not newly registered candidates.
+                visit_discovered(&mut retry.jobs, &mut retry.last_job, &[(2,0),(3,0)], &stop,
+                    || start, |id,state,_| {
+                        state.due = if id == 2 { start } else { start+Duration::from_millis(500) };
+                    });
+                retry.last_job = 0;
+                let time = Cell::new(start+discovery_delay);
+                let mut visited = Vec::new();
+                let mut used = 0;
+                visit_discovered(&mut retry.jobs, &mut retry.last_job, &[(2,0),(3,0)], &stop,
+                    || if frozen { start } else { time.get() },
+                    |id,state,budget| {
+                        visited.push(id);
+                        assert!(*budget >= 8);
+                        *budget -= 8;
+                        used += 8;
+                        time.set(time.get()+Duration::from_secs(1)); // real child/store time
+                        state.due = time.get()+FIRST;
+                    });
+                (visited,used)
+            };
+            // The old pass-start snapshot skips job 3 despite spare budget and
+            // its deadline having elapsed while discovery/another visit ran.
+            assert_eq!(run(true),(vec![2],8));
+            // The production loop's live clock uses the SAME 16-op budget and
+            // avoids another producer + discovery turn to visit that due job.
+            assert_eq!(run(false),(vec![2,3],16));
+        }
+    }
+
+    #[test]
     fn budget_exhaustion_keeps_unvisited_discoveries_due_after_pass_completion() {
         let mut retry = Retry::new(Duration::from_secs(1));
         let stop = AtomicBool::new(false);
@@ -668,7 +709,7 @@ mod tests {
                     &mut retry.last_job,
                     &found,
                     &stop,
-                    now,
+                    || now,
                     |id, state, budget| {
                         served.push(id);
                         // One four-file claim consumes the 16-operation pass.
@@ -696,7 +737,7 @@ mod tests {
             &mut retry.last_job,
             &[],
             &stop,
-            Instant::now(),
+            Instant::now,
             |_, _, _| panic!("no candidates"),
         );
         let end = retry.discovered.unwrap();
@@ -714,7 +755,7 @@ mod tests {
             &mut retry.last_job,
             &[(2, 0)],
             &stop,
-            now,
+            || now,
             |_, state, _| state.due = now + MAX,
         );
         visit_discovered(
@@ -722,7 +763,7 @@ mod tests {
             &mut retry.last_job,
             &[(2, 0)],
             &stop,
-            now,
+            || now,
             |_, _, _| panic!("ordinary rediscovery must preserve backoff"),
         );
         let mut reset_visited = false;
@@ -731,7 +772,7 @@ mod tests {
             &mut retry.last_job,
             &[(2, 1)],
             &stop,
-            now,
+            || now,
             |_, state, _| {
                 assert_eq!(state.epoch, 1);
                 reset_visited = true;

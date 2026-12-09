@@ -1,7 +1,7 @@
 # Resume checkpoint — PR #142, 2026-12-09
 
-**PAUSED at the user's reboot request. Do not continue until the user explicitly
-resumes.** This file preserves the active task; it is not a new finding or fix.
+**RESUMED by the user on 2026-12-09.** The reboot checkpoint below is preserved;
+see the resumed investigation at the end for the subsequent correction.
 
 ## Repository / PR state
 
@@ -49,8 +49,8 @@ restarts an unfinished multi-page round is not supported by this fixture/code.
 
 ## Latest coordinator evidence (15f9b96, fmt pending at report time)
 
-Clippy is clean. Reported five-run batch contains two clear passes and two clear
-failures in the pasted summaries; the fifth outcome is not clearly enumerated.
+Clippy is clean. The user confirmed that the fifth run passed: the batch was
+**2 FAIL / 3 pass**.
 Failures are the unchanged `late_claim.expect("no timer-driven late handoff
 during load")` at api.rs about 7984, NOT a 10-second late-claim stall assertion.
 Main passes the isolated comparison. No confirmations were attempted in failures
@@ -120,3 +120,29 @@ invariant with comments/tests next to finish_claim deletion and history.rs.
 Then B stop-timeout drop-in, then C TLS/admin suites under systemd, separate PRs.
 No real-host installation, sysctl/core policy change, production NFS/deletion or
 release is authorized. The approved user instructions and AGENTS.md still apply.
+
+## Resumed investigation / submitted correction
+
+Two concrete per-pass costs have now been isolated in code and covered by
+regressions (execution pending):
+
+1. Main has one owner command per small-history discovery. Before this follow-up,
+   #142 has three: high-water, data page, empty terminal page. Under queued durable
+   writes each is a new queue barrier. The correction captures high-water inside
+   page one and proves completion from a short page/reaching the fence. A 29-job
+   round now has one owner command, while larger rounds still yield after each
+   32 headers. A test counts actual owner commands for 0/29/32/33/64/70 jobs.
+2. The visit loop used the pass-start instant for every due check, even after
+   discovery or a previous child's work had taken the clock past a job's due
+   time. This existed on main too, but extra queue waits amplify its cost. The
+   correction samples monotonic time at each job dispatch. An injected-clock
+   regression shows the frozen path visits one job (8 operations), whereas the
+   live path visits two due jobs in the same 16-op pass, for both discovery-delay
+   and earlier-child-delay cases.
+
+Idle discovery still uses pass END. SQL filtering, writer yielding, the 16-op
+budget, custody/settling/backoff checks and load-test assertions stay intact.
+The logs establish storage waits and slow progress; they do not individually
+attribute a wall-time total to either code path. The coordinator must still run
+five isolated load tests, full API and the 10K256 benchmark before claiming
+acceptance. No Cargo execution is available in this environment.

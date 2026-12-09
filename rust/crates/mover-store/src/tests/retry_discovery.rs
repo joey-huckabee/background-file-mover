@@ -212,6 +212,26 @@ fn settled_history_uses_zero_typed_loads_and_bounded_header_pages() {
     );
 }
 
+fn owner_commands(s: &Store) -> usize {
+    s.call(|_| Ok(OWNER_COMMANDS.with(std::cell::Cell::get))).unwrap()
+}
+
+#[test]
+fn one_page_discovery_matches_main_single_owner_round_trip_and_exact_pages_need_no_empty_call() {
+    for jobs in [0, 29, 32, 33, 64, 70] {
+        let f = Fixture::new();
+        if jobs != 0 { populate_settled_claim_history(&f, jobs, 2); }
+        let s = Store::open(f.db()).unwrap();
+        let before = owner_commands(&s);
+        assert!(s.missing_retry_jobs().unwrap().is_empty());
+        // The measurement query itself is an owner command; no other clients
+        // use this Store. This counts the ACTUAL production dispatch path.
+        let calls = owner_commands(&s)-before-1;
+        let expected = (jobs as usize).div_ceil(32).max(1);
+        assert_eq!(calls, expected, "jobs={jobs}: extra owner round trips admit unrelated writes");
+    }
+}
+
 #[test]
 fn reservation_screen_uses_existing_source_path_primary_key_not_a_ledger_scan() {
     let f = Fixture::new();
