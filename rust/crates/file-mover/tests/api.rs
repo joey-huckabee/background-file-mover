@@ -7860,11 +7860,11 @@ mod sustained_sender_load {
             while Instant::now() < load_until {
                 let capture_progress = Instant::now() >= next_progress_sample;
                 if capture_progress {
-                    next_progress_sample = Instant::now()+Duration::from_secs(1);
+                    next_progress_sample = Instant::now() + Duration::from_secs(1);
                 }
                 if Instant::now() >= next_thread_sample {
                     diagnostics.progress_threads(f.child.as_ref().unwrap().id(), started.elapsed());
-                    next_thread_sample = Instant::now()+Duration::from_secs(5);
+                    next_thread_sample = Instant::now() + Duration::from_secs(5);
                 }
                 assert!(!poller.is_finished(), "status poller exited during load");
                 assert!(

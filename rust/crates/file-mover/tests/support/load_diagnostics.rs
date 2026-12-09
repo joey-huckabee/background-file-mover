@@ -179,25 +179,45 @@ impl Diagnostics {
     /// Bounded read-only /proc sample from the test process, never from the
     /// service's claim path. Thread CPU ticks include earlier startup work.
     pub(super) fn progress_threads(&self, pid: u32, load_elapsed: Duration) {
-        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return; };
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return;
+        };
         let mut rows = Vec::new();
         for task in tasks.filter_map(Result::ok).take(32) {
-            let Ok(tid) = task.file_name().to_string_lossy().parse::<u32>() else { continue; };
+            let Ok(tid) = task.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
             let read = |field: &str, limit: u64| -> io::Result<String> {
                 let mut text = String::new();
-                std::fs::File::open(task.path().join(field))?.take(limit).read_to_string(&mut text)?;
+                std::fs::File::open(task.path().join(field))?
+                    .take(limit)
+                    .read_to_string(&mut text)?;
                 Ok(text)
             };
-            let Ok(comm) = read("comm",64) else { continue; };
+            let Ok(comm) = read("comm", 64) else {
+                continue;
+            };
             let comm = comm.trim();
-            if tid != pid && comm != "mover-sqlite" && comm != "mover-status"
-                && !comm.starts_with("mover-local-cla") && !comm.starts_with("mover-read-") { continue; }
-            let Ok(stat) = read("stat",1024) else { continue; };
-            let Some((_,fields)) = stat.rsplit_once(')') else { continue; };
+            if tid != pid
+                && comm != "mover-sqlite"
+                && comm != "mover-status"
+                && !comm.starts_with("mover-local-cla")
+                && !comm.starts_with("mover-read-")
+            {
+                continue;
+            }
+            let Ok(stat) = read("stat", 1024) else {
+                continue;
+            };
+            let Some((_, fields)) = stat.rsplit_once(')') else {
+                continue;
+            };
             let fields: Vec<_> = fields.split_whitespace().collect();
-            rows.push(serde_json::json!({"tid":tid,"comm":comm,"state":fields.first(),
+            rows.push(
+                serde_json::json!({"tid":tid,"comm":comm,"state":fields.first(),
                 "utime_ticks":fields.get(11),"stime_ticks":fields.get(12),
-                "wchan":read("wchan",128).ok().map(|s|s.trim().to_owned())}));
+                "wchan":read("wchan",128).ok().map(|s|s.trim().to_owned())}),
+            );
         }
         self.progress(serde_json::json!({"kind":"thread-progress","pid":pid,
             "load_ms":load_elapsed.as_millis(),"threads":rows,
@@ -206,8 +226,14 @@ impl Diagnostics {
 
     fn print_progress(&self) {
         let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
-        eprintln!("SUSTAINED_FAILURE progress_rows={} omitted={} row_limit={PROGRESS_ROW_BYTES} count_limit={PROGRESS_LIMIT}",progress.rows.len(),progress.omitted);
-        for row in &progress.rows { eprintln!("SUSTAINED_FAILURE progress {row}"); }
+        eprintln!(
+            "SUSTAINED_FAILURE progress_rows={} omitted={} row_limit={PROGRESS_ROW_BYTES} count_limit={PROGRESS_LIMIT}",
+            progress.rows.len(),
+            progress.omitted
+        );
+        for row in &progress.rows {
+            eprintln!("SUSTAINED_FAILURE progress {row}");
+        }
     }
 
     /// Only the confirmation client records attempts. No server logging, file
@@ -649,19 +675,27 @@ fn confirmation_attempt_history_is_bounded_and_does_not_capture_raw_error_text()
 
 #[test]
 fn progress_capture_is_bounded_and_oversized_values_are_not_printed() {
-    let diagnostics = Diagnostics::new("127.0.0.1:1".parse().unwrap(),1);
-    for index in 0..PROGRESS_LIMIT+5 {
+    let diagnostics = Diagnostics::new("127.0.0.1:1".parse().unwrap(), 1);
+    for index in 0..PROGRESS_LIMIT + 5 {
         diagnostics.progress(serde_json::json!({"index":index}));
     }
     {
         let progress = diagnostics.progress.lock().unwrap();
-        assert_eq!(progress.rows.len(),PROGRESS_LIMIT);
-        assert_eq!(progress.omitted,5);
-        assert_eq!(progress.rows.front().unwrap()["sample"]["index"],5);
+        assert_eq!(progress.rows.len(), PROGRESS_LIMIT);
+        assert_eq!(progress.omitted, 5);
+        assert_eq!(progress.rows.front().unwrap()["sample"]["index"], 5);
     }
-    diagnostics.progress(serde_json::json!({"arbitrary":"DO_NOT_PRINT".repeat(PROGRESS_ROW_BYTES)}));
+    diagnostics
+        .progress(serde_json::json!({"arbitrary":"DO_NOT_PRINT".repeat(PROGRESS_ROW_BYTES)}));
     let progress = diagnostics.progress.lock().unwrap();
-    assert_eq!(progress.rows.len(),PROGRESS_LIMIT);
-    assert_eq!(progress.omitted,6);
-    assert!(!progress.rows.back().unwrap().to_string().contains("DO_NOT_PRINT"));
+    assert_eq!(progress.rows.len(), PROGRESS_LIMIT);
+    assert_eq!(progress.omitted, 6);
+    assert!(
+        !progress
+            .rows
+            .back()
+            .unwrap()
+            .to_string()
+            .contains("DO_NOT_PRINT")
+    );
 }
