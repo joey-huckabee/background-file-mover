@@ -505,6 +505,8 @@ impl Store {
                     liveness::pulse();
                     match command {
                         Command::Run(operation) => {
+                            #[cfg(test)]
+                            OWNER_COMMANDS.with(|count| count.set(count.get() + 1));
                             let before = database.connection.total_changes();
                             operation(&mut database);
                             if database.connection.total_changes() != before
@@ -986,6 +988,7 @@ fn validate_job_sequence(connection: &Connection) -> Result<()> {
 
 #[cfg(test)]
 std::thread_local! {
+    static OWNER_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static JOB_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLAIM_POINT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONTENT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

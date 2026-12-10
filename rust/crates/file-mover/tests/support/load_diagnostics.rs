@@ -121,6 +121,14 @@ impl Drop for Attempt<'_> {
         }
     }
 }
+const PROGRESS_LIMIT: usize = 256;
+const PROGRESS_ROW_BYTES: usize = 4096;
+#[derive(Default)]
+struct Progress {
+    rows: VecDeque<Value>,
+    omitted: usize,
+}
+
 struct Reader {
     stop: Arc<AtomicBool>,
     handle: JoinHandle<()>,
@@ -134,6 +142,7 @@ pub(super) struct Diagnostics {
     statuses: Mutex<BTreeMap<u64, Value>>,
     reported: Mutex<BTreeSet<String>>,
     attempts: Mutex<Attempts>,
+    progress: Mutex<Progress>,
     began: Instant,
 }
 impl Diagnostics {
@@ -147,9 +156,86 @@ impl Diagnostics {
             statuses: Mutex::new(BTreeMap::new()),
             reported: Mutex::new(BTreeSet::new()),
             attempts: Mutex::new(Attempts::default()),
+            progress: Mutex::new(Progress::default()),
             began: Instant::now(),
         })
     }
+    /// Test-side memory only. Callers reuse status responses already fetched by
+    /// the load monitor; no extra service requests, logging or sleeps.
+    pub(super) fn progress(&self, value: Value) {
+        let mut row = serde_json::json!({"after_ms":self.began.elapsed().as_millis(),
+            "unix_millis":SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_millis()),"sample":value});
+        if row.to_string().len() > PROGRESS_ROW_BYTES {
+            row = serde_json::json!({"after_ms":self.began.elapsed().as_millis(),"sample":"oversized diagnostic row omitted"});
+        }
+        let mut progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if progress.rows.len() == PROGRESS_LIMIT {
+            progress.rows.pop_front();
+            progress.omitted += 1;
+        }
+        progress.rows.push_back(row);
+    }
+
+    /// Bounded read-only /proc sample from the test process, never from the
+    /// service's claim path. Thread CPU ticks include earlier startup work.
+    pub(super) fn progress_threads(&self, pid: u32, load_elapsed: Duration) {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for task in tasks.filter_map(Result::ok).take(32) {
+            let Ok(tid) = task.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let read = |field: &str, limit: u64| -> io::Result<String> {
+                let mut text = String::new();
+                std::fs::File::open(task.path().join(field))?
+                    .take(limit)
+                    .read_to_string(&mut text)?;
+                Ok(text)
+            };
+            let Ok(comm) = read("comm", 64) else {
+                continue;
+            };
+            let comm = comm.trim();
+            if tid != pid
+                && comm != "mover-sqlite"
+                && comm != "mover-status"
+                && !comm.starts_with("mover-local-cla")
+                && !comm.starts_with("mover-read-")
+            {
+                continue;
+            }
+            let Ok(stat) = read("stat", 1024) else {
+                continue;
+            };
+            let Some((_, fields)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let fields: Vec<_> = fields.split_whitespace().collect();
+            rows.push(
+                serde_json::json!({"tid":tid,"comm":comm,"state":fields.first(),
+                "utime_ticks":fields.get(11),"stime_ticks":fields.get(12),
+                "wchan":read("wchan",128).ok().map(|s|s.trim().to_owned())}),
+            );
+        }
+        self.progress(serde_json::json!({"kind":"thread-progress","pid":pid,
+            "load_ms":load_elapsed.as_millis(),"threads":rows,
+            "scope":"read-only /proc; no environ, cmdline, signals or stacks"}));
+    }
+
+    fn print_progress(&self) {
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        eprintln!(
+            "SUSTAINED_FAILURE progress_rows={} omitted={} row_limit={PROGRESS_ROW_BYTES} count_limit={PROGRESS_LIMIT}",
+            progress.rows.len(),
+            progress.omitted
+        );
+        for row in &progress.rows {
+            eprintln!("SUSTAINED_FAILURE progress {row}");
+        }
+    }
+
     /// Only the confirmation client records attempts. No server logging, file
     /// writes or network requests are added, and hot background senders skip it.
     pub(super) fn attempt(&self, input: &Value) -> Attempt<'_> {
@@ -345,6 +431,7 @@ impl Diagnostics {
         );
         // Attempts are always retained in memory, even with server logging OFF.
         self.print_attempts();
+        self.print_progress();
         // Print logs first, even if the service has exited or status is stuck.
         self.print_stderr();
         let target = self
@@ -583,5 +670,32 @@ fn confirmation_attempt_history_is_bounded_and_does_not_capture_raw_error_text()
             .rows
             .iter()
             .all(|row| row.error.as_deref() == Some("invalid_error_code"))
+    );
+}
+
+#[test]
+fn progress_capture_is_bounded_and_oversized_values_are_not_printed() {
+    let diagnostics = Diagnostics::new("127.0.0.1:1".parse().unwrap(), 1);
+    for index in 0..PROGRESS_LIMIT + 5 {
+        diagnostics.progress(serde_json::json!({"index":index}));
+    }
+    {
+        let progress = diagnostics.progress.lock().unwrap();
+        assert_eq!(progress.rows.len(), PROGRESS_LIMIT);
+        assert_eq!(progress.omitted, 5);
+        assert_eq!(progress.rows.front().unwrap()["sample"]["index"], 5);
+    }
+    diagnostics
+        .progress(serde_json::json!({"arbitrary":"DO_NOT_PRINT".repeat(PROGRESS_ROW_BYTES)}));
+    let progress = diagnostics.progress.lock().unwrap();
+    assert_eq!(progress.rows.len(), PROGRESS_LIMIT);
+    assert_eq!(progress.omitted, 6);
+    assert!(
+        !progress
+            .rows
+            .back()
+            .unwrap()
+            .to_string()
+            .contains("DO_NOT_PRINT")
     );
 }

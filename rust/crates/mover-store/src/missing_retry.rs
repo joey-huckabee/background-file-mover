@@ -20,6 +20,101 @@ pub(super) fn admissible(tx: &Connection, job_id: i64, now: i64) -> Result<bool>
     Ok(!blocked && !cancellations::requested(tx, job_id)?)
 }
 
+// Bound visited headers, not returned candidates: LIMIT after a filter can
+// still scan an arbitrarily large settled history in one owner command.
+pub(super) const DISCOVERY_PAGE_JOBS: i64 = 32;
+
+// The reservation PK is (source_root_id, source_relative_path), NOT job_id.
+// Probe the canonical first file through that existing index. Startup proves
+// the ledger is all-files-or-empty, so this is equivalent to EXISTS by job ID
+// without scanning unrelated live reservations or changing the schema.
+pub(super) const DISCOVERY_CANDIDATE: &str = "SELECT EXISTS(SELECT 1 FROM jobs j \
+     JOIN files f ON f.job_id=j.job_id AND f.file_index=0 \
+     JOIN reservations r ON r.source_root_id=j.source_root_id \
+      AND r.source_relative_path=CASE WHEN j.source_relative_directory='' \
+          THEN f.relative_path ELSE j.source_relative_directory||'/'||f.relative_path END \
+      AND r.job_id=j.job_id AND r.file_index=f.file_index \
+     WHERE j.job_id=?1) AND \
+     (EXISTS(SELECT 1 FROM missing WHERE job_id=?1) OR \
+      EXISTS(SELECT 1 FROM claims WHERE job_id=?1))";
+
+#[cfg(test)]
+pub(super) type PagePause = (mpsc::SyncSender<()>, mpsc::Receiver<()>);
+
+#[cfg(test)]
+thread_local! {
+    // Owner-local rendezvous: only tests install it, only the next page uses it.
+    pub(super) static PAGE_PAUSE: std::cell::RefCell<Option<PagePause>> = const { std::cell::RefCell::new(None) };
+}
+
+struct DiscoveryPage {
+    through: i64,
+    last: i64,
+    complete: bool,
+    jobs: Vec<(i64, u32)>,
+}
+
+fn discovery_page(db: &Database, after: i64, through: Option<i64>) -> Result<DiscoveryPage> {
+    #[cfg(test)]
+    PAGE_PAUSE.with(|pause| {
+        if let Some((reached, resume)) = pause.borrow_mut().take() {
+            reached.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap();
+        }
+    });
+    // Capture the round fence INSIDE the first page command. A separate owner
+    // call here adds another queue wait behind unrelated durable writes.
+    let through = match through {
+        Some(through) => through,
+        None => db
+            .connection
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='jobs'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0),
+    };
+    let ids = {
+        let mut statement = db.connection.prepare(
+            "SELECT job_id FROM jobs WHERE job_id>?1 AND job_id<=?2 ORDER BY job_id LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![after, through, DISCOVERY_PAGE_JOBS], |row| {
+            row.get::<_, i64>(0)
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let last = ids.last().copied().unwrap_or(after);
+    // A short page or reaching the fence proves completion without queueing
+    // an empty owner command (a third queue wait for a small discovery round).
+    let complete = ids.len() < DISCOVERY_PAGE_JOBS as usize || last >= through;
+    let mut out = Vec::new();
+    for id in ids {
+        // Full startup validation proves reservations are empty iff every file
+        // has a confirmed claim. finish_claim removes the entire ledger in the
+        // same transaction as the last receipt. Pending/settled cancellations
+        // do not remove it. This avoids scanning millions of completed claims.
+        let candidate: bool = db
+            .connection
+            .query_row(DISCOVERY_CANDIDATE, [id], |row| row.get(0))?;
+        if candidate
+            && let Some(job) = load(&db.connection, id)?
+            && job.recording.handoff() != mover_core::Handoff::Ready202
+        {
+            out.push((id, missing_resets::epoch(&db.connection, id)?));
+        }
+    }
+    Ok(DiscoveryPage {
+        through,
+        last,
+        complete,
+        jobs: out,
+    })
+}
+
 impl Store {
     /// Jobs a retry pass may visit, ascending, with their missing-review epoch
     /// (a reviewed reset makes a job due again): handoff not complete, and a
@@ -28,23 +123,37 @@ impl Store {
     /// later files may still wait). Further gates (settled cancellation,
     /// blocks, recovery vs new claims) are the caller's.
     pub fn missing_retry_jobs(&self) -> Result<Vec<(i64, u32)>> {
-        self.call(|db| {
-            let mut s = db
-                .connection
-                .prepare("SELECT job_id FROM missing UNION SELECT job_id FROM claims ORDER BY 1")?;
-            let ids = s
-                .query_map([], |r| r.get::<_, i64>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let mut out = Vec::new();
-            for id in ids {
-                if let Some(job) = load(&db.connection, id)?
-                    && job.recording.handoff() != mover_core::Handoff::Ready202
-                {
-                    out.push((id, missing_resets::epoch(&db.connection, id)?));
-                }
+        self.discover_missing_jobs(|_| {})
+    }
+
+    fn discover_missing_jobs(&self, mut page_finished: impl FnMut(i64)) -> Result<Vec<(i64, u32)>> {
+        // Finite round even if producers continuously append jobs. New jobs are
+        // considered next round; IDs never return after a clear. A page result
+        // is only a hint: visit() still rechecks current writer state/custody.
+        let mut through = None;
+        let mut after = 0;
+        let mut out = Vec::new();
+        loop {
+            let page = self.call(move |db| discovery_page(db, after, through))?;
+            out.extend(page.jobs);
+            if page.last != after {
+                after = page.last;
+                // The owner is released before this callback and the next page.
+                page_finished(after);
             }
-            Ok(out)
-        })
+            if page.complete {
+                return Ok(out);
+            }
+            through = Some(page.through);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn missing_retry_jobs_with_page_hook(
+        &self,
+        page_finished: impl FnMut(i64),
+    ) -> Result<Vec<(i64, u32)>> {
+        self.discover_missing_jobs(page_finished)
     }
 
     /// Fresh admission for a new claim (before allocation): persists an
