@@ -1248,3 +1248,13 @@ Before/after VM no-core observations are not a crash-collector privacy proof.
 228 remains unmodified. The real watchdog still uses SIGABRT. Manager results
 are pending; SYSTEMD-LIFECYCLE-LAB.md records commands and result placeholders.
 CTL-011/012 stay Open. No real-host provision/start/enable is authorized.
+
+
+PR #143 signal-evidence implementation note (2026-12-10): v228 does not log
+per-process SIGTERM sends. Incomplete-stop acceptance therefore requires fixed,
+PID-scoped application signal receipts on both managers, in addition to both
+manager state/time intervals and the unchanged-deadline/no-restart checks.
+The qualification-only `shutdown_drain` fixture has a joined receiver thread
+so signal receipts remain observable while its main runtime is paused. This
+changes qualification build inputs and requires fresh gates; production signal
+handling is unchanged. See the lab's 228 incomplete-stop correction record.

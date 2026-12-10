@@ -1749,7 +1749,9 @@ while watchdog/gap/profile requirements remain unqualified.
 
 Run these on B **after other lab fixtures finish**, one fixture at a time.
 Use passing production and qualification gate directories with exactly matching
-Rust inputs (the gates rebuilt for #141/#142 can be reused: B changes no Rust).
+Rust inputs. The initial B head changed no Rust, but the signal-receipt
+correction below changes qualification Rust inputs: rebuild both gates before
+rerunning that head; #141/#142 gates no longer match it.
 No core-collector approval flag is required because no abort is intended.
 These commands retain the approved temporary 228 cgroup boundary only.
 
@@ -1774,3 +1776,34 @@ behavior. No install or enable on a real host is authorized.
 | 228 release | Pending coordinator run |
 | Modern debug | Pending coordinator run |
 | Modern release | Pending coordinator run |
+
+
+### 228 incomplete-stop signal evidence correction (2026-12-10)
+
+Run `systemd-20261210T110447Z-2af3cd56` at `7a0a5e0` had 12/15
+passing cases, all three incomplete-stop variants failing, with clean cleanup.
+The 228 journal proves both stop-timeout transitions, but omits per-process
+SIGTERM-send lines. The original assertions incorrectly required those lines.
+This is a harness evidence defect, not evidence of a missing manager signal.
+
+Both managers now require application-side, PID-scoped SIGTERM receipts with
+consecutive sequence numbers. Exactly two are required for `systemctl stop`
+(initial and FINAL_SIGTERM), and exactly one for operator/error STOPPING
+(FINAL_SIGTERM only). The final receipt must coincide with the final-sigterm
+transition; manager signal-send lines, when present, remain corroborating
+checks. Missing, duplicate, wrong-PID or out-of-order receipts fail closed.
+
+In qualification builds only, and only for the `shutdown_drain` fixture, a
+joined `lab-signal` thread runs its own Tokio signal receiver. This is needed
+because the paused main runtime cannot reliably poll its usual async receiver.
+The receiver registers before startup, acknowledges registration before proceeding,
+prints only fixed text, PID and sequence, and invokes the same idempotent
+`request_shutdown` path for every SIGTERM. It never changes the original
+shutdown deadline. Its stop flag and 25 ms receive timeout permit a bounded
+join on normal exit; there is no detached thread. Production and other fixtures
+retain the existing signal task. No new crate or API deadline is introduced.
+
+Portable tests cover journals with and without modern signal-send lines for
+all three stop origins, including missing/wrong-PID/reordered receipts. Real
+manager signal delivery still requires the coordinator's fresh-gate reruns;
+this correction is not manager qualification evidence.

@@ -125,11 +125,14 @@ class StopTimeout(unittest.TestCase):
         unit='fm-notify-1.service'
         def row(t,m):return f'[{t:.3f}] host systemd[1]: {unit}: {m}'
         rows=[row(1,'Forked /tmp/debug as 41'),row(2,'Got notification message from PID 41 (READY=1, STATUS=Ready)')]
-        if mode=='manager':rows.append(row(3,'Killing process 41 (debug) with signal SIGTERM.'))
+        if mode=='manager':
+            rows += [row(3,'Killing process 41 (debug) with signal SIGTERM.'),
+                     f'[3.005] host {unit}[41]: file-mover: lab_signal_received pid=41 signal=SIGTERM sequence=1']
         status='Stopping after service failure' if mode=='error' else 'Stopping'
         rows += [row(3.01,f'Got notification message from PID 41 (STOPPING=1, STATUS={status})'),
                  row(11.02,"State 'stop-sigterm' timed out. Skipping SIGKILL."),
                  row(11.03,'Killing process 41 (debug) with signal SIGTERM.'),
+                 f'[11.035] host {unit}[41]: file-mover: lab_signal_received pid=41 signal=SIGTERM sequence={2 if mode == "manager" else 1}',
                  row(11.04,'Changed stop-sigterm -> final-sigterm'),
                  row(19.05,"State 'final-sigterm' timed out. Skipping SIGKILL."),
                  row(19.06,"Failed with result 'timeout'.")]
@@ -140,7 +143,14 @@ class StopTimeout(unittest.TestCase):
             text=self.journal(mode)
             record=timeout_evidence(text,'fm-notify-1.service','41',mode,8)
             self.assertGreaterEqual(record['second_seconds'],8)
-            for bad in (text.replace('19.060','15.060'),text.replace('signal SIGTERM.','signal SIGABRT.',1),text.replace('as 41','as 99'),text.replace('STOPPING=1','STATUS=Only')):
+            # Real 228 journal has no per-process SIGTERM-send lines.
+            legacy='\n'.join(line for line in text.splitlines() if 'Killing process' not in line)
+            self.assertEqual(len(timeout_evidence(legacy,'fm-notify-1.service','41',mode,8)['signal_receipts']),2 if mode=='manager' else 1)
+            for bad in (text.replace('lab_signal_received','missing_receipt'),
+                        text.replace('received pid=41','received pid=99'),
+                        text.replace('sequence=1','sequence=3'),
+                        text+'\n'+text.splitlines()[-5],
+                        text.replace('19.060','15.060'),text.replace('signal SIGTERM.','signal SIGABRT.',1),text.replace('as 41','as 99'),text.replace('STOPPING=1','STATUS=Only')):
                 with self.subTest(mode=mode),self.assertRaises(AssertionError):timeout_evidence(bad,'fm-notify-1.service','41',mode,8)
 
     def test_noncrash_observation_keeps_collector_policy_unqualified_and_fails_closed(self):

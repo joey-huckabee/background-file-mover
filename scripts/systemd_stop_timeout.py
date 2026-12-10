@@ -57,7 +57,11 @@ def timeout_evidence(text, unit, pid, mode, seconds):
     """Exact invocation journal, including both no-SIGKILL timeout intervals."""
     active = None
     rows = []
+    received = []
     for line in text.splitlines():
+        receipt = re.fullmatch(r'\[\s*([0-9]+\.[0-9]+)\] \S+ '+re.escape(unit)+r'\['+str(pid)+r'\]: file-mover: lab_signal_received pid='+str(pid)+r' signal=SIGTERM sequence=([1-9][0-9]*)',line)
+        if receipt:
+            received.append((float(receipt[1]),int(receipt[2]),line))
         match = re.search(r'\bsystemd\[1\]: '+re.escape(unit)+r': (.*)$',line)
         if not match: continue
         message = match[1]
@@ -77,15 +81,22 @@ def timeout_evidence(text, unit, pid, mode, seconds):
     terms = [r for r in rows if re.search(r'(?:Killing process '+str(pid)+r' .*signal SIGTERM|Sent signal SIGTERM.*process '+str(pid)+r'\b|Sending SIGTERM.*process '+str(pid)+r'\b)',r[1])]
     first_timeout = [r for r in rows if re.search(r"State '?stop-sigterm'? timed out",r[1])]
     assert len(first_timeout) == 1, 'missing first stop timeout transition'
-    initial = [r for r in terms if r[0] < first_timeout[0][0]]
-    assert len(initial) == (1 if mode == 'manager' else 0), 'wrong initial SIGTERM count for stop origin'
-    # State logging and sending are adjacent instructions; either may be first.
-    final_terms = [r for r in terms if r not in initial]
-    assert len(final_terms) == 1 and abs(final_terms[0][0]-final[0][0]) < 1, 'missing final cgroup SIGTERM to original PID'
+    # v228 omits signal-send journal lines. Require actual application receipts
+    # on BOTH managers, from the qualification receiver that remains live while
+    # the main runtime is paused. Journal state transitions alone prove no signal.
+    expected_count = 2 if mode == 'manager' else 1
+    assert [r[1] for r in received] == list(range(1,expected_count+1)), 'missing/duplicate/out-of-order application SIGTERM receipts'
+    initial = [r for r in received if r[0] < first_timeout[0][0]]
+    assert len(initial) == (1 if mode == 'manager' else 0), 'wrong received initial SIGTERM count for stop origin'
+    final_terms = [r for r in received if r not in initial]
+    assert len(final_terms) == 1 and abs(final_terms[0][0]-final[0][0]) < 1, 'missing received final cgroup SIGTERM to original PID'
+    # If a manager also logs sends, they must agree with actual delivery.
+    assert len(terms) in (0,expected_count), 'partial/unexpected manager SIGTERM send evidence'
     origin = initial[0][0] if mode == 'manager' else stopping[0][0]
     assert final[0][0]-origin >= seconds-.25, 'first manager timeout too early'
     assert failed[0][0]-final[0][0] >= seconds-.25, 'second manager timeout too early'
-    return dict(mode=mode,stopping=stopping[0][2],final_sigterm=final_terms[0][2],
+    return dict(mode=mode,stopping=stopping[0][2],final_sigterm=final_terms[0][2],signal_receipts=[r[2] for r in received],
+                manager_signal_lines=[r[2] for r in terms],
                 final_transition=final[0][2],timeout_result=failed[0][2],
                 first_seconds=final[0][0]-origin,second_seconds=failed[0][0]-final[0][0])
 
