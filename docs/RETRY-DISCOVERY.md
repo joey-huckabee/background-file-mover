@@ -178,8 +178,10 @@ checks incomplete/pending cancellation skips and busy refusal, injects failure
 after claim/reservation deletion, proves rollback restores the recovery hint,
 and then proves successful eligible clear removes all job linkage together.
 These are DB-only tests, not new filesystem-deletion evidence; existing startup
-validation and custody behavior are unchanged. Coordinator execution of this
-follow-up is pending; the accepted 8fd63a9c results above do not include it.
+validation and custody behavior are unchanged. At **1a6cd22** (including the
+coordinator's cargo fmt and `expect_err` clippy fix), the coordinator reports the
+full mover-store suite **130 passed, 0 failed, 3 ignored**, with **clippy clean**.
+These follow-up results are separate from the accepted 8fd63a9c results above.
 
 Reproduce both controls locally with the gate SQLite flags:
 
