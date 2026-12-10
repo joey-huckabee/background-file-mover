@@ -32,6 +32,28 @@ they do not substitute for the upcoming real-manager acceptance.
 A diagnostic recovery after the first 503 still cannot turn a failed case into
 a pass. No harness behavior changed in this merge/update.
 
+## First post-#142 manager rerun: harness body correction
+
+228 debug `systemd-20261210T102152Z-109e64a2` at #141 20c1f8e3 used passing
+gates `20261210T095231Z-702b2308` (production) and
+`20261210T090343Z-9069bd12-nfs-qualification`. It again passed 12/14 cases,
+but both history cases now passed login and confirmation. The first clear POST
+(sequence 3, jobs 1–32) returned 400 `invalid_selection` in about 0.9 s. Cleanup
+was clean. One large-state startup reported preflight 84.190148 s, writer full
+validation 60.880908 s and reader open 0.020089 s.
+
+This is a confirmed **harness request-shape defect**, distinct from the fixed
+writer starvation. `admin.rs::clear_history` calls `retry_context::selection`,
+which strictly deserializes `JobSelection.job_ids` as `Vec<i64>` (JSON integers),
+before checking the confirmation proof. Existing admin TLS tests send
+`{"job_ids":[1]}`. The harness incorrectly converted each selected ID to a JSON
+string. It now sends integers, preserving their exact order and the same signed
+confirmation/header. A regression exercises the helper actually used by the
+POST, including a 32-ID batch, final singleton, duplicate IDs and maximum i64.
+No product code, contract, deadline, failure assertion, display poll or
+measurement-only probe changed. The original Rust gates are reusable; the next
+228 debug manager run remains pending. #143's simultaneous work is untouched.
+
 ## Original investigation (historical)
 
 The coordinator's 228 debug run `systemd-20261208T152946Z-e8d19949` passed 12/14

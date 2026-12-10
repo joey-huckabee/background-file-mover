@@ -1258,6 +1258,26 @@ class Acceptance(unittest.TestCase):
                 confirmation_with_measurement(strict,'fixture',[1],[entry],result,0)
             self.assertEqual(result,{})
 
+    def test_actual_history_clear_request_uses_integer_selection_and_confirmation(self):
+        from systemd_history import clear_history, clear_batches
+        for ids in (next(clear_batches()),[10000],[(1<<63)-1], [1,1,2]):
+            calls=[]
+            def request(method,path,data,proof,**kwargs):
+                # Round-trip the exact data the real private request JSON-encodes.
+                wire=json.dumps(data).encode()
+                decoded=json.loads(wire)
+                self.assertEqual(set(decoded),{'job_ids'})
+                self.assertEqual(decoded['job_ids'],ids)
+                self.assertTrue(all(type(i) is int and 0<i<(1<<63) for i in decoded['job_ids']))
+                self.assertEqual((method,path),('POST','/api/v2/admin/jobs/clear-history'))
+                self.assertEqual(proof,'PRIVATE_CONFIRMATION')
+                self.assertEqual(kwargs,dict(witness=True,selection=ids))
+                self.assertNotIn(b'PRIVATE_CONFIRMATION',wire)
+                calls.append(True)
+                return {'cleared_count':len(set(ids))}
+            self.assertEqual(clear_history(request,ids,'PRIVATE_CONFIRMATION'),{'cleared_count':len(set(ids))})
+            self.assertEqual(calls,[True])
+
     def test_history_clear_selection_is_batched_not_one_10000_id_request(self):
         from systemd_history import clear_batches
         batches=list(clear_batches())

@@ -23,6 +23,13 @@ def clear_batches(jobs=JOBS):
         yield list(range(first, min(jobs+1, first+CLEAR_BATCH)))
 
 
+def clear_history(request, ids, proof):
+    # Admin JobSelection uses JSON integer i64 IDs, unlike the producer/status
+    # wire's string job IDs. Match retry_context::selection and the TLS tests.
+    return request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': ids},
+                   proof, witness=True, selection=ids)
+
+
 def safe_error_code(body):
     # Never echo an arbitrary response string, even if it looks like an identifier.
     allowed = {'storage_unavailable', 'service_busy', 'service_stopping',
@@ -433,8 +440,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                     '/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+query, ids,
                     c.result['history_admin_requests'], c.result, ready_observed, checkpoint)
                 began = time.monotonic()
-                result = request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': list(map(str, ids))},
-                                 confirmation['confirmation']['token'], witness=True, selection=ids)
+                result = clear_history(request, ids, confirmation['confirmation']['token'])
                 assert result['cleared_count'] == len(ids), 'online clear skipped history'
                 cleared += result['cleared_count']
                 latencies.append(time.monotonic()-began)
