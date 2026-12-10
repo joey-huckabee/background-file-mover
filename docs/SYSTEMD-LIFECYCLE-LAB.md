@@ -1770,12 +1770,31 @@ minutes per profile for the new stop-origin cases; allow the full existing
 matrix runtime and cleanup margin. Ordinary SLES CI does not qualify manager
 behavior. No install or enable on a real host is authorized.
 
-| Pinned manager / profile | Stop policy / incomplete-stop acceptance |
-| --- | --- |
-| 228 debug | Pending coordinator run |
-| 228 release | Pending coordinator run |
-| Modern debug | Pending coordinator run |
-| Modern release | Pending coordinator run |
+| Pinned manager / profile | Run ID suffix (coordinator supplied) | Stop policy / incomplete-stop acceptance |
+| --- | --- | --- |
+| 228 debug | `b98b3fee` | PARTIAL, 15/15 pass |
+| 228 release | `94aaca06` | PARTIAL, 15/15 pass |
+| Modern debug | `bb89a806` | PARTIAL, 15/15 pass |
+| Modern release | `851ab671` | PARTIAL, 15/15 pass |
+
+Coordinator-reported on 2026-12-10 at head `68a2708`, using production gate
+`20261210T161723Z-f1687ecd` and qualification gate
+`20261210T164633Z-486fdd8a-nfs-qualification`. Only the supplied run ID suffixes
+are reproduced here; timestamps/full report-directory names are not inferred.
+All four profiles passed all three incomplete-stop origins. The modern journal
+showed stop-sigterm timeout, transition to final-sigterm, then failure with
+Result=timeout and **no SIGABRT**, as required. The passing cases also enforce
+signal receipts, original-deadline preservation, no restart while the old
+process remains, contender exclusion/recovery and no-crash observations.
+
+These results replace the pending B profile rows; the earlier failed 228 run
+below remains historical evidence. All four runs remain **PARTIAL by design**:
+deliberate watchdog-abort qualification and target core privacy remain open,
+as does `SD-GAP-TLS-ADMIN-SUITES`. This B branch still inherits the deferred
+history case; #141's restored strict history acceptance is being run separately
+and must be integrated normally before combined acceptance. No full
+qualification, real-host installation or deployment approval is claimed.
+CTL-011/012 remain Open.
 
 
 ### 228 incomplete-stop signal evidence correction (2026-12-10)
@@ -1804,6 +1823,6 @@ join on normal exit; there is no detached thread. Production and other fixtures
 retain the existing signal task. No new crate or API deadline is introduced.
 
 Portable tests cover journals with and without modern signal-send lines for
-all three stop origins, including missing/wrong-PID/reordered receipts. Real
-manager signal delivery still requires the coordinator's fresh-gate reruns;
-this correction is not manager qualification evidence.
+all three stop origins, including missing/wrong-PID/reordered receipts. The fresh-gate
+manager reruns at `68a2708` are recorded in the four-profile table above.
+The portable tests alone are not manager qualification evidence.

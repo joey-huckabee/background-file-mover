@@ -1245,8 +1245,11 @@ operator/manager/error incomplete-stop cases require both timeout intervals,
 final SIGTERM, no new deadline, Result=timeout, retained custody, no automatic
 restart, version-specific manual contender exclusion and explicit recovery.
 Before/after VM no-core observations are not a crash-collector privacy proof.
-228 remains unmodified. The real watchdog still uses SIGABRT. Manager results
-are pending; SYSTEMD-LIFECYCLE-LAB.md records commands and result placeholders.
+228 remains unmodified. The real watchdog still uses SIGABRT. The coordinator reports all four manager/profile runs at `68a2708` passing
+15/15 with PARTIAL status; SYSTEMD-LIFECYCLE-LAB.md records the run suffixes,
+matching gate IDs and limits. Modern stop timeout reached final-sigterm and
+Result=timeout without SIGABRT. Deliberate watchdog-abort, target core privacy,
+the TLS/admin coverage gap and combined history acceptance remain open.
 CTL-011/012 stay Open. No real-host provision/start/enable is authorized.
 
 
@@ -1258,3 +1261,13 @@ The qualification-only `shutdown_drain` fixture has a joined receiver thread
 so signal receipts remain observable while its main runtime is paused. This
 changes qualification build inputs and requires fresh gates; production signal
 handling is unchanged. See the lab's 228 incomplete-stop correction record.
+
+
+B acceptance record (2026-12-10): the four coordinator-reported runs at
+`68a2708` are 228 debug `b98b3fee`, 228 release `94aaca06`, modern debug
+`bb89a806`, modern release `851ab671`, each PARTIAL 15/15. Gates:
+production `20261210T161723Z-f1687ecd`, qualification
+`20261210T164633Z-486fdd8a-nfs-qualification`. These establish the tested
+non-crash stop-timeout behavior on the two pinned lab profiles, not a production
+core-privacy policy or full watchdog qualification. No real-host changes were
+authorized by these runs. CTL-011/012 remain Open.
