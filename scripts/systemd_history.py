@@ -47,7 +47,10 @@ def direct_local_mounts(text, paths):
         assert split >= 6 and len(fields) >= split+4, 'malformed history service mountinfo'
         mounts.append(dict(device=fields[2],root=unescape(fields[3]),
                            mount=unescape(fields[4]),filesystem=fields[split+1]))
-    assert mounts and any(m['mount']=='/' for m in mounts), 'history service root mount missing'
+    # chroot into a non-mount directory may omit the enclosing filesystem's
+    # mount point entirely. Like ingress_local, check every visible ancestor;
+    # do not invent a '/' record or require one the kernel does not expose.
+    assert mounts, 'history service mount inventory empty'
     result = {}
     for path in paths:
         assert path.startswith('/') and '..' not in PurePosixPath(path).parts, 'invalid fixture endpoint path'
@@ -58,6 +61,33 @@ def direct_local_mounts(text, paths):
             assert sum(m['device']==mount['device'] and m['root']==mount['root'] for m in mounts)==1, 'history endpoint filesystem has a mount alias'
         result[path] = selected
     return result
+
+
+MOUNTINFO_READ_LIMIT = 4*1024*1024
+MOUNTINFO_EVIDENCE_LIMIT = 16*1024
+
+
+def record_service_mounts(result, pid, inventory, paths):
+    # Preserve diagnostics BEFORE validation, including an assertion failure.
+    # /proc mountinfo contains fixture mount names, not credentials or payload.
+    raw = inventory.encode('utf-8')
+    limit = MOUNTINFO_EVIDENCE_LIMIT
+    entry = dict(pid=str(pid), source=f'/proc/{pid}/mountinfo',
+                 read_limit_bytes=MOUNTINFO_READ_LIMIT, observed_bytes=len(raw),
+                 capture_limit_bytes=limit, truncated=len(raw)>limit, passed=False,
+                 scope='read-only service mountinfo; chroot-external mounts may be omitted')
+    if len(raw) <= limit:
+        entry['mountinfo'] = inventory
+    else:
+        entry.update(mountinfo_prefix=raw[:limit//2].decode('utf-8',errors='ignore'),
+                     mountinfo_suffix=raw[-limit//2:].decode('utf-8',errors='ignore'))
+    result.setdefault('history_mount_observations',[]).append(entry)
+    assert len(raw) <= MOUNTINFO_READ_LIMIT, 'history service mount inventory exceeds product bound'
+    layout = direct_local_mounts(inventory,paths)
+    entry.update(passed=True,visible_root_entry=any(line.split()[4]=='/' for line in inventory.splitlines()),
+                 paths_without_visible_ancestor=[path for path,mounts in layout.items() if not mounts])
+    result.setdefault('history_endpoint_mounts',[]).append(dict(pid=str(pid),paths=layout))
+    return layout
 
 
 def safe_error_code(body):
@@ -329,9 +359,8 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     c.config = public
     def start_with_layout(case):
         pid = start(case)
-        inventory = execute(f'cat /proc/{pid}/mountinfo', '1000:1000').stdout
-        layout = direct_local_mounts(inventory,[operator+'/api.sock',account,creds])
-        case.result.setdefault('history_endpoint_mounts',[]).append(dict(pid=pid,paths=layout))
+        inventory = execute(f'head -c {MOUNTINFO_READ_LIMIT+1} /proc/{pid}/mountinfo', '1000:1000').stdout
+        record_service_mounts(case.result,pid,inventory,[operator+'/api.sock',account,creds])
         return pid
     # Drain RO inspection residue while the state is still empty, without
     # weakening the absent-sidecar checks on any later copy/replacement.

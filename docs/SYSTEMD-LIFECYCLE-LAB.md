@@ -1829,3 +1829,47 @@ Modern debug/release reruns of this correction remain pending. Use the same
 commands and the same matching #141 gates; this correction is Python/docs only.
 The 1,200 s bound, startup /proc samples, strict clear and authenticated admin
 display polling, and measurement-only availability probe are unchanged.
+
+
+### #141 chroot-visible mount evidence correction (2026-12-10)
+
+Modern debug run `systemd-20261210T153637Z-2b42e097` at `948d355`
+passed 12/14 cases. Both history cases reached the new fixture-only mount
+assertion at empty-state-writer-close. **The empty-state product startup had
+succeeded**: `start()` had already confirmed READY, health and service identity.
+The large dataset had not yet been populated/started in these cases. This does
+not prove large-history acceptance on modern.
+
+The added requirement for an explicit `/` mountinfo record was wrong. Linux
+[mountinfo](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+reports mount points relative to the process root and omits mounts outside a
+chroot. A chroot into a directory which is not a mount point need not expose
+its enclosing filesystem's mount point. The prior failed run did not preserve
+the raw inventory; the traceback establishes absence of a visible `/` entry,
+not the rest of its contents. New captures will make that layout inspectable.
+
+The corrected fixture mirrors `ingress_local`/`ingress_unaliased` in
+`mover-fs/src/instance.rs`: parse the nonempty visible inventory, check **every
+visible ancestor** of each configured endpoint, reject subdirectory-bind roots,
+aliases, nonlocal filesystem kinds and a path that is itself a mount point.
+It requires no invented root record. A path with no visible ancestor is recorded
+explicitly in `paths_without_visible_ancestor`; this is the same mount-inventory
+case the product accepts. Product startup remains mandatory, including its
+named directory owner/group/mode and final local-filesystem checks in
+`mover-fs/src/ingress.rs::directory`, plus account/credential safety checks.
+No product mount rule or startup refusal changes.
+
+Each start now reads at most 4 MiB + one sentinel byte from the actual PID's
+mountinfo and refuses an inventory larger than the product's 4 MiB limit.
+Before validation it saves `history_mount_observations`: PID, source path,
+observed size, capture limits and truncation status, and at most 16 KiB of raw
+text (whole if small, otherwise prefix/suffix). This remains in a failed case
+result, including parse/ancestry failures. Passing entries also record whether
+a visible `/` entry exists and which endpoint paths lack a visible ancestor.
+Tests cover chroots with no visible root, unsafe visible ancestors in that
+layout, and bounded diagnostics preserved on failure.
+
+This Python/docs-only correction leaves the supplied #141 gates reusable.
+Modern debug/release acceptance reruns remain pending; the 1,200 s startup bound,
+strict admin/display checks, prepared-mount settings and 228 unit rendering
+remain unchanged.

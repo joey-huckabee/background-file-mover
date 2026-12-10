@@ -177,7 +177,7 @@ class Acceptance(unittest.TestCase):
         from systemd_history import exercise
         account = []
         def execute(script, *args, **kwargs):
-            if script=='cat /proc/41/mountinfo':
+            if script=='head -c 4194305 /proc/41/mountinfo':
                 return SimpleNamespace(stdout='1 0 0:1 / / rw - overlay overlay rw\n',returncode=0)
             return SimpleNamespace(stdout=json.dumps({'phase':'NoActiveOwner'}),returncode=0)
         def private(script, payload, **kwargs):
@@ -1286,6 +1286,48 @@ class Acceptance(unittest.TestCase):
         # A safe nested mount cannot hide an unsafe ancestor root.
         unsafe=direct.replace('0:1 / /','0:1 /sles /')+'3 1 0:3 / /tmp/local rw - tmpfs tmpfs rw\n'
         with self.assertRaises(AssertionError):direct_local_mounts(unsafe,paths)
+
+    def test_history_chroot_without_visible_root_checks_all_remaining_mounts(self):
+        from systemd_history import direct_local_mounts, record_service_mounts
+        # proc/dev/notify remain visible, but the enclosing '/' mount point is
+        # outside this chroot. Match the product's visible-ancestor semantics.
+        text=('2 1 0:2 / /proc rw - proc proc rw\n'
+              '3 1 0:3 / /dev rw - tmpfs tmpfs rw\n'
+              '4 1 0:4 /notify /run/systemd/notify rw - tmpfs tmpfs rw\n')
+        paths=['/tmp/local/fixture/operator/api.sock','/tmp/local/fixture/account']
+        self.assertEqual(direct_local_mounts(text,paths),dict.fromkeys(paths,[]))
+        result={}
+        record_service_mounts(result,'41',text,paths)
+        observed=result['history_mount_observations'][0]
+        self.assertTrue(observed['passed'])
+        self.assertFalse(observed['visible_root_entry'])
+        self.assertEqual(observed['paths_without_visible_ancestor'],paths)
+        self.assertEqual(observed['mountinfo'],text)
+        # No '/' entry does NOT excuse unsafe visible ancestor mounts.
+        for extra in ('5 1 0:5 /subdir /tmp/local rw - tmpfs tmpfs rw\n',
+                      '5 1 0:5 / /tmp/local rw - nfs server rw\n',
+                      '5 1 0:5 / /tmp/local rw - tmpfs tmpfs rw\n6 1 0:5 / /alias rw - tmpfs tmpfs rw\n',
+                      '5 1 0:5 / /tmp/local/fixture/operator/api.sock rw - tmpfs tmpfs rw\n'):
+            result={}
+            with self.subTest(extra=extra),self.assertRaises(AssertionError):
+                record_service_mounts(result,'41',text+extra,paths)
+            self.assertFalse(result['history_mount_observations'][0]['passed'])
+            self.assertEqual(result['history_mount_observations'][0]['mountinfo'],text+extra)
+
+    def test_history_mount_failure_capture_and_read_are_bounded(self):
+        from systemd_history import record_service_mounts, MOUNTINFO_READ_LIMIT, MOUNTINFO_EVIDENCE_LIMIT
+        text='1 0 0:1 /sles / rw - overlay overlay rw\n'
+        for size in (0,MOUNTINFO_READ_LIMIT):
+            result={}
+            inventory=text+'x'*size
+            with self.assertRaises(AssertionError):record_service_mounts(result,'41',inventory,['/tmp/socket'])
+            entry=result['history_mount_observations'][0]
+            capture=''.join(entry.get(key,'') for key in ('mountinfo','mountinfo_prefix','mountinfo_suffix'))
+            self.assertLessEqual(len(capture.encode()),MOUNTINFO_EVIDENCE_LIMIT)
+            self.assertEqual(entry['source'],'/proc/41/mountinfo')
+            self.assertEqual(entry['observed_bytes'],len(inventory))
+            self.assertEqual(entry['truncated'],size>0)
+            self.assertFalse(entry['passed'])
 
     def test_actual_history_clear_request_uses_integer_selection_and_confirmation(self):
         from systemd_history import clear_history, clear_batches
