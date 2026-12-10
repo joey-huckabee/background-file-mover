@@ -29,36 +29,54 @@ impl Receiver {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let (ready, started) = mpsc::sync_channel(1);
-        let thread = std::thread::Builder::new().name("lab-signal".into()).spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    let _ = ready.send(Err(error));
-                    return;
-                }
-            };
-            runtime.block_on(async {
-                let mut signals = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                    Ok(signals) => signals,
-                    Err(error) => { let _ = ready.send(Err(error)); return; }
-                };
-                if ready.send(Ok(())).is_err() { return; }
-                let mut sequence = 0;
-                while !stopping.load(Ordering::Acquire) {
-                    match tokio::time::timeout(Duration::from_millis(25), signals.recv()).await {
-                        Ok(Some(())) => {
-                            sequence += 1;
-                            eprintln!("{}", receipt(std::process::id(), sequence));
-                            lifecycle.request_shutdown();
-                        }
-                        Ok(None) => break,
-                        Err(_) => {}
+        let thread = std::thread::Builder::new()
+            .name("lab-signal".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
                     }
-                }
-            });
-        })?;
-        let receiver = Self { stop, thread: Some(thread) };
-        started.recv().map_err(|_| std::io::Error::other("qualification signal receiver exited"))??;
+                };
+                runtime.block_on(async {
+                    let mut signals = match tokio::signal::unix::signal(
+                        tokio::signal::unix::SignalKind::terminate(),
+                    ) {
+                        Ok(signals) => signals,
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                            return;
+                        }
+                    };
+                    if ready.send(Ok(())).is_err() {
+                        return;
+                    }
+                    let mut sequence = 0;
+                    while !stopping.load(Ordering::Acquire) {
+                        match tokio::time::timeout(Duration::from_millis(25), signals.recv()).await
+                        {
+                            Ok(Some(())) => {
+                                sequence += 1;
+                                eprintln!("{}", receipt(std::process::id(), sequence));
+                                lifecycle.request_shutdown();
+                            }
+                            Ok(None) => break,
+                            Err(_) => {}
+                        }
+                    }
+                });
+            })?;
+        let receiver = Self {
+            stop,
+            thread: Some(thread),
+        };
+        started
+            .recv()
+            .map_err(|_| std::io::Error::other("qualification signal receiver exited"))??;
         Ok(Some(receiver))
     }
 }
@@ -67,7 +85,9 @@ impl Drop for Receiver {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            thread.join().expect("qualification signal receiver panicked");
+            thread
+                .join()
+                .expect("qualification signal receiver panicked");
         }
     }
 }
@@ -76,6 +96,9 @@ impl Drop for Receiver {
 mod tests {
     #[test]
     fn receipt_is_fixed_and_pid_scoped() {
-        assert_eq!(super::receipt(41, 2), "file-mover: lab_signal_received pid=41 signal=SIGTERM sequence=2");
+        assert_eq!(
+            super::receipt(41, 2),
+            "file-mover: lab_signal_received pid=41 signal=SIGTERM sequence=2"
+        );
     }
 }
