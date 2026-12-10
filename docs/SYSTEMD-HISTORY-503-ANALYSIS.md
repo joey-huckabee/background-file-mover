@@ -2,7 +2,9 @@
 
 Status, 2026-12-10: the retry-discovery product cause is fixed by **#142**,
 merged in main **efc1ab2** and merged normally into #141. Strict large-history
-manager acceptance is **awaiting fresh 228/modern debug/release runs**, not waived.
+manager acceptance now **passes on all four pinned manager/profile runs**,
+with PARTIAL status for the remaining watchdog-abort and TLS/admin coverage
+gaps. The exact heads, run IDs and limits are recorded below.
 The investigation below preserves the earlier observations and hypotheses;
 the proposed retry-discovery fix is now delivered, not awaiting implementation.
 
@@ -25,7 +27,7 @@ discovery / queued scope / queued accept improved from **24.9 s / 24.9 s /
 25.1 s** to **0.58 s / 1.6 ms / 93 ms**; optimized typed loads were **0**.
 Debug optimized results were **1.28 s / 4.0 ms / 83 ms**, also zero typed loads.
 These store-only measurements explain the original writer deadline exposure;
-they do not substitute for the upcoming real-manager acceptance.
+they do not substitute for the real-manager acceptance now recorded below.
 
 #141 retains the exact strict confirmation/display/clear assertions, the
 1,200 s startup bound, /proc sampling and measurement-only availability probe.
@@ -52,7 +54,8 @@ confirmation/header. A regression exercises the helper actually used by the
 POST, including a 32-ID batch, final singleton, duplicate IDs and maximum i64.
 No product code, contract, deadline, failure assertion, display poll or
 measurement-only probe changed. The original Rust gates are reusable; the next
-228 debug manager run remains pending. #143's simultaneous work is untouched.
+228 debug manager run was pending at that point; the passing rerun is recorded
+below. #143's simultaneous work was untouched.
 
 ## Original investigation (historical)
 
@@ -247,5 +250,38 @@ mounts, suppresses modern's redundant API/log-socket mounts for history units
 only, verifies the effective settings, and records actual service mount ancestry
 for socket/account/credentials on both managers. Details and result IDs are in
 SYSTEMD-LIFECYCLE-LAB.md. No product safety check or strict history assertion
-is relaxed. Modern reruns are pending; the supplied modern release outcome is
-not yet known.
+is relaxed. Modern reruns were pending at that point; the final passing runs
+are recorded below. Earlier failed results remain historical evidence.
+
+
+## Final #141 manager results (coordinator, 2026-12-10)
+
+| Manager/profile | Harness head | Run | Result |
+| --- | --- | --- | --- |
+| 228 debug | `fd80c8d` | `systemd-20261210T114156Z-1ea3bfe9` | PARTIAL, 14/14 pass; large-history passed at both points |
+| 228 release | `fd80c8d` | `systemd-20261210T130553Z-b623b3da` | PARTIAL, 14/14 pass; large-history passed at both points |
+| Modern debug | `8446757` | `systemd-20261210T202822Z-1704c05e` | PARTIAL, 14/14 pass; large-history passed at both points |
+| Modern release | `8446757` | `systemd-20261210T215649Z-d7f5e8b4` | PARTIAL, 14/14 pass; large-history passed at both points |
+
+All used passing production gate `20261210T095231Z-702b2308` and qualification
+gate `20261210T090343Z-9069bd12-nfs-qualification`, built on main `efc1ab2`.
+Subsequent #141 changes were harness/docs only. The 228 runs remain attributed
+to `fd80c8d`, not relabelled as `8446757`: `948d355` changed the modern history
+unit layout and added mount evidence; `8446757` corrected that evidence check
+for chroots and bounded its capture. **228 unit rendering was unchanged**.
+The revised shared mount-evidence checker was not rerun on 228 by these records.
+
+Reported debug history metrics were approximately **84 s preflight**, **61 s
+writer full validation**, and **628 admin requests with no failures**. These
+runs passed the strict startup/confirmation/clear and authenticated admin
+HTTPS display-poll assertions; no measurement-only retry was credited as a pass.
+The startup bound remains 1,200 s. The product cause and subsequent harness
+defects are resolved for this tested matrix; earlier failed observations remain
+preserved, and a large genuinely unfinished backlog still has the cost described
+in RETRY-DISCOVERY.md.
+
+Every run remains PARTIAL: watchdog-abort qualification and
+`SD-GAP-TLS-ADMIN-SUITES` remain open. No production core-privacy, watchdog
+enablement, full qualification or deployment approval follows. #143 remains a
+separate branch; after #141 merges, merge main into #143 normally and rerun the
+combined harness as directed by the coordinator.

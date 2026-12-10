@@ -1238,4 +1238,10 @@ History is mandatory on both managers and all selected profiles/artifacts and
 vanishes from the PARTIAL headline only because it executed and passed. Abort
 exclusions and every remaining coverage-gap ID still prevent qualification.
 [Updated run commands/counts/evidence](SYSTEMD-LIFECYCLE-LAB.md#a2--restored-10k256-acceptance-after-140).
-Actual manager reruns remain pending. B/C are not implemented in this slice.
+The coordinator reports #141 large-history passed on 228 and modern,
+debug and release: each matrix PARTIAL 14/14. The 228 runs were at `fd80c8d`;
+modern runs were at `8446757`. Later layout changes left 228 rendering unchanged.
+See SYSTEMD-LIFECYCLE-LAB.md's final #141 acceptance record for exact run/gate
+IDs and limits. Watchdog abort and SD-GAP-TLS-ADMIN-SUITES remain open; these
+results grant no full qualification or deployment approval. B/C remain separate
+PRs; #143 needs current main merged normally after #141 merges.

@@ -1713,7 +1713,8 @@ SD-HISTORY-DEFER-20261204 exclusion for **new runs only**. Every selected profil
 and both production/qualification artifacts must execute and pass large-history
 on 228 and modern. Missing/failed history or an obsolete not_run entry fails
 matrix accounting. Old partial/failed reports and the original deferral decision
-are preserved as history. No new real-manager result is claimed here.
+are preserved as history. The final four-profile #141 results are recorded
+in the acceptance record below.
 
 History now uses the authenticated admin display poll described above, alongside
 the original 32-job action batches, writer freshness witnesses, startup/reader
@@ -1734,10 +1735,13 @@ watchdog activation/deployment approval. Full-history results await review.
 
 ### Run commands — PowerShell, sequential fixtures
 
-Set `$ProductionGate` and `$QualificationGate` to the **passing #140** production
-and nfs-qualification validation directories. #139 binaries lack the startup
-fix and are not usable. This follow-up changes no Rust, so those #140 gated
-artifacts are reusable; the runner still compares every Rust archive input and
+Set `$ProductionGate` and `$QualificationGate` to passing production and
+nfs-qualification directories matching main **efc1ab2** (both startup #140 and
+retry-discovery #142 fixes). The final runs below used production
+`20261210T095231Z-702b2308` and qualification
+`20261210T090343Z-9069bd12-nfs-qualification`. #139 binaries lack the startup
+fix; pre-#142 artifacts lack the retry-discovery fix. This follow-up changes no
+Rust, so the matching gated artifacts are reusable; the runner still compares every Rust archive input and
 refuses stale sources. Use the existing pinned manager images. No core-approval
 flag is needed while abort cases are excluded. Run one fixture at a time,
 especially the 228 legacy hierarchy; use separate profile invocations to keep
@@ -1825,7 +1829,8 @@ subdirectory roots or device/root aliases. The service's own checks remain the
 primary startup guard. Portable tests reject the observed modern layout and
 prove a nested safe mount cannot hide an unsafe ancestor root.
 
-Modern debug/release reruns of this correction remain pending. Use the same
+Modern debug/release reruns were pending at this correction; see the final
+passing acceptance record below. Use the same
 commands and the same matching #141 gates; this correction is Python/docs only.
 The 1,200 s bound, startup /proc samples, strict clear and authenticated admin
 display polling, and measurement-only availability probe are unchanged.
@@ -1870,6 +1875,47 @@ Tests cover chroots with no visible root, unsafe visible ancestors in that
 layout, and bounded diagnostics preserved on failure.
 
 This Python/docs-only correction leaves the supplied #141 gates reusable.
-Modern debug/release acceptance reruns remain pending; the 1,200 s startup bound,
+Modern debug/release acceptance reruns subsequently passed as recorded below;
+the 1,200 s startup bound,
 strict admin/display checks, prepared-mount settings and 228 unit rendering
 remain unchanged.
+
+
+### #141 final four-profile acceptance record (2026-12-10)
+
+The coordinator reports **large-history passing on both points in all four
+manager/profile runs**. All ordinary cases passed; all matrices remain PARTIAL.
+
+| Pinned manager/profile | Harness head actually run | Run directory | Result |
+| --- | --- | --- | --- |
+| 228 debug | `fd80c8d` | `systemd-20261210T114156Z-1ea3bfe9` | PARTIAL, 14/14 pass |
+| 228 release | `fd80c8d` | `systemd-20261210T130553Z-b623b3da` | PARTIAL, 14/14 pass |
+| Modern debug | `8446757` | `systemd-20261210T202822Z-1704c05e` | PARTIAL, 14/14 pass |
+| Modern release | `8446757` | `systemd-20261210T215649Z-d7f5e8b4` | PARTIAL, 14/14 pass |
+
+Both matching gates PASSED on main `efc1ab2`: production
+`20261210T095231Z-702b2308`, qualification
+`20261210T090343Z-9069bd12-nfs-qualification`. #141 changed only harness/docs
+after that Rust baseline. The 228 runs were at `fd80c8d`; `948d355`/
+`8446757` corrected modern history layout and mount evidence without changing
+228 unit rendering. These records do not claim the later shared mount-evidence
+check itself was rerun on 228.
+
+Reported debug history results: preflight about **84 s**, writer validation
+about **61 s**, **628 admin requests, no failures**. Strict confirmation/clear,
+authenticated admin HTTPS display polling, writer witnesses and the rest of
+SD-WD-HISTORY-10K256 passed; a later measurement-only success could not satisfy
+them. The 1,200 s startup bound and bounded /proc samples remain unchanged.
+The earlier request-body, modern mount-layout and extra root-entry-check failures
+above are superseded, not erased or counted as passing evidence.
+
+Remaining exclusions are deliberate watchdog abort and
+`SD-GAP-TLS-ADMIN-SUITES` (plus the declared unselected-profile accounting within
+each single-profile report). Large-history is no longer an outstanding exclusion
+in these passing runs. All four results are PARTIAL, not full watchdog/core
+privacy qualification, activation or deployment approval. CTL-011/012 stay Open.
+
+#143's separate stop-timeout harness touches some of these same files. After
+#141 merges, merge current main **into** #143 normally, without rebase/force-push;
+the coordinator will select the needed combined reruns. This docs-only evidence
+commit changes neither harness behavior nor the tested Rust inputs.
