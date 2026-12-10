@@ -1,8 +1,38 @@
 # Large-history confirmation 503 investigation
 
-Status: code-path analysis and diagnostic harness update, 2026-12-08. No product
-change; the failing run did not capture the response error code, so its precise
-cause remains unconfirmed. Large-history acceptance remains failed, not waived.
+Status, 2026-12-10: the retry-discovery product cause is fixed by **#142**,
+merged in main **efc1ab2** and merged normally into #141. Strict large-history
+manager acceptance is **awaiting fresh 228/modern debug/release runs**, not waived.
+The investigation below preserves the earlier observations and hypotheses;
+the proposed retry-discovery fix is now delivered, not awaiting implementation.
+
+## Resolution and measured results
+
+The writer reconstructed every claim-bearing job before excluding completed
+handoffs, then rescheduled discovery from pass start. #142 filters settled
+history with the authoritative reservation ledger, yields between bounded
+32-header pages, schedules idle discovery from pass end, removes redundant
+writer queue turns, and checks per-job due time at dispatch. No authorizing
+read moves to ReadStore. See [the implementation and evidence](RETRY-DISCOVERY.md).
+
+At reviewed code **8fd63a9c**, the coordinator reported all GitHub SLES gates
+passing, logging-OFF sustained load **5/5**, mover-store **129**, file-mover
+library **165**, full API **158/158**, and clean clippy. The reviewer approved
+with no correctness issues.
+
+For 10,000 settled jobs / 2,560,000 files (WSL, gate SQLite flags), release
+discovery / queued scope / queued accept improved from **24.9 s / 24.9 s /
+25.1 s** to **0.58 s / 1.6 ms / 93 ms**; optimized typed loads were **0**.
+Debug optimized results were **1.28 s / 4.0 ms / 83 ms**, also zero typed loads.
+These store-only measurements explain the original writer deadline exposure;
+they do not substitute for the upcoming real-manager acceptance.
+
+#141 retains the exact strict confirmation/display/clear assertions, the
+1,200 s startup bound, /proc sampling and measurement-only availability probe.
+A diagnostic recovery after the first 503 still cannot turn a failed case into
+a pass. No harness behavior changed in this merge/update.
+
+## Original investigation (historical)
 
 The coordinator's 228 debug run `systemd-20261208T152946Z-e8d19949` passed 12/14
 cases and failed both large-history cases at the clear-history confirmation GET.
