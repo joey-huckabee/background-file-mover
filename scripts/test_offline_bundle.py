@@ -24,12 +24,15 @@ class BundleTests(unittest.TestCase):
                     bundle.validated_artifact(p)
 
     def test_archive_is_deterministic_and_executable_modes_are_explicit(self):
-        files = {"README.txt": b"hello\n", "bin/file-mover": b"executable", "verify.sh": b"shell"}
+        files = {"README.txt": b"hello\n", "bin/file-mover": b"executable", "verify.sh": b"shell", "systemd/stage-unit.sh": b"stage", "systemd/verify-unit.sh": b"verify", "systemd/file-mover.service.d/99-file-mover-stop-timeout.conf": b"[Service]"}
         first = bundle.archive_bytes(files, "example", 123)
         self.assertEqual(first, bundle.archive_bytes(dict(reversed(list(files.items()))), "example", 123))
         with tarfile.open(fileobj=io.BytesIO(first)) as tar:
             self.assertEqual(tar.getmember("example/bin/file-mover").mode, 0o755)
             self.assertEqual(tar.getmember("example/README.txt").mode, 0o644)
+            self.assertEqual(tar.getmember("example/systemd/stage-unit.sh").mode, 0o755)
+            self.assertEqual(tar.getmember("example/systemd/verify-unit.sh").mode, 0o755)
+            self.assertEqual(tar.getmember("example/systemd/file-mover.service.d/99-file-mover-stop-timeout.conf").mode, 0o644)
             self.assertTrue(all(m.uid == m.gid == 0 and m.mtime == 123 for m in tar.getmembers()))
         for name in ("../escape", "/absolute", "some/../escape", "has space"):
             with self.subTest(name=name), self.assertRaises(ValueError):

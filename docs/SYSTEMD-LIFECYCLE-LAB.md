@@ -1698,3 +1698,79 @@ branch and small PR, in this order:
 
 This record starts none of these tasks before merge and grants no deployment,
 watchdog activation or real-host authorization.
+
+## Stop-timeout add-on B (2026-12-10; manager results pending)
+
+The user approved implementation on 2026-12-08 and instructed this Podman-only
+follow-up on 2026-12-10. The common candidate unit is unchanged. The bundle adds
+`systemd/file-mover.service.d/99-file-mover-stop-timeout.conf` containing only
+`[Service]` / `TimeoutStopFailureMode=terminate`, selected from the **running**
+manager's Version at >=246. Neither bundle installation nor template staging
+provisions a host unit. See OFFLINE-INSTALL.md for that boundary.
+
+The owned-manager harness installs the selected per-unit file only on modern,
+checks the effective property after reload, and refuses/removes only its own
+hash-matching new file if another assignment wins. Vendor files are untouched.
+228 must have no selected file or directive. Manager cat/show/parser output and
+selected bytes/hash/version are recorded. An inactive modern fixture also tests
+unit/type-wide and /etc-/run same-basename selection, lexical precedence across
+/etc and /usr/lib, type-wide vendor-style 10-abort versus per-unit 99-terminate,
+and refusal under a later synthetic site override. Synthetic files are removed
+by exact content hash; no real vendor file is masked or rewritten.
+
+Three separate qualification-only cases now run in partial mode:
+`incomplete-stop` (private operator), `incomplete-stop-manager` (systemctl stop),
+and `incomplete-stop-error` (the existing reversible instance-lock-name fault).
+Each requires the safe effective policy **before stopping**, observes both 8 s
+manager intervals with the original application budget 2 s, requires the final
+cgroup SIGTERM and Result=timeout, repeats status/stop without extending the
+first deadline, and checks no restart for RestartSec=5 plus slack after final
+failure. The process stays alive with its original epoch. A manual contender
+must be refused by modern before another fork; on 228 it may exec but must not
+reach READY or acquire custody. Only the fixture pause is released, then an
+explicit start must acquire a new PID/epoch. No worker is manually killed.
+
+Before the stop, the harness captures the full unit cgroup/comm roster and
+empty/absent core stores in both VM views. Afterward it requires no coredump
+journal/list record in the window, empty/absent stores, unchanged boot, and no
+manager ABRT/KILL. Unknown/read failures fail closed. These are **no-crash
+observations**, not proof that an invoked crash collector respects LimitCORE=0;
+target core privacy and watchdog-abort qualification remain open. An unexpected
+SIGABRT still retains the owned fixture for audit. No kernel-pipe proof is used.
+
+B starts from main efc1ab2 while #141 is tested independently. Its base still
+contains #139's history accounting; it does not change #141 or waive the restored
+history test. Merge the eventual #141 main normally into B before final combined
+acceptance. Current B accounting is 30 ordinary cases for both profiles (15 per
+profile), including the three incomplete-stop variants on each qualification
+profile; the real watchdog-abort cases remain excluded. After #141 merges the
+history cases add two ordinary cases per profile. All results remain PARTIAL
+while watchdog/gap/profile requirements remain unqualified.
+
+Run these on B **after other lab fixtures finish**, one fixture at a time.
+Use passing production and qualification gate directories with exactly matching
+Rust inputs (the gates rebuilt for #141/#142 can be reused: B changes no Rust).
+No core-collector approval flag is required because no abort is intended.
+These commands retain the approved temporary 228 cgroup boundary only.
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --exclude-watchdog-abort --profiles release
+```
+
+WSL namespace selection is automatic unless `--vm-systemd-pid` is explicitly
+provided. Keep report.json, journals, `stop_timeout_precedence`, per-case
+`stop_timeout_policy`, `timeout_evidence`, `deadline_snapshots`, cgroup/epoch,
+contender/recovery and before/after no-core observations. B adds roughly a few
+minutes per profile for the new stop-origin cases; allow the full existing
+matrix runtime and cleanup margin. Ordinary SLES CI does not qualify manager
+behavior. No install or enable on a real host is authorized.
+
+| Pinned manager / profile | Stop policy / incomplete-stop acceptance |
+| --- | --- |
+| 228 debug | Pending coordinator run |
+| 228 release | Pending coordinator run |
+| Modern debug | Pending coordinator run |
+| Modern release | Pending coordinator run |

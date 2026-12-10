@@ -252,3 +252,38 @@ Rust source and locked external crate sources are separately included.
 artifact digests and remaining limits. Passing packaging tests does not freeze
 the pending API or approve a production deployment. No target account, service,
 mount or operational database is changed by building the bundle.
+
+### Version-selected stop-timeout templates (candidate; lab acceptance pending)
+
+`install.sh` still copies a verified bundle into a new versioned directory only.
+It does not provision /etc, create service state, reload, start or enable a unit.
+The bundle now includes `systemd/stage-unit.sh`, `systemd/verify-unit.sh` and the
+reviewed `99-file-mover-stop-timeout.conf`. After verifying/installing the bundle,
+a separately authorized administrator can stage templates on the target:
+
+```sh
+sh /opt/file-mover/NEW-VERSION/systemd/stage-unit.sh /absolute/new/staging-directory
+```
+
+The helper queries the **running manager** with `systemctl show --property=Version`.
+It refuses unknown/ambiguous versions, existing outputs and symlink parents,
+and stages outside the bundle with a selection/version and SHA256 inventory.
+Below246 it stages the common template alone; at246 or later it also stages the
+per-unit 99 drop-in. No distro/vendor file is replaced. Render the template's
+existing placeholders and provision files only under separate host approval.
+After a separately authorized provision/reload, before any start, run:
+
+```sh
+sh /opt/file-mover/NEW-VERSION/systemd/verify-unit.sh file-mover.service
+```
+
+Modern must report effective TimeoutStopFailureMode=terminate. On 228 the
+unsupported directive must be absent. Verification is read-only and exits
+nonzero on mismatch: do not activate; the provisioner must remove its own newly
+installed 99 file and inspect systemctl cat/show for the conflicting assignment.
+The Podman lab provisioner performs that exact-byte rollback automatically and
+never removes vendor/site policy. The general bundle helper deliberately cannot
+remove a host file: it does not own host-unit provisioning. Repeat selection and
+verification after every manager/distribution upgrade, including same-major
+package or drop-in changes. The stage manifest is a point-in-time observation.
+This candidate is not permission to install or enable on a real host.

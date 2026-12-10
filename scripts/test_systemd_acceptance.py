@@ -43,17 +43,17 @@ class Acceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exercise(unavailable_case, host, forbidden, forbidden, forbidden, Path(folder),
                      'fixture', report, core_prepare=forbidden, core_check=forbidden)
-        self.assertEqual(len(constructed), 24)
-        self.assertEqual(len(report['cases']), 24)
+        self.assertEqual(len(constructed), 30)
+        self.assertEqual(len(report['cases']), 30)
         self.assertTrue(all(not c.get('passed', False) for c in report['cases']))
         skipped = [r for r in report['not_run'] if r.get('status') == 'not_run']
-        self.assertEqual(len(skipped), 32)
+        self.assertEqual(len(skipped), 28)
         self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS)|{'large-history'})
-        self.assertIn('incomplete-stop', ABORT_KINDS) # stop timeout caused a real SIGABRT on modern
+        self.assertNotIn('incomplete-stop', ABORT_KINDS) # verified policy before no-crash timeout
         self.assertTrue(all(r['reason'] == (HISTORY_DEFERRAL_REASON if r['case']=='large-history' else ABORT_EXCLUSION_REASON) for r in skipped))
         self.assertEqual({(r['case'], r['profile'], r['production']) for r in skipped},
                          {(k,p,b) for k in set(ABORT_KINDS)|{'large-history'} for p in ('debug','release') for b in (False,True)})
-        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS-{'large-history'})+2*len(set(KINDS)-set(FAULTS)-{'large-history'}),24)
+        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS-{'large-history'})+2*len(set(KINDS)-set(FAULTS)-{'large-history'}),30)
         from systemd_acceptance import matrix_status
         with self.assertRaises(AssertionError):
             matrix_status(report) # ordinary failures never become a successful partial matrix
@@ -130,7 +130,7 @@ class Acceptance(unittest.TestCase):
                        for b in (False,True) for k in KINDS if k not in ABORT_KINDS|{'large-history'} and not (b and k in FAULTS)],
                 not_run=[dict(case=k,profile=profile,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
                          for b in (False,True) for k in ABORT_KINDS]+[deferred_history('large-history',profile,b) for b in (False,True)])
-            self.assertEqual(len(r['cases']),12)
+            self.assertEqual(len(r['cases']),15)
             self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort and large-history and unselected artifact profile unqualified')
             r['profiles']=['debug','release']
             with self.assertRaises(AssertionError): matrix_status(r)

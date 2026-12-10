@@ -1018,9 +1018,9 @@ stage**, not the image builder, developer workstation or gate manager:
    changes. Record the new version/package set and assignments; the manifest is
    a point-in-time observation, not a permanent compatibility approval.
 
-This is an implementation description, not an implemented selector or permission
-to provision any host. The bundle builder/installer/helper changes form a later
-reviewed PR; this PR adds no drop-in or installation behavior.
+This reviewed sequence is implemented by the separate B follow-up described
+at the end of this document. It grants no permission to provision a real host;
+manager acceptance and target authorization remain separate.
 
 ![Install-time drop-in selection](diagrams/systemd-drop-in-selection.svg)
 
@@ -1227,3 +1227,24 @@ The four f7b2df57 partial runs and supplemental fcbfc5a1 journal recheck are
 [recorded in the lab](SYSTEMD-LIFECYCLE-LAB.md#final-partial-run-record-relayed-2026-12-08).
 PARTIAL headlines must name every outstanding coverage-gap ID in the report;
 no absence of a gap from the headline may imply qualification.
+
+### B implementation submitted (2026-12-10)
+
+The user-approved stop-timeout add-on is implemented separately from the common
+unit in `scripts/bundle/file-mover.service.d/99-file-mover-stop-timeout.conf`.
+Bundle staging selects by running-manager Version; install.sh retains its
+versioned-directory-only boundary. The read-only post-provision verifier blocks
+activation on an effective-policy mismatch. In the owned Podman lab, policy
+installation includes exact-byte rollback of its own new file on refusal;
+no vendor/site file is masked or changed. See OFFLINE-INSTALL.md for these
+separate staging/provision/verification responsibilities.
+
+The lab now checks the precedence cases above against the actual inactive
+modern unit, then restores/verifies terminate before inducing a stop. Separate
+operator/manager/error incomplete-stop cases require both timeout intervals,
+final SIGTERM, no new deadline, Result=timeout, retained custody, no automatic
+restart, version-specific manual contender exclusion and explicit recovery.
+Before/after VM no-core observations are not a crash-collector privacy proof.
+228 remains unmodified. The real watchdog still uses SIGABRT. Manager results
+are pending; SYSTEMD-LIFECYCLE-LAB.md records commands and result placeholders.
+CTL-011/012 stay Open. No real-host provision/start/enable is authorized.

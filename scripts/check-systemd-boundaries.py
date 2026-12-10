@@ -315,6 +315,19 @@ def main():
             if response.returncode or (query[0] == 'systemctl' and response.stdout.strip() != 'active'):
                 raise RuntimeError('VM collector/journald unobservable or inactive; refusing watchdog-enabled lab execution; probe the VM namespace first')
 
+    def no_core(before=None):
+        from systemd_stop_timeout import noncrash_observation
+        try:
+            return noncrash_observation(vm_read,before)
+        except Exception:
+            if before is not None:
+                record['retain_core_evidence'] = True
+                record['retained_resources'] = dict(container=client,
+                    reason='non-crash stop audit failed/unobservable after timeout; preserve owned fixture',
+                    no_core_before=before)
+                checkpoint()
+            raise
+
     def core_prepare(container_pids, unit):
         if args.exclude_watchdog_abort:
             raise RuntimeError('abort arming forbidden by --exclude-watchdog-abort')
@@ -504,7 +517,7 @@ def main():
             record['official_manager_base'] = pin
             record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
         if args.suite == 'notify':
-            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_history.py', 'systemd_core.py', 'systemd_kernel_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_stop_timeout.py', 'bundle/stage-unit.sh', 'bundle/verify-unit.sh', 'bundle/file-mover.service.d/99-file-mover-stop-timeout.conf', 'systemd_history.py', 'systemd_core.py', 'systemd_kernel_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
                      'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
             for name in names:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()
@@ -645,7 +658,7 @@ def main():
         run_runtime(run, execute, spawn, lab.restore if lab else lambda: None, lab.server if lab else None,
                     output, client, hashes, record['cases'],
                     case_runner=lambda Case: exercise(Case, host, execute, spawn, popen, output, client, record, nfs_lab=lab,
-                        **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check, 'checkpoint': checkpoint} if args.suite == 'notify' else {})))
+                        **({'copy': run, 'stdin_exec': stdin_exec, 'core_prepare': core_prepare, 'core_check': core_check, 'checkpoint': checkpoint, 'no_core': no_core} if args.suite == 'notify' else {})))
         if args.suite == 'notify':
             from systemd_acceptance import matrix_status
             record['status'] = matrix_status(record)
