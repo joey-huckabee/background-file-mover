@@ -5170,6 +5170,74 @@ fn batch_transfer_loading_matches_latest_point_lookup_and_refuses_bad_latest_ide
     assert!(load(&c, job.job_id).is_err());
 }
 
+fn populate_settled_claim_history(f: &Fixture, jobs: i64, files: usize) {
+    let mut db = Database::open(&f.db(), false).unwrap();
+    let request = |id: i64| {
+        ProducerRequest::new(
+            "g".into(),
+            RecordingId::from_bytes((id as u128).to_be_bytes()),
+            if id == 1 {
+                "/mnt/recordings/current".into()
+            } else {
+                format!("/mnt/recordings/job-{id}")
+            },
+            (0..files).map(|i| format!("file-{i:03}")).collect(),
+            None,
+        )
+        .unwrap()
+    };
+    let submission = Submission::from_producer(request(1));
+    let job = db.accept(&submission, &context()).unwrap();
+    for index in 0..files {
+        let intent = intent_for(&job, index, 7);
+        db.begin_claim(&intent).unwrap();
+        db.finish_claim(&intent).unwrap();
+    }
+    // Fully claimed history avoids a quadratic scan of millions of live
+    // reservation rows by the existing writer startup validation. Identities
+    // are synthetic data only, as in intent_for; no custody is exercised.
+    let columns: Vec<String> = db
+        .connection
+        .prepare("PRAGMA table_info(jobs)")
+        .unwrap()
+        .query_map([], |r| r.get(1))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    let select: Vec<String> = columns
+        .iter()
+        .map(|column| match column.as_str() {
+            "job_id" => "?1".into(),
+            "recording_uuid" => "?2".into(),
+            "request_identity_sha256" => "?3".into(),
+            "source_directory" => "printf('/mnt/recordings/job-%d',?1)".into(),
+            "source_relative_directory" => "printf('job-%d',?1)".into(),
+            _ => format!("\"{column}\""),
+        })
+        .collect();
+    let sql = format!(
+        "INSERT INTO jobs ({}) SELECT {} FROM jobs WHERE job_id=1",
+        columns.join(","),
+        select.join(",")
+    );
+    let tx = db.connection.transaction().unwrap();
+    for id in 2..=jobs {
+        let request = request(id);
+        tx.execute(
+            &sql,
+            params![
+                id,
+                request.recording_id().as_bytes().as_slice(),
+                request_digest(&request)
+            ],
+        )
+        .unwrap();
+        tx.execute("INSERT INTO files SELECT ?1,file_index,relative_path,expected_size FROM files WHERE job_id=1", [id]).unwrap();
+        tx.execute("INSERT INTO claims SELECT ?1,c.file_index,c.root_path,printf('job-%d/',?1)||f.relative_path,printf('%d-%d',?1,c.file_index),c.root_identity,c.parent_identity,c.area_identity,c.source_identity,c.done FROM claims c JOIN files f ON f.job_id=c.job_id AND f.file_index=c.file_index WHERE c.job_id=1", [id]).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
 /// Stated read-pool qualification bound: database rows only, no payload files.
 #[test]
 #[ignore = "retention-scale qualification: 10,000 jobs / 2,560,000 files; run explicitly with --ignored"]
@@ -5177,73 +5245,7 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
     use crate::read::{Budget, Query, Reader, Snapshot};
     use std::time::Instant;
     let f = Fixture::new();
-    {
-        let mut db = Database::open(&f.db(), false).unwrap();
-        let request = |id: i64| {
-            ProducerRequest::new(
-                "g".into(),
-                RecordingId::from_bytes((id as u128).to_be_bytes()),
-                if id == 1 {
-                    "/mnt/recordings/current".into()
-                } else {
-                    format!("/mnt/recordings/job-{id}")
-                },
-                (0..256).map(|i| format!("file-{i:03}")).collect(),
-                None,
-            )
-            .unwrap()
-        };
-        let submission = Submission::from_producer(request(1));
-        let job = db.accept(&submission, &context()).unwrap();
-        for index in 0..256 {
-            let intent = intent_for(&job, index, 7);
-            db.begin_claim(&intent).unwrap();
-            db.finish_claim(&intent).unwrap();
-        }
-        // Fully claimed history avoids a quadratic scan of millions of live
-        // reservation rows by the existing writer startup validation. Identities
-        // are synthetic data only, as in intent_for; no custody is exercised.
-        let columns: Vec<String> = db
-            .connection
-            .prepare("PRAGMA table_info(jobs)")
-            .unwrap()
-            .query_map([], |r| r.get(1))
-            .unwrap()
-            .collect::<std::result::Result<_, _>>()
-            .unwrap();
-        let select: Vec<String> = columns
-            .iter()
-            .map(|column| match column.as_str() {
-                "job_id" => "?1".into(),
-                "recording_uuid" => "?2".into(),
-                "request_identity_sha256" => "?3".into(),
-                "source_directory" => "printf('/mnt/recordings/job-%d',?1)".into(),
-                "source_relative_directory" => "printf('job-%d',?1)".into(),
-                _ => format!("\"{column}\""),
-            })
-            .collect();
-        let sql = format!(
-            "INSERT INTO jobs ({}) SELECT {} FROM jobs WHERE job_id=1",
-            columns.join(","),
-            select.join(",")
-        );
-        let tx = db.connection.transaction().unwrap();
-        for id in 2..=10_000 {
-            let request = request(id);
-            tx.execute(
-                &sql,
-                params![
-                    id,
-                    request.recording_id().as_bytes().as_slice(),
-                    request_digest(&request)
-                ],
-            )
-            .unwrap();
-            tx.execute("INSERT INTO files SELECT ?1,file_index,relative_path,expected_size FROM files WHERE job_id=1", [id]).unwrap();
-            tx.execute("INSERT INTO claims SELECT ?1,c.file_index,c.root_path,printf('job-%d/',?1)||f.relative_path,printf('%d-%d',?1,c.file_index),c.root_identity,c.parent_identity,c.area_identity,c.source_identity,c.done FROM claims c JOIN files f ON f.job_id=c.job_id AND f.file_index=c.file_index WHERE c.job_id=1", [id]).unwrap();
-        }
-        tx.commit().unwrap();
-    }
+    populate_settled_claim_history(&f, 10_000, 256);
     let started = Instant::now();
     let writer = Store::open(f.db()).unwrap();
     let validation = started.elapsed();
@@ -5451,3 +5453,5 @@ fn cancellation_settlement_retries_busy_then_recovers_without_repeating_effects(
         0
     );
 }
+
+mod retry_discovery;
