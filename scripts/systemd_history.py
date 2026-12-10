@@ -7,8 +7,9 @@ No claim here authorizes effects on the synthetic claim identities.
 import hashlib
 from contextlib import closing
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import secrets
+import re
 import sqlite3
 import time
 import uuid
@@ -28,6 +29,35 @@ def clear_history(request, ids, proof):
     # wire's string job IDs. Match retry_context::selection and the TLS tests.
     return request('POST', '/api/v2/admin/jobs/clear-history', {'job_ids': ids},
                    proof, witness=True, selection=ids)
+
+
+def direct_local_mounts(text, paths):
+    """Fail closed on the same subdirectory-bind/alias hazards as ingress_local.
+
+    Inspect the actual service's /proc/PID/mountinfo, not the manager/helper view.
+    This is fixture evidence in addition to the product's unchanged checks.
+    """
+    mounts = []
+    def unescape(value):
+        return re.sub(r'\\([0-7]{3})',lambda match:chr(int(match[1],8)),value)
+    for line in text.splitlines():
+        fields = line.split()
+        assert '-' in fields, 'malformed history service mountinfo separator'
+        split = fields.index('-')
+        assert split >= 6 and len(fields) >= split+4, 'malformed history service mountinfo'
+        mounts.append(dict(device=fields[2],root=unescape(fields[3]),
+                           mount=unescape(fields[4]),filesystem=fields[split+1]))
+    assert mounts and any(m['mount']=='/' for m in mounts), 'history service root mount missing'
+    result = {}
+    for path in paths:
+        assert path.startswith('/') and '..' not in PurePosixPath(path).parts, 'invalid fixture endpoint path'
+        selected = [m for m in mounts if PurePosixPath(path).is_relative_to(m['mount'])]
+        for mount in selected:
+            assert mount['filesystem'] in ('ext2','ext3','ext4','tmpfs','overlay'), 'history endpoint ancestor is not local'
+            assert mount['root']=='/' and mount['mount']!=path, 'history endpoint ancestor is a subdirectory bind or endpoint mount'
+            assert sum(m['device']==mount['device'] and m['root']==mount['root'] for m in mounts)==1, 'history endpoint filesystem has a mount alias'
+        result[path] = selected
+    return result
 
 
 def safe_error_code(body):
@@ -297,9 +327,15 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
                json.dumps(dict(username='fixture-admin', password=password, confirm_password=password)).encode(),
                phase='history-account-init-empty-state', timeout=60)
     c.config = public
+    def start_with_layout(case):
+        pid = start(case)
+        inventory = execute(f'cat /proc/{pid}/mountinfo', '1000:1000').stdout
+        layout = direct_local_mounts(inventory,[operator+'/api.sock',account,creds])
+        case.result.setdefault('history_endpoint_mounts',[]).append(dict(pid=pid,paths=layout))
+        return pid
     # Drain RO inspection residue while the state is still empty, without
     # weakening the absent-sidecar checks on any later copy/replacement.
-    settle_account_inspection(c, start, stop, closed)
+    settle_account_inspection(c, start_with_layout, stop, closed)
     local = output/(c.label+'-history.sqlite')
     copy_database(['cp', client+':'+c.base+'/state/jobs.sqlite', str(local)])
     assert not local.is_symlink()
@@ -325,7 +361,7 @@ def exercise(c, host, execute, output, client, *, install, ctl, props, start, st
     checkpoint_fixture(local)
     c.result['history_stage'] = 'large-history-startup'
     began = time.monotonic()
-    pid = start(c)
+    pid = start_with_layout(c)
     ready_observed = time.monotonic()
     c.result['history_ready_observed_host_monotonic_seconds'] = ready_observed
     start_properties = props(c.unit)

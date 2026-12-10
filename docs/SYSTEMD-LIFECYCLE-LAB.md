@@ -1780,3 +1780,52 @@ and cannot turn the case into a pass. Allow up to about **10 additional minutes
 per profile** if both history points exhaust that window, plus existing in-flight
 call/cleanup bounds. Startup's 1,200 s limit remains unchanged. The existing
 228 debug command and passing Rust gates remain reusable for the next capture.
+
+
+### #141 modern history chroot mount correction (2026-12-10)
+
+At `fd80c8d`, using production gate `20261210T095231Z-702b2308` and
+qualification gate `20261210T090343Z-9069bd12-nfs-qualification`:
+
+| Manager/profile | Run | Result |
+| --- | --- | --- |
+| 228 debug | `systemd-20261210T114156Z-1ea3bfe9` | PARTIAL, 14/14 pass; large-history passed, 628 admin requests, startup preflight about 84 s / writer validation about 61 s |
+| 228 release | `systemd-20261210T130553Z-b623b3da` | PARTIAL, 14/14 pass |
+| Modern debug | `systemd-20261210T142144Z-38fce7ff` | 12/14; both history points refused at empty-state-writer-close because the operator path was beneath a subdirectory bind root |
+
+These are coordinator-reported pinned-profile results, not full qualification or
+deployment approval. Modern release at that head was still running when these
+results were supplied; its outcome is not inferred here.
+
+The product correctly refused the modern service's `/` mount, whose filesystem
+root was a subdirectory. Moving a socket to a nested tmpfs would not resolve
+this: ingress validation checks **every** ancestor mount, including `/`.
+Account and credential paths have the same exclusion. The lab must instead
+provide a non-aliased chroot view, as 228 already does.
+
+Only the modern **large-history** lab unit (and its never-started canonical
+comparison fixture) now explicitly sets `MountAPIVFS=no` and
+`BindLogSockets=no`. The driver already mounts proc/dev and the manager notify
+socket into `/sles` before running any unit. Modern systemd otherwise defaults
+MountAPIVFS to yes for RootDirectory, implying log-socket binds and a mount
+namespace; this synthesized subdirectory root is the fixture incompatibility.
+See v262 [effective API/log mount defaults](https://github.com/systemd/systemd/blob/v262/src/core/execute.c#L1721-L1755)
+and [mount-namespace selection](https://github.com/systemd/systemd/blob/v262/src/core/execute.c#L262-L340).
+The stderr journal stream is opened by the manager before chroot and remains
+captured; no log-socket bind is required for those inherited descriptors.
+No mount-safety check, common candidate unit, hardening setting, real-host
+configuration, sysctl, container image or Rust input changes.
+
+The installed modern history unit's two effective settings must both read back
+`no`. On **both managers**, each successful empty/large-history service start
+also captures `/proc/<MainPID>/mountinfo` and records
+`history_endpoint_mounts`: all ancestors of the operator socket, account and
+credential directory must be directly mounted local filesystems, without
+subdirectory roots or device/root aliases. The service's own checks remain the
+primary startup guard. Portable tests reject the observed modern layout and
+prove a nested safe mount cannot hide an unsafe ancestor root.
+
+Modern debug/release reruns of this correction remain pending. Use the same
+commands and the same matching #141 gates; this correction is Python/docs only.
+The 1,200 s bound, startup /proc samples, strict clear and authenticated admin
+display polling, and measurement-only availability probe are unchanged.

@@ -177,6 +177,8 @@ class Acceptance(unittest.TestCase):
         from systemd_history import exercise
         account = []
         def execute(script, *args, **kwargs):
+            if script=='cat /proc/41/mountinfo':
+                return SimpleNamespace(stdout='1 0 0:1 / / rw - overlay overlay rw\n',returncode=0)
             return SimpleNamespace(stdout=json.dumps({'phase':'NoActiveOwner'}),returncode=0)
         def private(script, payload, **kwargs):
             self.assertIn('--admin-account-init',script)
@@ -188,6 +190,7 @@ class Acceptance(unittest.TestCase):
             Path(args[-1]).write_bytes(b'empty synthetic fixture')
         def populate(*args):
             self.assertEqual(account,[True])
+            self.assertEqual(c.result['history_endpoint_mounts'][0]['pid'],'41')
             raise RuntimeError('intentional stop before constructing large SQL fixture')
         with tempfile.TemporaryDirectory(prefix='systemd-') as folder:
             c = SimpleNamespace(base='/tmp/owned',binary='/tmp/debug',config_path='/tmp/owned/config.json',
@@ -1257,6 +1260,32 @@ class Acceptance(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError,'strict'):
                 confirmation_with_measurement(strict,'fixture',[1],[entry],result,0)
             self.assertEqual(result,{})
+
+    def test_modern_history_unit_uses_prepared_mounts_without_changing_common_unit(self):
+        ordinary=render('/tmp/debug','/tmp/c.json','/run/e.env')
+        self.assertNotIn('MountAPIVFS=',ordinary)
+        self.assertNotIn('BindLogSockets=',ordinary)
+        for canonical in (False,True):
+            history=render('/tmp/debug','/tmp/c.json','/run/e.env',pre_mounted_root=True,canonical=canonical)
+            self.assertIn('RootDirectory=/sles\nMountAPIVFS=no\nBindLogSockets=no\n',history)
+            self.assertIn('NoNewPrivileges=yes',history)
+            self.assertIn('CapabilityBoundingSet=\n',history)
+            self.assertIn('WatchdogSec=120',history)
+
+    def test_history_service_mount_evidence_rejects_subdirectory_root_and_aliases(self):
+        from systemd_history import direct_local_mounts
+        paths=['/tmp/local/fixture/operator/api.sock','/tmp/local/fixture/account','/tmp/local/fixture/credentials']
+        direct='1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n'
+        self.assertEqual(set(direct_local_mounts(direct,paths)),set(paths))
+        for bad in (direct.replace('0:1 / /','0:1 /sles /'),
+                    direct+'3 1 0:1 / /alias rw - overlay overlay rw\n',
+                    direct+'3 1 0:3 /subdir /tmp/local rw - tmpfs tmpfs rw\n',
+                    direct.replace('overlay overlay','nfs server'), ''):
+            with self.subTest(inventory=bad),self.assertRaises(AssertionError):
+                direct_local_mounts(bad,paths)
+        # A safe nested mount cannot hide an unsafe ancestor root.
+        unsafe=direct.replace('0:1 / /','0:1 /sles /')+'3 1 0:3 / /tmp/local rw - tmpfs tmpfs rw\n'
+        with self.assertRaises(AssertionError):direct_local_mounts(unsafe,paths)
 
     def test_actual_history_clear_request_uses_integer_selection_and_confirmation(self):
         from systemd_history import clear_history, clear_batches

@@ -227,3 +227,25 @@ The 32-header cap is a proposed implementation bound, not a claim of measured
 sub-2-second performance. If it cannot preserve the late-file bound or owner
 responsiveness, revise it before acceptance. This proposal authorizes no product
 change; the coordinator/user decides the follow-up after the availability run.
+
+
+## First passing history runs and modern fixture refusal (2026-12-10)
+
+With #142 and the integer-selection correction, #141 `fd80c8d` passed 14/14
+cases on 228 debug (`systemd-20261210T114156Z-1ea3bfe9`) and release
+(`systemd-20261210T130553Z-b623b3da`), both labelled PARTIAL. Debug history
+reported 628 admin requests, about 84 s daemon preflight and 61 s writer
+validation. This is successful strict history acceptance on those two profiles,
+not a full systemd/watchdog qualification claim.
+
+Modern debug `systemd-20261210T142144Z-38fce7ff` passed 12/14 and refused
+both history starts before population: the operator endpoint inherited a
+subdirectory bind at `/` in the modern RootDirectory mount namespace. This is
+separate from the resolved writer starvation: product refusal is correct.
+The harness correction uses its existing prepared proc/dev/notify chroot
+mounts, suppresses modern's redundant API/log-socket mounts for history units
+only, verifies the effective settings, and records actual service mount ancestry
+for socket/account/credentials on both managers. Details and result IDs are in
+SYSTEMD-LIFECYCLE-LAB.md. No product safety check or strict history assertion
+is relaxed. Modern reruns are pending; the supplied modern release outcome is
+not yet known.

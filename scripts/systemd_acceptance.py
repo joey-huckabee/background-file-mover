@@ -232,12 +232,16 @@ def duration(value, legacy=False):
     return sum(float(n) * units[u] for n, u in parts)
 
 
-def render(binary, config, envfile, *, watchdog=120, stop=75, canonical=False):
+def render(binary, config, envfile, *, watchdog=120, stop=75, canonical=False, pre_mounted_root=False):
     text = (ROOT/'scripts/bundle/file-mover.service.in').read_text(encoding='utf-8')
     text = text.replace('@SERVICE_USER@', 'mover').replace('@SERVICE_GROUP@', 'mover')
     text = text.replace('ExecStart=@INSTALL_ROOT@/bin/file-mover @CONFIG_PATH@', f'ExecStart={binary} {config}')
     text = text.replace('UMask=0077', f'UMask=0077\nRootDirectory=/sles\nEnvironmentFile={envfile}')
     text = text.replace('WatchdogSec=120', f'WatchdogSec={watchdog}').replace('TimeoutStopSec=75', f'TimeoutStopSec={stop}')
+    if pre_mounted_root:
+        # Modern RootDirectory defaults otherwise synthesize a subdirectory bind
+        # root. The lab already mounted proc/dev/notify before unit installation.
+        text = text.replace('RootDirectory=/sles\n', 'RootDirectory=/sles\nMountAPIVFS=no\nBindLogSockets=no\n')
     if canonical:
         text = text.replace('StartLimitInterval=300\nStartLimitBurst=3\nStartLimitAction=none\n', '')
         text = text.replace('[Unit]\n', '[Unit]\nStartLimitIntervalSec=300\nStartLimitBurst=3\nStartLimitAction=none\n')
@@ -444,7 +448,8 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             environment += f'FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS={c.reactor_pause}\n'
             c.result['qualification_rendezvous'] = dict(child=c.rendezvous, reactor=c.reactor_pause)
         host(f"umask 077; cat >{env} <<'ENV'\n{environment}ENV")
-        text = render(c.binary, config or c.config_path, env, watchdog=watchdog, stop=stop)
+        pre_mounted_root = report['manager_profile'] == 'modern' and c.result.get('case') == 'large-history'
+        text = render(c.binary, config or c.config_path, env, watchdog=watchdog, stop=stop, pre_mounted_root=pre_mounted_root)
         if not notify:
             text = text.replace('Type=notify', 'Type=simple').replace('NotifyAccess=main', 'NotifyAccess=none')
         c.notify = notify
@@ -458,6 +463,10 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         expected_settings[c.unit] = dict(watchdog=watchdog, stop=stop, notify=notify)
         ctl('daemon-reload')
         c.result['effective_unit_definition'] = ctl(f'cat {c.unit}').stdout
+        if pre_mounted_root:
+            raw = ctl(f'show {c.unit} --property=MountAPIVFS,BindLogSockets').stdout
+            assert dict(line.split('=',1) for line in raw.splitlines()) == dict(MountAPIVFS='no',BindLogSockets='no'), 'history unit must use prepared chroot mounts'
+            c.result['history_chroot_settings'] = raw
         verification = host(f'systemd-analyze verify /etc/systemd/system/{c.unit}', check=False)
         c.result['parser'] = dict(exit_code=verification.returncode, stdout=verification.stdout, stderr=verification.stderr)
         assert verification.returncode == 0
@@ -472,7 +481,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             watchdog_runtime_deferred=report['manager_profile'] == 'modern', raw_watchdog=p['WatchdogUSec']))
         if report['manager_profile'] == 'modern':
             other = c.unit.replace('.service', '-canonical.service')
-            canonical = render(c.binary, c.config_path, env, canonical=True)
+            canonical = render(c.binary, c.config_path, env, canonical=True, pre_mounted_root=pre_mounted_root)
             host(f"cat >/etc/systemd/system/{other} <<'UNIT'\n{canonical}UNIT")
             ctl('daemon-reload')
             verify = host(f'systemd-analyze verify /etc/systemd/system/{other}', check=False)
