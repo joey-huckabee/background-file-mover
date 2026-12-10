@@ -1,10 +1,11 @@
 # Bounded retry discovery
 
-User-approved product fix, 2026-12-08; implementation submitted 2026-12-09.
-Rust execution, measurements and both SLES gate modes are **pending coordinator
-execution and independent review**. No Cargo or manager runs were possible in
-the implementation environment. This is a separate branch/PR from #141; #141's
-strict acceptance and its diagnostic-only retries remain unchanged.
+User-approved product fix, 2026-12-08. At **8fd63a9c**, the coordinator reported
+successful local validation and all GitHub SLES gates passing on 2026-12-10;
+the reviewer approved with no correctness findings. Results below are from the
+coordinator, not execution in the implementation environment. This is separate
+from #141: its strict systemd acceptance is unchanged and must be rerun after
+this product change merges and matching gates are rebuilt.
 
 ## Finding
 
@@ -63,9 +64,10 @@ can still cause earlier passes; their backoff, round-robin order, settle period,
 claim-active fence, cancellation/clear exclusion, actor queue, SQL busy timeout,
 public deadlines and post-effect safety stops are unchanged. Page count bounds
 work, not wall time: an already-blocked SQLite/kernel call cannot be interrupted
-by this change. Retention-scale and sustained-load measurements remain required.
+by this change. Retention-scale and sustained-load results at 8fd63a9c are
+recorded below; manager acceptance remains a separate #141 run.
 
-## Regressions supplied (execution pending)
+## Regressions validated at 8fd63a9c
 
 - Equivalence with the exact old discovery algorithm for valid legacy and UUID
   jobs: first absence, partial claim without a missing row, unfinished intent,
@@ -85,7 +87,7 @@ by this change. Retention-scale and sustained-load measurements remain required.
   Existing startup corruption and reservation-integrity controls remain intact;
   no before-READY check was removed or relaxed.
 
-## Coordinator commands (WSL, existing namespace fixture)
+## Reproduction commands (WSL, existing namespace fixture)
 
 Run from the repository root, using the same gate SQLite build flags. Keep the
 host idle for the scale benchmark and run only one heavy benchmark at a time.
@@ -117,28 +119,76 @@ limit; repeat on an idle host if results are close.
 This is **store-only** evidence, not HTTP or whole-service latency. A baseline
 accept latency above 10 s demonstrates that writer queueing alone can consume
 the current producer deadline; it does not measure TLS or claim-worker fairness.
-Do not report an outcome until the coordinator supplies the actual numbers.
 
-| Profile | Old discovery / scope / accept | New discovery / scope / accept | Typed loads old / new |
+## Coordinator results at 8fd63a9c (2026-12-10)
+
+| Local check | Result |
+| --- | --- |
+| Isolated sustained sender load, logging OFF | 5/5 passed |
+| mover-store | 129 passed |
+| file-mover library | 165 passed |
+| Full API suite | 158/158 passed |
+| Clippy | Clean |
+| GitHub SLES gates | All passed, as reported by the coordinator |
+| Independent review | Approved; no correctness issues |
+
+The 10K jobs / 2,560,000 files store-only benchmark reported:
+
+| Profile, WSL gate SQLite flags | Old discovery / queued scope / queued accept | New discovery / queued scope / queued accept | New typed loads |
 | --- | --- | --- | --- |
-| Debug, WSL gate flags | Pending | Pending | Pending |
-| Release, WSL gate flags | Pending | Pending | Pending |
+| Release | 24.9 s / 24.9 s / 25.1 s | 0.58 s / 1.6 ms / 93 ms | 0 |
+| Debug | Not reported | 1.28 s / 4.0 ms / 83 ms | 0 |
 
-Then run the existing full store/file-mover tests and sustained-load test in the
-coordinator's supported namespace, including its late-claim, replay and status
-poll assertions. Both SLES gate modes and independent review remain required.
-Once this product PR merges, update #141 from main and rerun its strict 228 and
-modern matrices in debug and release with newly matching gate artifacts. Do not
-waive a first confirmation refusal, clear skip, display error, watchdog freshness
-miss or corrupted-last-row control. No real-host activation is authorized.
+The release baseline shows that the old writer command alone could exceed both
+the 2-second operator reply deadline and the producer's 10-second deadline.
+These are queued store-command timings, not HTTP latencies or guarantees on
+other hosts. WSL performance and CI results do not qualify real-manager behavior
+or authorize deployment. Earlier failed runs below remain historical evidence;
+they do not describe the accepted 8fd63a9c result.
 
-## Sustained-load scheduling regression (252f632; fix submitted)
+Once this product PR merges, merge main into #141 normally (no force push) and
+rerun its strict 228 and modern matrices in debug and release with newly matching
+gate artifacts. Do not waive a first confirmation refusal, clear skip, display
+error, watchdog freshness miss or corrupted-last-row control.
+
+## Remaining cost and invariant follow-up
+
+The settled-history optimization does **not** make a large genuinely unfinished
+backlog cheap. Every discovered candidate still receives typed reconstruction,
+including file/claim state and request-identity validation, on each retry pass.
+Those loads are paged, so queued writer commands can interleave, but the round's
+aggregate cost remains proportional to candidate/file state. The synchronous
+claim thread still completes discovery before visiting jobs. A 32-header command
+is a work bound, not a latency bound; thousands of partial or uncertain jobs,
+or slow storage, can still lengthen a round. Blocked and cancelled candidates
+are not blindly filtered out, since uncertain claim recovery must be preserved.
+The 10K256 settled benchmark does not measure that unfinished-backlog case.
+
+A small follow-up PR will add comments **and executable regressions beside** the
+reservation deletes in `finish_claim` and `history.rs`. The protected invariant
+is that reservations may be removed only when every claim is confirmed, or while
+forgetting the entire safely eligible job and its recovery linkage atomically.
+Removing them from a retained incomplete/uncertain job would silently hide it
+from the discovery screen. Existing startup validation and failed-final-receipt
+rollback controls remain; the requested extra delete-site tests are deferred
+because this closeout commit is docs only. No Rust comments/tests are changed
+here. This records the reviewer's P3s without representing the extra tests as
+already delivered.
+
+After the #141 reruns, B (modern stop-timeout drop-in) and C (TLS/admin suites
+under systemd) remain separate PRs. No real-host activation, core-policy/sysctl
+change, production NFS/deletion or release is authorized by these results.
+
+## Historical regression investigation (superseded by 8fd63a9c results)
+
+### Scheduling regression at 252f632
 
 Coordinator results: the sustained timer-load test failed 3/3 isolated runs on
 252f632 and passed 2/2 on main a7589ed. The terminal assertion was no late
 whole-set handoff during load. Store 128, file-mover library 162 and TLS 35
 passed locally; four other full-API failures passed in isolation. Those results
-do not qualify this correction; Cargo and the load rerun remain pending.
+were interim results only. The correction and final local reruns are recorded
+in the 8fd63a9c result section above.
 
 The load fixture retains at most 29 jobs (seed + four late + 24 producer jobs),
 so it cannot be stuck traversing multiple nonempty 32-header pages. The relevant
@@ -163,17 +213,16 @@ budget on each visited job and checks that the remaining discoveries keep the
 next pass due immediately after completion. The pre-fix lazy registration fails
 that assertion. Another regression proves backoff is retained and a reviewed
 reset is visited. Filesystem visits are substituted in these unit tests; they
-are not a claim that the real sustained-load test passed. Its assertions and
-client pacing are unchanged. No store SQL, page bound, queue yielding, custody
-check or scale benchmark is changed; repeat the existing benchmark to confirm
-its timing range and rerun the isolated and full API load cases locally.
+substitute filesystem visits and are not whole-service evidence by themselves.
+The final 5/5 real sustained-load result is recorded above. Its assertions and
+client pacing were unchanged.
 
-### Remaining failure after 4012c8ed: capture before another product change
+### Interim failure after 4012c8ed and diagnostic capture
 
 Coordinator rerun (including fmt): two isolated sustained-load passes and one
 failure with the same no-late-handoff assertion; the backlog correction is
-therefore **not sufficient**. The remaining cause is unconfirmed. No further
-scheduler change is claimed in this diagnostic update. The clippy
+was therefore insufficient at that revision. The later dispatch-time and
+queue-turn correction, and final passing results, are recorded below/above. The clippy
 `same_item_push` failure is fixed by removing the fabricated producer/timer
 string sequence from the unit test: it did not execute producer dispatch and
 could not prove alternation. The actual budget/due assertions remain.
@@ -185,7 +234,8 @@ Producer arrivals cannot restart a page round midway. Existing cached job due
 times are independent of the idle-discovery timestamp, but the current pass
 still finishes its discovery calls before visiting those jobs. Whether writer
 queueing, overdue/settling work, an in-flight child or delivery/receipt timing
-consumes the remaining window needs observation, not another inferred fix.
+consumed the remaining window required observation before the subsequent
+correction.
 
 The logging-OFF load monitor now saves a bounded test-side progress tail: 256
 rows, at most 4 KiB each, printed only under `SUSTAINED_FAILURE`. It reuses the
@@ -200,11 +250,11 @@ Read failures are diagnostic omissions, not service failures. This captures the
 ordering of status polls and child/receipt progress that the terminal panic
 snapshot loses. Logging configuration and all safety/timing assertions stay
 unchanged. A Rust regression checks tail bounds and oversized-row
-omission; its execution, the five-run load rerun and full API run remain pending
-because Cargo cannot be run here. Store code and the scale benchmark are
-unchanged. Keep the complete progress tail from any failed rerun for attribution.
+omission; it is included in the final local API validation above. The diagnostic
+change itself left store code and the scale benchmark unchanged. The progress
+tail remains available for any future regression.
 
-### Resumed throughput correction (2026-12-09; execution pending)
+### Throughput correction (2026-12-09; validated at 8fd63a9c)
 
 The user confirmed the fifth diagnostic run passed: **2 failures / 3 passes**.
 In the failures, claims progressed throughout the window, reaching 14/16 and
@@ -239,8 +289,7 @@ Two code paths now have deterministic regressions:
 Pass-end idle discovery, filtering, backoff/settling and custody gates remain.
 The scale benchmark setup and output definitions are unchanged; new discovery
 has two fewer queue turns over 10K256, with no additional typed history work.
-Only local timing results can establish the performance range and sustained
-acceptance. The partial progress rows cannot prove that these two costs alone
-account for every second of the failed runs. Run the new unit regressions, five
-isolated sustained runs, full API and the existing debug/release benchmark;
-no Cargo or qualified performance result is claimed here. #141 stays unchanged.
+The coordinator's local timing and sustained-load results are recorded above.
+The partial progress rows cannot prove that these two costs alone account for
+every second of the earlier failed runs. #141 stays unchanged until the product
+merge; its manager acceptance remains separate.
