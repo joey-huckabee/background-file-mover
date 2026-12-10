@@ -1130,22 +1130,49 @@ fn failed_last_receipt_rolls_back_claim_fact_and_reservation_release() {
     let f = Fixture::new();
     let mut db = Database::open(&f.db(), false).unwrap();
     let job = db.accept(&input("a", "one", "data"), &context()).unwrap();
-    let discoverable = |db: &Database| db.connection.query_row(
-        missing_retry::DISCOVERY_CANDIDATE, [job.job_id], |row| row.get::<_, bool>(0),
-    ).unwrap();
+    let discoverable = |db: &Database| {
+        db.connection
+            .query_row(missing_retry::DISCOVERY_CANDIDATE, [job.job_id], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
     let first = intent_for(&job, 0, 7);
     let last = intent_for(&job, 1, u64::MAX);
     db.begin_claim(&first).unwrap();
-    assert!(discoverable(&db), "unfinished first intent remains discoverable");
+    assert!(
+        discoverable(&db),
+        "unfinished first intent remains discoverable"
+    );
     db.finish_claim(&first).unwrap();
-    assert!(discoverable(&db), "first receipt must not release file 0's reservation");
-    assert_eq!(db.connection.query_row("SELECT count(*) FROM reservations", [], |r| r.get::<_,i64>(0)).unwrap(),2);
+    assert!(
+        discoverable(&db),
+        "first receipt must not release file 0's reservation"
+    );
+    assert_eq!(
+        db.connection
+            .query_row("SELECT count(*) FROM reservations", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
     db.begin_claim(&last).unwrap();
-    assert!(discoverable(&db), "unfinished final intent remains discoverable");
+    assert!(
+        discoverable(&db),
+        "unfinished final intent remains discoverable"
+    );
     db.connection.execute_batch("CREATE TRIGGER refuse_release BEFORE DELETE ON reservations BEGIN SELECT RAISE(ABORT,'injected release failure'); END;").unwrap();
-    let error = db.finish_claim(&last).err().expect("injected release failure must reject the receipt");
-    assert!(error.to_string().contains("injected release failure"), "{error}");
-    assert!(discoverable(&db), "rolled-back receipt cannot hide recovery work");
+    let error = db
+        .finish_claim(&last)
+        .expect_err("injected release failure must reject the receipt");
+    assert!(
+        error.to_string().contains("injected release failure"),
+        "{error}"
+    );
+    assert!(
+        discoverable(&db),
+        "rolled-back receipt cannot hide recovery work"
+    );
     assert!(
         !load_claim(&db.connection, job.job_id, 1)
             .unwrap()
@@ -1174,8 +1201,17 @@ fn failed_last_receipt_rolls_back_claim_fact_and_reservation_release() {
         db.finish_claim(&last).unwrap().recording.handoff(),
         Handoff::Ready202
     );
-    assert!(!discoverable(&db), "completed handoff is no longer a retry candidate");
-    assert_eq!(db.connection.query_row("SELECT count(*) FROM reservations", [], |r| r.get::<_,i64>(0)).unwrap(),0);
+    assert!(
+        !discoverable(&db),
+        "completed handoff is no longer a retry candidate"
+    );
+    assert_eq!(
+        db.connection
+            .query_row("SELECT count(*) FROM reservations", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     drop(db);
     assert_eq!(
         Store::open(f.db())
@@ -4119,18 +4155,20 @@ fn digest_of(s: &Store, id: i64) -> String {
 fn history_forget_reservation_release_is_atomic_with_all_job_linkage() {
     let f = Fixture::new();
     let s = Store::open(f.db()).unwrap();
-    let j = s.accept(&input("g","ledger-clear","data"),&context()).unwrap();
+    let j = s
+        .accept(&input("g", "ledger-clear", "data"), &context())
+        .unwrap();
     let id = j.job_id;
-    let first = intent_for(&j,0,7);
+    let first = intent_for(&j, 0, 7);
     s.begin_claim(&first).unwrap();
     s.finish_claim(&first).unwrap();
-    s.note_missing(id,1,100).unwrap();
-    assert_eq!(s.admin_clear(id, |_| false).unwrap(),ClearOutcome::Skipped);
-    s.admin_cancel(id,"test",100).unwrap();
-    assert_eq!(s.admin_clear(id, |_| false).unwrap(),ClearOutcome::Skipped);
-    assert_eq!(s.settle_cancellations(101, || false, |_| false).unwrap(),1);
-    assert_eq!(s.admin_clear(id, |_| true).unwrap(),ClearOutcome::Busy);
-    assert_eq!(s.missing_retry_jobs().unwrap(),vec![(id,0)]);
+    s.note_missing(id, 1, 100).unwrap();
+    assert_eq!(s.admin_clear(id, |_| false).unwrap(), ClearOutcome::Skipped);
+    s.admin_cancel(id, "test", 100).unwrap();
+    assert_eq!(s.admin_clear(id, |_| false).unwrap(), ClearOutcome::Skipped);
+    assert_eq!(s.settle_cancellations(101, || false, |_| false).unwrap(), 1);
+    assert_eq!(s.admin_clear(id, |_| true).unwrap(), ClearOutcome::Busy);
+    assert_eq!(s.missing_retry_jobs().unwrap(), vec![(id, 0)]);
     // Fail at the final jobs delete, AFTER every child delete in forget().
     // Reordering child deletes cannot bypass the rollback proof: the whole
     // transaction must restore the cancelled job and its discovery ledger.
@@ -4138,27 +4176,59 @@ fn history_forget_reservation_release_is_atomic_with_all_job_linkage() {
         db.connection.execute_batch("CREATE TRIGGER refuse_job_forget BEFORE DELETE ON jobs BEGIN SELECT RAISE(ABORT,'injected history rollback'); END;")?;
         Ok(())
     }).unwrap();
-    let error = s.admin_clear(id, |_| false).err().expect("injected history rollback must reject the clear");
-    assert!(error.to_string().contains("injected history rollback"), "{error}");
+    let error = s
+        .admin_clear(id, |_| false)
+        .expect_err("injected history rollback must reject the clear");
+    assert!(
+        error.to_string().contains("injected history rollback"),
+        "{error}"
+    );
     assert!(s.get(id).unwrap().is_some());
-    assert_eq!(s.claim_intent(id,0).unwrap(),Some((first,true)));
-    assert_eq!(s.missing_retry_jobs().unwrap(),vec![(id,0)]);
-    assert_eq!(s.call(move |db| Ok(db.connection.query_row(
-        "SELECT count(*) FROM reservations WHERE job_id=?1",[id],|row| row.get::<_,i64>(0),
-    )?)).unwrap(),2);
-    s.call(|db| { db.connection.execute_batch("DROP TRIGGER refuse_job_forget")?; Ok(()) }).unwrap();
-    assert_eq!(s.admin_clear(id, |_| false).unwrap(),ClearOutcome::Cleared);
+    assert_eq!(s.claim_intent(id, 0).unwrap(), Some((first, true)));
+    assert_eq!(s.missing_retry_jobs().unwrap(), vec![(id, 0)]);
+    assert_eq!(
+        s.call(move |db| Ok(db.connection.query_row(
+            "SELECT count(*) FROM reservations WHERE job_id=?1",
+            [id],
+            |row| row.get::<_, i64>(0),
+        )?))
+        .unwrap(),
+        2
+    );
+    s.call(|db| {
+        db.connection
+            .execute_batch("DROP TRIGGER refuse_job_forget")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.admin_clear(id, |_| false).unwrap(), ClearOutcome::Cleared);
     assert!(s.get(id).unwrap().is_none());
     assert!(s.missing_retry_jobs().unwrap().is_empty());
-    let counts = s.call(move |db| {
-        ["jobs","files","claims","reservations","missing","cancellations"].into_iter().map(|table| {
-            Ok(db.connection.query_row(&format!("SELECT count(*) FROM {table} WHERE job_id=?1"),[id],|row| row.get::<_,i64>(0))?)
-        }).collect::<Result<Vec<_>>>()
-    }).unwrap();
-    assert_eq!(counts,vec![0;6]);
-    assert_eq!(s.job_id_high_water().unwrap(),id);
+    let counts = s
+        .call(move |db| {
+            [
+                "jobs",
+                "files",
+                "claims",
+                "reservations",
+                "missing",
+                "cancellations",
+            ]
+            .into_iter()
+            .map(|table| {
+                Ok(db.connection.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE job_id=?1"),
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .collect::<Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert_eq!(counts, vec![0; 6]);
+    assert_eq!(s.job_id_high_water().unwrap(), id);
     drop(s);
-    assert_eq!(Store::open(f.db()).unwrap().job_count().unwrap(),0);
+    assert_eq!(Store::open(f.db()).unwrap().job_count().unwrap(), 0);
 }
 
 #[test]
