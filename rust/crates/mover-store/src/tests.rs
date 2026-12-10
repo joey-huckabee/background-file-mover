@@ -1143,7 +1143,8 @@ fn failed_last_receipt_rolls_back_claim_fact_and_reservation_release() {
     db.begin_claim(&last).unwrap();
     assert!(discoverable(&db), "unfinished final intent remains discoverable");
     db.connection.execute_batch("CREATE TRIGGER refuse_release BEFORE DELETE ON reservations BEGIN SELECT RAISE(ABORT,'injected release failure'); END;").unwrap();
-    assert!(db.finish_claim(&last).is_err());
+    let error = db.finish_claim(&last).err().expect("injected release failure must reject the receipt");
+    assert!(error.to_string().contains("injected release failure"), "{error}");
     assert!(discoverable(&db), "rolled-back receipt cannot hide recovery work");
     assert!(
         !load_claim(&db.connection, job.job_id, 1)
@@ -4130,20 +4131,22 @@ fn history_forget_reservation_release_is_atomic_with_all_job_linkage() {
     assert_eq!(s.settle_cancellations(101, || false, |_| false).unwrap(),1);
     assert_eq!(s.admin_clear(id, |_| true).unwrap(),ClearOutcome::Busy);
     assert_eq!(s.missing_retry_jobs().unwrap(),vec![(id,0)]);
-    // This fails AFTER forget() has deleted claims and reservations. The whole
+    // Fail at the final jobs delete, AFTER every child delete in forget().
+    // Reordering child deletes cannot bypass the rollback proof: the whole
     // transaction must restore the cancelled job and its discovery ledger.
     s.call(|db| {
-        db.connection.execute_batch("CREATE TRIGGER refuse_file_forget BEFORE DELETE ON files BEGIN SELECT RAISE(ABORT,'injected history rollback'); END;")?;
+        db.connection.execute_batch("CREATE TRIGGER refuse_job_forget BEFORE DELETE ON jobs BEGIN SELECT RAISE(ABORT,'injected history rollback'); END;")?;
         Ok(())
     }).unwrap();
-    assert!(s.admin_clear(id, |_| false).is_err());
+    let error = s.admin_clear(id, |_| false).err().expect("injected history rollback must reject the clear");
+    assert!(error.to_string().contains("injected history rollback"), "{error}");
     assert!(s.get(id).unwrap().is_some());
     assert_eq!(s.claim_intent(id,0).unwrap(),Some((first,true)));
     assert_eq!(s.missing_retry_jobs().unwrap(),vec![(id,0)]);
     assert_eq!(s.call(move |db| Ok(db.connection.query_row(
         "SELECT count(*) FROM reservations WHERE job_id=?1",[id],|row| row.get::<_,i64>(0),
     )?)).unwrap(),2);
-    s.call(|db| { db.connection.execute_batch("DROP TRIGGER refuse_file_forget")?; Ok(()) }).unwrap();
+    s.call(|db| { db.connection.execute_batch("DROP TRIGGER refuse_job_forget")?; Ok(()) }).unwrap();
     assert_eq!(s.admin_clear(id, |_| false).unwrap(),ClearOutcome::Cleared);
     assert!(s.get(id).unwrap().is_none());
     assert!(s.missing_retry_jobs().unwrap().is_empty());
