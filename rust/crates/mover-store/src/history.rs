@@ -46,6 +46,10 @@ fn forget(tx: &Connection, id: i64) -> Result<u64> {
         "DELETE FROM transfers WHERE job_id=?1",
         "DELETE FROM missing WHERE job_id=?1",
         "DELETE FROM claims WHERE job_id=?1",
+        // The only other valid ledger release forgets the entire eligible job
+        // in this SAME transaction. Never reuse it for a retained incomplete
+        // job: discovery would lose its recovery hint. Regression:
+        // tests::history_forget_reservation_release_is_atomic_with_all_job_linkage.
         "DELETE FROM reservations WHERE job_id=?1",
         "DELETE FROM destination_bindings WHERE job_id=?1",
         "DELETE FROM files WHERE job_id=?1",
