@@ -29,7 +29,7 @@ def complete_arm(context):
 
 class Acceptance(unittest.TestCase):
     def test_partial_matrix_never_constructs_or_arms_an_abort_case(self):
-        from systemd_acceptance import exercise, ABORT_KINDS, ABORT_EXCLUSION_REASON, HISTORY_DEFERRAL_REASON, KINDS, FAULTS
+        from systemd_acceptance import exercise, ABORT_KINDS, ABORT_EXCLUSION_REASON, KINDS, FAULTS
         report = dict(cases=[], manager_profile='228', exclude_watchdog_abort=True,
                       driver_sha256={'bundle/file-mover.service.in': 'synthetic'})
         constructed = []
@@ -43,23 +43,23 @@ class Acceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exercise(unavailable_case, host, forbidden, forbidden, forbidden, Path(folder),
                      'fixture', report, core_prepare=forbidden, core_check=forbidden)
-        self.assertEqual(len(constructed), 24)
-        self.assertEqual(len(report['cases']), 24)
+        self.assertEqual(len(constructed), 28)
+        self.assertEqual(len(report['cases']), 28)
         self.assertTrue(all(not c.get('passed', False) for c in report['cases']))
         skipped = [r for r in report['not_run'] if r.get('status') == 'not_run']
-        self.assertEqual(len(skipped), 32)
-        self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS)|{'large-history'})
+        self.assertEqual(len(skipped), 28)
+        self.assertEqual({r['case'] for r in skipped}, set(ABORT_KINDS))
         self.assertIn('incomplete-stop', ABORT_KINDS) # stop timeout caused a real SIGABRT on modern
-        self.assertTrue(all(r['reason'] == (HISTORY_DEFERRAL_REASON if r['case']=='large-history' else ABORT_EXCLUSION_REASON) for r in skipped))
+        self.assertTrue(all(r['reason'] == ABORT_EXCLUSION_REASON for r in skipped))
         self.assertEqual({(r['case'], r['profile'], r['production']) for r in skipped},
-                         {(k,p,b) for k in set(ABORT_KINDS)|{'large-history'} for p in ('debug','release') for b in (False,True)})
-        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS-{'large-history'})+2*len(set(KINDS)-set(FAULTS)-{'large-history'}),24)
+                         {(k,p,b) for k in set(ABORT_KINDS) for p in ('debug','release') for b in (False,True)})
+        self.assertEqual(2*len(set(KINDS)-ABORT_KINDS)+2*len(set(KINDS)-set(FAULTS)),28)
         from systemd_acceptance import matrix_status
         with self.assertRaises(AssertionError):
             matrix_status(report) # ordinary failures never become a successful partial matrix
         for row in report['cases']:
             row['passed'] = True
-        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort and large-history and SD-GAP-TLS-ADMIN-SUITES unqualified')
+        self.assertEqual(matrix_status(report), 'PARTIAL: watchdog abort and SD-GAP-TLS-ADMIN-SUITES unqualified')
         self.assertFalse(report['acceptance_evidence'])
         report['cases'].append(dict(case='critical-writer', profile='debug', production=False, passed=True))
         with self.assertRaises(AssertionError):
@@ -123,56 +123,53 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('PID 901', text)
 
     def test_profile_selection_changes_expected_matrix_without_crediting_other_profile(self):
-        from systemd_acceptance import matrix_status, KINDS, ABORT_KINDS, FAULTS, ABORT_EXCLUSION_REASON, deferred_history
+        from systemd_acceptance import matrix_status, KINDS, ABORT_KINDS, FAULTS, ABORT_EXCLUSION_REASON
         for profile in ('debug','release'):
             r = dict(profiles=[profile], exclude_watchdog_abort=True,
                 cases=[dict(case=k,profile=profile,production=b,passed=True)
-                       for b in (False,True) for k in KINDS if k not in ABORT_KINDS|{'large-history'} and not (b and k in FAULTS)],
+                       for b in (False,True) for k in KINDS if k not in ABORT_KINDS and not (b and k in FAULTS)],
                 not_run=[dict(case=k,profile=profile,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
-                         for b in (False,True) for k in ABORT_KINDS]+[deferred_history('large-history',profile,b) for b in (False,True)])
-            self.assertEqual(len(r['cases']),12)
-            self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort and large-history and unselected artifact profile unqualified')
+                         for b in (False,True) for k in ABORT_KINDS])
+            self.assertEqual(len(r['cases']),14)
+            self.assertEqual(matrix_status(r),'PARTIAL: watchdog abort and unselected artifact profile unqualified')
             r['profiles']=['debug','release']
             with self.assertRaises(AssertionError): matrix_status(r)
 
-    def test_history_deferral_is_exact_on_both_managers_and_all_profiles(self):
+    def test_history_is_required_on_both_managers_and_all_profiles(self):
         import copy
-        from systemd_acceptance import matrix_status, KINDS, FAULTS, deferred_history, HISTORY_DEFERRAL_REASON
+        from systemd_acceptance import matrix_status, KINDS, FAULTS
         for manager in ('228','modern'):
-            rows=[deferred_history('large-history',p,b) for p in ('debug','release') for b in (False,True)]
             r=dict(manager_profile=manager, profiles=['debug','release'],
                    cases=[dict(case=k,profile=p,production=b,passed=True) for p in ('debug','release')
-                          for b in (False,True) for k in KINDS if k != 'large-history' and not (b and k in FAULTS)],
-                   not_run=rows)
-            self.assertEqual(matrix_status(r),'PARTIAL: large-history unqualified')
-            self.assertFalse(r['acceptance_evidence'])
-            self.assertTrue(all(row['reason']==HISTORY_DEFERRAL_REASON and row['decision_date']=='2026-12-04' for row in rows))
-            self.assertIsNone(deferred_history('load','debug',False))
-            for mutate in ('missing','duplicate','reason','date','ordinary-failure','sneaked-history'):
-                bad=copy.deepcopy(r)
-                if mutate=='missing':bad['not_run'].pop()
-                if mutate=='duplicate':bad['not_run'].append(dict(rows[0]))
-                if mutate=='reason':bad['not_run'][0]['reason']='pass by smaller history'
-                if mutate=='date':bad['not_run'][0]['decision_date']='2026-12-03'
-                if mutate=='ordinary-failure':bad['cases'][0]['passed']=False
-                if mutate=='sneaked-history':bad['cases'].append(dict(case='large-history',profile='debug',production=False,passed=True))
-                with self.subTest(manager=manager,mutate=mutate),self.assertRaises(AssertionError):matrix_status(bad)
+                          for b in (False,True) for k in KINDS if not (b and k in FAULTS)], not_run=[])
+            self.assertEqual(matrix_status(r),'PASSED') # synthetic complete matrix only
+            for p in ('debug','release'):
+                for production in (False,True):
+                    key=('large-history',p,production)
+                    for mutate in ('missing','failed','obsolete-deferral','duplicate'):
+                        bad=copy.deepcopy(r)
+                        index=next(i for i,c in enumerate(bad['cases']) if (c['case'],c['profile'],c['production'])==key)
+                        if mutate=='missing':bad['cases'].pop(index)
+                        if mutate=='failed':bad['cases'][index]['passed']=False
+                        if mutate=='obsolete-deferral':bad['not_run'].append(dict(case=key[0],profile=p,production=production,status='not_run',reason='old history deferral'))
+                        if mutate=='duplicate':bad['cases'].append(dict(bad['cases'][index]))
+                        with self.subTest(manager=manager,key=key,mutate=mutate),self.assertRaises(AssertionError):matrix_status(bad)
 
     def test_partial_headline_names_every_unapproved_coverage_gap(self):
-        from systemd_acceptance import matrix_status, KINDS, FAULTS, ABORT_KINDS, deferred_history, ABORT_EXCLUSION_REASON
+        from systemd_acceptance import matrix_status, KINDS, FAULTS, ABORT_KINDS, ABORT_EXCLUSION_REASON
         for exclude_abort in (False,True):
             excluded=set(ABORT_KINDS) if exclude_abort else set()
             r=dict(profiles=['debug','release'],exclude_watchdog_abort=exclude_abort,
                    unapproved_coverage_gaps=[{'id':'SD-GAP-TLS-ADMIN-SUITES'},{'id':'SD-GAP-SECOND'}],
                    cases=[dict(case=k,profile=p,production=b,passed=True) for p in ('debug','release')
-                          for b in (False,True) for k in KINDS if k not in excluded|{'large-history'} and not (b and k in FAULTS)],
-                   not_run=[deferred_history('large-history',p,b) for p in ('debug','release') for b in (False,True)] +
-                           [dict(case=k,profile=p,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
+                          for b in (False,True) for k in KINDS if k not in excluded and not (b and k in FAULTS)],
+                   not_run=[dict(case=k,profile=p,production=b,status='not_run',reason=ABORT_EXCLUSION_REASON)
                             for k in excluded for p in ('debug','release') for b in (False,True)])
             status=matrix_status(r)
             self.assertTrue(status.startswith('PARTIAL: '))
             self.assertIn('SD-GAP-TLS-ADMIN-SUITES',status)
             self.assertIn('SD-GAP-SECOND',status)
+            self.assertNotIn('large-history',status)
             self.assertFalse(r['acceptance_evidence'])
 
     def test_history_account_is_provisioned_before_large_dataset(self):
@@ -180,6 +177,8 @@ class Acceptance(unittest.TestCase):
         from systemd_history import exercise
         account = []
         def execute(script, *args, **kwargs):
+            if script=='head -c 4194305 /proc/41/mountinfo':
+                return SimpleNamespace(stdout='1 0 0:1 / / rw - overlay overlay rw\n',returncode=0)
             return SimpleNamespace(stdout=json.dumps({'phase':'NoActiveOwner'}),returncode=0)
         def private(script, payload, **kwargs):
             self.assertIn('--admin-account-init',script)
@@ -191,6 +190,7 @@ class Acceptance(unittest.TestCase):
             Path(args[-1]).write_bytes(b'empty synthetic fixture')
         def populate(*args):
             self.assertEqual(account,[True])
+            self.assertEqual(c.result['history_endpoint_mounts'][0]['pid'],'41')
             raise RuntimeError('intentional stop before constructing large SQL fixture')
         with tempfile.TemporaryDirectory(prefix='systemd-') as folder:
             c = SimpleNamespace(base='/tmp/owned',binary='/tmp/debug',config_path='/tmp/owned/config.json',
@@ -1180,19 +1180,265 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 metadata(bad, '9001')
 
-    def test_history_poller_uses_only_private_status_and_requires_running(self):
-        from systemd_history import private_running_status
-        c=SimpleNamespace(binary='/tmp/app',config_path='/tmp/config')
+    def test_confirmation_measurement_observes_recovery_but_preserves_strict_failure(self):
+        from systemd_history import confirmation_with_measurement
+        now=[100.0]
+        waits=[]
+        def wait(seconds):
+            waits.append(seconds)
+            now[0]+=seconds
+        strict=AssertionError('original strict 503')
+        records=[]
+        replies=iter([(503,'storage_unavailable'),(503,'service_busy'),(200,None)])
+        def request(method,path,**kwargs):
+            self.assertEqual((method,path),('GET','fixture-confirmation'))
+            self.assertEqual(kwargs['selection'],[1,2])
+            code,error=next(replies)
+            entry=dict(operation='confirmation',http_status=code,start=now[0],elapsed_seconds=2)
+            if error:entry['error_code']=error
+            now[0]+=2
+            records.append(entry)
+            if not kwargs.get('measurement'):
+                self.assertTrue(kwargs['witness'])
+                raise strict
+            self.assertNotIn('witness',kwargs) # diagnostics are not freshness evidence
+            return entry
+        result={}
+        checkpoints=[]
+        with self.assertRaises(AssertionError) as caught:
+            confirmation_with_measurement(request,'fixture-confirmation',[1,2],records,result,90,
+                lambda:checkpoints.append(True),clock=lambda:now[0],wait=wait)
+        self.assertIs(caught.exception,strict)
+        measure=result['history_confirmation_availability_measurement']
+        self.assertEqual(measure['status'],'first_success_observed')
+        self.assertFalse(measure['acceptance_passed'])
+        self.assertEqual(measure['strict_failure_after_ready_observed_seconds'],12)
+        self.assertEqual(measure['first_success_after_ready_observed_seconds'],19)
+        self.assertEqual(waits,[1,2])
+        self.assertEqual([a['http_status'] for a in measure['attempts']],[503,200])
+        self.assertTrue(checkpoints)
+        # A diagnostic transport failure also leaves the acceptance failure intact.
+        records=[dict(operation='confirmation',http_status=503,
+                      error_code='storage_unavailable',start=now[0],elapsed_seconds=2)]
+        result={}
+        def broken_request(*args,**kwargs):
+            if kwargs.get('measurement'):raise RuntimeError('PRIVATE_BYTES')
+            raise strict
+        with self.assertRaises(AssertionError) as caught:
+            confirmation_with_measurement(broken_request,'fixture',[1],records,result,90,
+                clock=lambda:now[0],wait=wait)
+        self.assertIs(caught.exception,strict)
+        self.assertEqual(result['history_confirmation_availability_measurement']['status'],'observation_error')
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
+    def test_confirmation_measurement_is_bounded_and_does_not_hide_other_errors(self):
+        from systemd_history import measure_confirmation, confirmation_with_measurement
+        now=[0.0]
+        def wait(seconds):now[0]+=seconds
+        count=[]
+        def unavailable():
+            count.append(True)
+            return dict(http_status=503,error_code='storage_unavailable')
+        record={}
+        measure_confirmation(unavailable,record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['status'],'observation_window_exhausted')
+        self.assertEqual(record['elapsed_seconds'],8)
+        self.assertEqual(len(count),3) # attempts at 1,3,7; none at/after deadline
+        def broken():raise RuntimeError('PRIVATE_HTTP_BYTES')
+        record={}
+        measure_confirmation(broken,record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['error_type'],'RuntimeError')
+        self.assertNotIn('PRIVATE',json.dumps(record))
+        record={}
+        measure_confirmation(lambda:dict(http_status=401,error_code='authentication_required'),
+                             record,0,clock=lambda:now[0],wait=wait,budget=8)
+        self.assertEqual(record['status'],'nonretryable_observation')
+        for entry in ({'operation':'clear','http_status':503,'error_code':'storage_unavailable'},
+                      {'operation':'confirmation','http_status':400,'error_code':'invalid_selection'}):
+            result={}
+            def strict(*args,**kwargs):raise AssertionError('strict')
+            with self.assertRaisesRegex(AssertionError,'strict'):
+                confirmation_with_measurement(strict,'fixture',[1],[entry],result,0)
+            self.assertEqual(result,{})
+
+    def test_modern_history_unit_uses_prepared_mounts_without_changing_common_unit(self):
+        ordinary=render('/tmp/debug','/tmp/c.json','/run/e.env')
+        self.assertNotIn('MountAPIVFS=',ordinary)
+        self.assertNotIn('BindLogSockets=',ordinary)
+        for canonical in (False,True):
+            history=render('/tmp/debug','/tmp/c.json','/run/e.env',pre_mounted_root=True,canonical=canonical)
+            self.assertIn('RootDirectory=/sles\nMountAPIVFS=no\nBindLogSockets=no\n',history)
+            self.assertIn('NoNewPrivileges=yes',history)
+            self.assertIn('CapabilityBoundingSet=\n',history)
+            self.assertIn('WatchdogSec=120',history)
+
+    def test_history_service_mount_evidence_rejects_subdirectory_root_and_aliases(self):
+        from systemd_history import direct_local_mounts
+        paths=['/tmp/local/fixture/operator/api.sock','/tmp/local/fixture/account','/tmp/local/fixture/credentials']
+        direct='1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n'
+        self.assertEqual(set(direct_local_mounts(direct,paths)),set(paths))
+        for bad in (direct.replace('0:1 / /','0:1 /sles /'),
+                    direct+'3 1 0:1 / /alias rw - overlay overlay rw\n',
+                    direct+'3 1 0:3 /subdir /tmp/local rw - tmpfs tmpfs rw\n',
+                    direct.replace('overlay overlay','nfs server'), ''):
+            with self.subTest(inventory=bad),self.assertRaises(AssertionError):
+                direct_local_mounts(bad,paths)
+        # A safe nested mount cannot hide an unsafe ancestor root.
+        unsafe=direct.replace('0:1 / /','0:1 /sles /')+'3 1 0:3 / /tmp/local rw - tmpfs tmpfs rw\n'
+        with self.assertRaises(AssertionError):direct_local_mounts(unsafe,paths)
+
+    def test_history_chroot_without_visible_root_checks_all_remaining_mounts(self):
+        from systemd_history import direct_local_mounts, record_service_mounts
+        # proc/dev/notify remain visible, but the enclosing '/' mount point is
+        # outside this chroot. Match the product's visible-ancestor semantics.
+        text=('2 1 0:2 / /proc rw - proc proc rw\n'
+              '3 1 0:3 / /dev rw - tmpfs tmpfs rw\n'
+              '4 1 0:4 /notify /run/systemd/notify rw - tmpfs tmpfs rw\n')
+        paths=['/tmp/local/fixture/operator/api.sock','/tmp/local/fixture/account']
+        self.assertEqual(direct_local_mounts(text,paths),dict.fromkeys(paths,[]))
+        result={}
+        record_service_mounts(result,'41',text,paths)
+        observed=result['history_mount_observations'][0]
+        self.assertTrue(observed['passed'])
+        self.assertFalse(observed['visible_root_entry'])
+        self.assertEqual(observed['paths_without_visible_ancestor'],paths)
+        self.assertEqual(observed['mountinfo'],text)
+        # No '/' entry does NOT excuse unsafe visible ancestor mounts.
+        for extra in ('5 1 0:5 /subdir /tmp/local rw - tmpfs tmpfs rw\n',
+                      '5 1 0:5 / /tmp/local rw - nfs server rw\n',
+                      '5 1 0:5 / /tmp/local rw - tmpfs tmpfs rw\n6 1 0:5 / /alias rw - tmpfs tmpfs rw\n',
+                      '5 1 0:5 / /tmp/local/fixture/operator/api.sock rw - tmpfs tmpfs rw\n'):
+            result={}
+            with self.subTest(extra=extra),self.assertRaises(AssertionError):
+                record_service_mounts(result,'41',text+extra,paths)
+            self.assertFalse(result['history_mount_observations'][0]['passed'])
+            self.assertEqual(result['history_mount_observations'][0]['mountinfo'],text+extra)
+
+    def test_history_mount_failure_capture_and_read_are_bounded(self):
+        from systemd_history import record_service_mounts, MOUNTINFO_READ_LIMIT, MOUNTINFO_EVIDENCE_LIMIT
+        text='1 0 0:1 /sles / rw - overlay overlay rw\n'
+        for size in (0,MOUNTINFO_READ_LIMIT):
+            result={}
+            inventory=text+'x'*size
+            with self.assertRaises(AssertionError):record_service_mounts(result,'41',inventory,['/tmp/socket'])
+            entry=result['history_mount_observations'][0]
+            capture=''.join(entry.get(key,'') for key in ('mountinfo','mountinfo_prefix','mountinfo_suffix'))
+            self.assertLessEqual(len(capture.encode()),MOUNTINFO_EVIDENCE_LIMIT)
+            self.assertEqual(entry['source'],'/proc/41/mountinfo')
+            self.assertEqual(entry['observed_bytes'],len(inventory))
+            self.assertEqual(entry['truncated'],size>0)
+            self.assertFalse(entry['passed'])
+
+    def test_actual_history_clear_request_uses_integer_selection_and_confirmation(self):
+        from systemd_history import clear_history, clear_batches
+        for ids in (next(clear_batches()),[10000],[(1<<63)-1], [1,1,2]):
+            calls=[]
+            def request(method,path,data,proof,**kwargs):
+                # Round-trip the exact data the real private request JSON-encodes.
+                wire=json.dumps(data).encode()
+                decoded=json.loads(wire)
+                self.assertEqual(set(decoded),{'job_ids'})
+                self.assertEqual(decoded['job_ids'],ids)
+                self.assertTrue(all(type(i) is int and 0<i<(1<<63) for i in decoded['job_ids']))
+                self.assertEqual((method,path),('POST','/api/v2/admin/jobs/clear-history'))
+                self.assertEqual(proof,'PRIVATE_CONFIRMATION')
+                self.assertEqual(kwargs,dict(witness=True,selection=ids))
+                self.assertNotIn(b'PRIVATE_CONFIRMATION',wire)
+                calls.append(True)
+                return {'cleared_count':len(set(ids))}
+            self.assertEqual(clear_history(request,ids,'PRIVATE_CONFIRMATION'),{'cleared_count':len(set(ids))})
+            self.assertEqual(calls,[True])
+
+    def test_history_clear_selection_is_batched_not_one_10000_id_request(self):
+        from systemd_history import clear_batches
+        batches=list(clear_batches())
+        self.assertEqual(len(batches),313)
+        self.assertEqual([i for batch in batches for i in batch],list(range(1,10001)))
+        self.assertTrue(all(0 < len(batch) <= 32 for batch in batches))
+        self.assertLess(max(len('/api/v2/admin/jobs?confirm_action=clear-history&job_ids='+','.join(map(str,batch))) for batch in batches),256)
+
+    def test_history_error_diagnostics_allow_only_public_codes_and_safe_metadata(self):
+        from systemd_history import admin_outcome, require_admin_success, safe_error_code
+        from unittest.mock import patch
+        for code in ('storage_unavailable','service_busy'):
+            entry=dict(operation='confirmation',selection_count=32,first_job=1,last_job=32)
+            with patch('systemd_history.time.monotonic',return_value=12.125):
+                admin_outcome(entry,503,{'error':code,'token':'PRIVATE_TOKEN','detail':'PRIVATE_BODY'},10)
+            self.assertEqual(entry['elapsed_seconds'],2.125)
+            self.assertEqual(entry['error_code'],code)
+            with self.assertRaises(AssertionError) as error:require_admin_success(entry)
+            self.assertIn(code,str(error.exception))
+            self.assertNotIn('PRIVATE',str(error.exception))
+        for body in (None,[],{'error':[]},{'error':'PRIVATE_IDENTIFIER'},{'error':{'token':'PRIVATE'}}):
+            self.assertEqual(safe_error_code(body),'unrecognized_error_code')
+        entry={}
+        with patch('systemd_history.time.monotonic',return_value=11):
+            admin_outcome(entry,200,{'cookie':'PRIVATE'},10)
+        require_admin_success(entry)
+        self.assertEqual(entry,dict(http_status=200,elapsed_seconds=1))
+
+    def test_history_poller_authenticates_only_on_admin_https_and_refuses_errors(self):
+        from systemd_history import admin_display_poll
         calls=[]
-        def execute(script,user,check):
-            calls.append((script,user,check))
-            return SimpleNamespace(returncode=0,stdout='{"phase":"Running"}')
-        self.assertEqual(private_running_status(c,execute)['phase'],'Running')
-        self.assertEqual(calls,[('/tmp/app --status /tmp/config','1000:1000',False)])
-        for response in (SimpleNamespace(returncode=2,stdout='{"phase":"Failed"}'),
-                         SimpleNamespace(returncode=0,stdout='{"phase":"Starting"}')):
-            with self.assertRaises(AssertionError):
-                private_running_status(c,lambda *a,**kw:response)
+        body=dict(items=[],next_cursor=None,confirmation=None)
+        def wire(code=200,value=body):
+            payload=json.dumps(value).encode()
+            return f'HTTP/1.1 {code} Test\r\nContent-Length: {len(payload)}\r\n\r\n'.encode()+payload
+        def client(command,payload,**kw):
+            calls.append((command,payload,kw))
+            return wire()
+        result=admin_display_poll(client,'/sles/private-creds','session=PRIVATE_COOKIE','PRIVATE_CSRF')
+        self.assertEqual(result,{'http_status':200,'item_count':0})
+        command,payload,options=calls[0]
+        self.assertIn('-connect 127.0.0.1:19880',command)
+        self.assertIn('-verify_return_error',command)
+        self.assertNotIn('PRIVATE_',command)
+        self.assertTrue(payload.startswith(b'GET /api/v2/admin/jobs?limit=1 HTTP/1.1\r\n'))
+        self.assertIn(b'Cookie: session=PRIVATE_COOKIE\r\n',payload)
+        self.assertIn(b'Mover-CSRF-Token: PRIVATE_CSRF\r\n',payload)
+        self.assertEqual(options,dict(manager=True,phase='history-display-poll',timeout=20,record_operation=False))
+        for code in (401,403,503):
+            with self.assertRaises(AssertionError) as error:
+                admin_display_poll(lambda *a,**kw:wire(code,{'error':'storage_unavailable','private':'PRIVATE_VALUE'}),'/creds','c','t')
+            self.assertNotIn('PRIVATE_VALUE',str(error.exception))
+        for bad in ({'phase':'Running'},dict(items=[{},{}],next_cursor=None,confirmation=None),
+                    dict(items=[],next_cursor=None,confirmation={'token':'PRIVATE_VALUE'})):
+            with self.assertRaises(AssertionError):admin_display_poll(lambda *a,**kw:wire(value=bad),'/creds','c','t')
+
+    def test_background_private_input_does_not_mutate_or_checkpoint_shared_report(self):
+        import ast
+        import subprocess
+        import time
+        source=ROOT/'scripts/check-systemd-boundaries.py'
+        node=next(n for n in ast.walk(ast.parse(source.read_text())) if isinstance(n,ast.FunctionDef) and n.name=='stdin_exec')
+        module=ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[]))
+        for record_operation in (False,True):
+            report={};saved=[];calls=[]
+            def run(command,**options):
+                calls.append((command,options))
+                return SimpleNamespace(returncode=0,stdout=b'private response',stderr=b'')
+            env=dict(engine=['podman','--connection','test'],prefix=lambda user:['exec','container'],
+                     record=report,checkpoint=lambda:saved.append(True),time=time,
+                     subprocess=SimpleNamespace(run=run,TimeoutExpired=subprocess.TimeoutExpired))
+            exec(compile(module,str(source),'exec'),env)
+            self.assertEqual(env['stdin_exec']('openssl test',b'PRIVATE_REQUEST',manager=True,
+                phase='history-display-poll',timeout=20,record_operation=record_operation),b'private response')
+            self.assertEqual(calls[0][1]['input'],b'PRIVATE_REQUEST')
+            self.assertNotIn('PRIVATE_REQUEST',repr(calls[0][0]))
+            self.assertNotIn('PRIVATE_REQUEST',repr(report))
+            self.assertEqual(len(saved),2 if record_operation else 0)
+            self.assertEqual(bool(report),record_operation)
+
+    def test_display_poll_requires_real_clear_overlap_and_reports_distribution(self):
+        from systemd_history import display_poll_evidence
+        samples=[dict(http_status=200,start=11,end=12),dict(http_status=200,start=12.5,end=13)]
+        witnesses=[dict(kind='POST',start=11.5,end=14)]
+        result=display_poll_evidence(samples,witnesses,10,20)
+        self.assertEqual((result['count'],result['p50'],result['p95'],result['maximum']),(2,.5,1,1))
+        for readings,actions,start,end in (([],witnesses,10,20),(samples,[],10,20),
+                (samples,[dict(kind='GET',start=11.5,end=14)],10,20),
+                (samples,witnesses,14,20),([dict(http_status=503,start=11,end=12)],witnesses,10,20)):
+            with self.assertRaises(AssertionError):display_poll_evidence(readings,actions,start,end)
 
     def test_small_offline_dataset_has_exact_cancelled_claims_and_no_reservations(self):
         with tempfile.TemporaryDirectory(prefix='systemd-test-') as folder:

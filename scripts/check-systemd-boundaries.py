@@ -268,7 +268,7 @@ def main():
         return raw(prefix() + ['setpriv', '--no-new-privs', 'chroot',
                     '--userspec=' + (user or '0:0'), '/sles', '/bin/sh', '-eu', '-c', script], check)
 
-    def stdin_exec(script, payload, user='1000:1000', manager=False, *, phase='private-input', timeout=60):
+    def stdin_exec(script, payload, user='1000:1000', manager=False, *, phase='private-input', timeout=60, record_operation=True):
         # Secrets are stdin only; never interpolate payload into argv/logs.
         command = (prefix(user) + ['/bin/sh', '-eu', '-c', script] if manager else
                    prefix() + ['setpriv', '--no-new-privs', 'chroot', '--userspec=' + user,
@@ -279,8 +279,11 @@ def main():
         assert phase and all(c.isalnum() or c in '-_' for c in phase), 'invalid private-input phase'
         began = time.monotonic()
         entry = dict(phase=phase, timeout_seconds=timeout, status='running')
-        record.setdefault('private_input_operations', []).append(entry)
-        checkpoint()
+        # Background history polls return their own bounded diagnostics after
+        # join; never checkpoint the shared report from that concurrent thread.
+        if record_operation:
+            record.setdefault('private_input_operations', []).append(entry)
+            checkpoint()
         try:
             result = subprocess.run(engine + command, input=payload, capture_output=True, timeout=timeout)
             entry.update(returncode=result.returncode, stdout_bytes=len(result.stdout), stderr_bytes=len(result.stderr))
@@ -294,7 +297,8 @@ def main():
             raise RuntimeError(f'private fixture input timed out: phase={phase} budget={timeout}s (output withheld)') from None
         finally:
             entry['elapsed_seconds'] = round(time.monotonic()-began, 3)
-            checkpoint()
+            if record_operation:
+                checkpoint()
 
     def vm_read(arguments):
         # Fixed read-only queries only. Windows WSL needs no SSH config/ACL
