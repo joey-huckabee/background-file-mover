@@ -1705,6 +1705,135 @@ branch and small PR, in this order:
 This record starts none of these tasks before merge and grants no deployment,
 watchdog activation or real-host authorization.
 
+## Stop-timeout add-on B (2026-12-10; manager results pending)
+
+The user approved implementation on 2026-12-08 and instructed this Podman-only
+follow-up on 2026-12-10. The common candidate unit is unchanged. The bundle adds
+`systemd/file-mover.service.d/99-file-mover-stop-timeout.conf` containing only
+`[Service]` / `TimeoutStopFailureMode=terminate`, selected from the **running**
+manager's Version at >=246. Neither bundle installation nor template staging
+provisions a host unit. See OFFLINE-INSTALL.md for that boundary.
+
+The owned-manager harness installs the selected per-unit file only on modern,
+checks the effective property after reload, and refuses/removes only its own
+hash-matching new file if another assignment wins. Vendor files are untouched.
+228 must have no selected file or directive. Manager cat/show/parser output and
+selected bytes/hash/version are recorded. An inactive modern fixture also tests
+unit/type-wide and /etc-/run same-basename selection, lexical precedence across
+/etc and /usr/lib, type-wide vendor-style 10-abort versus per-unit 99-terminate,
+and refusal under a later synthetic site override. Synthetic files are removed
+by exact content hash; no real vendor file is masked or rewritten.
+
+Three separate qualification-only cases now run in partial mode:
+`incomplete-stop` (private operator), `incomplete-stop-manager` (systemctl stop),
+and `incomplete-stop-error` (the existing reversible instance-lock-name fault).
+Each requires the safe effective policy **before stopping**, observes both 8 s
+manager intervals with the original application budget 2 s, requires the final
+cgroup SIGTERM and Result=timeout, repeats status/stop without extending the
+first deadline, and checks no restart for RestartSec=5 plus slack after final
+failure. The process stays alive with its original epoch. A manual contender
+must be refused by modern before another fork; on 228 it may exec but must not
+reach READY or acquire custody. Only the fixture pause is released, then an
+explicit start must acquire a new PID/epoch. No worker is manually killed.
+
+Before the stop, the harness captures the full unit cgroup/comm roster and
+empty/absent core stores in both VM views. Afterward it requires no coredump
+journal/list record in the window, empty/absent stores, unchanged boot, and no
+manager ABRT/KILL. Unknown/read failures fail closed. These are **no-crash
+observations**, not proof that an invoked crash collector respects LimitCORE=0;
+target core privacy and watchdog-abort qualification remain open. An unexpected
+SIGABRT still retains the owned fixture for audit. No kernel-pipe proof is used.
+
+B starts from main efc1ab2 while #141 is tested independently. Its base still
+contains #139's history accounting; it does not change #141 or waive the restored
+history test. Before the main merge, B accounting was 30 ordinary cases for
+both profiles (15 per profile), including the three incomplete-stop variants
+on each qualification profile. The combined branch now requires 34 ordinary
+cases (17 per profile), including two restored history cases per profile;
+the real watchdog-abort cases remain excluded. All results remain PARTIAL
+while watchdog/gap/profile requirements remain unqualified.
+
+Run these on B **after other lab fixtures finish**, one fixture at a time.
+Use passing production and qualification gate directories with exactly matching
+Rust inputs. The initial B head changed no Rust, but the signal-receipt
+correction below changes qualification Rust inputs: rebuild both gates before
+rerunning that head; #141/#142 gates no longer match it.
+No core-collector approval flag is required because no abort is intended.
+These commands retain the approved temporary 228 cgroup boundary only.
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --exclude-watchdog-abort --profiles release
+```
+
+WSL namespace selection is automatic unless `--vm-systemd-pid` is explicitly
+provided. Keep report.json, journals, `stop_timeout_precedence`, per-case
+`stop_timeout_policy`, `timeout_evidence`, `deadline_snapshots`, cgroup/epoch,
+contender/recovery and before/after no-core observations. B adds roughly a few
+minutes per profile for the new stop-origin cases; allow the full existing
+matrix runtime and cleanup margin. Ordinary SLES CI does not qualify manager
+behavior. No install or enable on a real host is authorized.
+
+| Pinned manager / profile | Run ID suffix (coordinator supplied) | Stop policy / incomplete-stop acceptance |
+| --- | --- | --- |
+| 228 debug | `b98b3fee` | PARTIAL, 15/15 pass |
+| 228 release | `94aaca06` | PARTIAL, 15/15 pass |
+| Modern debug | `bb89a806` | PARTIAL, 15/15 pass |
+| Modern release | `851ab671` | PARTIAL, 15/15 pass |
+
+Coordinator-reported on 2026-12-10 at head `68a2708`, using production gate
+`20261210T161723Z-f1687ecd` and qualification gate
+`20261210T164633Z-486fdd8a-nfs-qualification`. Only the supplied run ID suffixes
+are reproduced here; timestamps/full report-directory names are not inferred.
+All four profiles passed all three incomplete-stop origins. The modern journal
+showed stop-sigterm timeout, transition to final-sigterm, then failure with
+Result=timeout and **no SIGABRT**, as required. The passing cases also enforce
+signal receipts, original-deadline preservation, no restart while the old
+process remains, contender exclusion/recovery and no-crash observations.
+
+These results replace the pending B profile rows; the earlier failed 228 run
+below remains historical evidence. All four runs remain **PARTIAL by design**:
+deliberate watchdog-abort qualification and target core privacy remain open,
+as does `SD-GAP-TLS-ADMIN-SUITES`. This B branch still inherits the deferred
+history case; #141's restored strict history acceptance is being run separately
+and must be integrated normally before combined acceptance. No full
+qualification, real-host installation or deployment approval is claimed.
+CTL-011/012 remain Open.
+
+
+### 228 incomplete-stop signal evidence correction (2026-12-10)
+
+Run `systemd-20261210T110447Z-2af3cd56` at `7a0a5e0` had 12/15
+passing cases, all three incomplete-stop variants failing, with clean cleanup.
+The 228 journal proves both stop-timeout transitions, but omits per-process
+SIGTERM-send lines. The original assertions incorrectly required those lines.
+This is a harness evidence defect, not evidence of a missing manager signal.
+
+Both managers now require application-side, PID-scoped SIGTERM receipts with
+consecutive sequence numbers. Exactly two are required for `systemctl stop`
+(initial and FINAL_SIGTERM), and exactly one for operator/error STOPPING
+(FINAL_SIGTERM only). The final receipt must coincide with the final-sigterm
+transition; manager signal-send lines, when present, remain corroborating
+checks. Missing, duplicate, wrong-PID or out-of-order receipts fail closed.
+
+In qualification builds only, and only for the `shutdown_drain` fixture, a
+joined `lab-signal` thread runs its own Tokio signal receiver. This is needed
+because the paused main runtime cannot reliably poll its usual async receiver.
+The receiver registers before startup, acknowledges registration before proceeding,
+prints only fixed text, PID and sequence, and invokes the same idempotent
+`request_shutdown` path for every SIGTERM. It never changes the original
+shutdown deadline. Its stop flag and 25 ms receive timeout permit a bounded
+join on normal exit; there is no detached thread. Production and other fixtures
+retain the existing signal task. No new crate or API deadline is introduced.
+
+Portable tests cover journals with and without modern signal-send lines for
+all three stop origins, including missing/wrong-PID/reordered receipts. The fresh-gate
+manager reruns at `68a2708` are recorded in the four-profile table above.
+The portable tests alone are not manager qualification evidence.
+
+
 ## A2 — restored 10K256 acceptance after #140
 
 Product #140 is merged at **a7589ed**, with coordinator SLES gates green and
@@ -1723,10 +1852,13 @@ The 1,200-second startup waits and bounded /proc StartupProbe are unchanged.
 The common unit, Rust, manager images and approved VM bootstrap boundary are
 unchanged. Stop-timeout B and manager-owned TLS/admin suites C remain separate.
 
-With `--exclude-watchdog-abort`, both profiles execute **28 cases per manager**,
-including four history cases, plus 28 explicit abort-related not_run rows. A
-single profile executes **14 cases**, including two history cases, plus 14
-explicit abort-related not_run rows. Production fault-not-applicable annotations
+For #141 before integration with B, `--exclude-watchdog-abort` executed
+**28 cases per manager** across both profiles, including four history cases,
+plus 28 abort-related not_run rows; a single profile executed **14 cases**
+plus 14 abort-related not_run rows. The combined #143 matrix now executes
+**34 cases per manager** (17 per profile), with 24 abort-related not_run rows
+(12 per profile). The three incomplete-stop origins are executable safe-policy
+checks rather than abort exclusions. Production fault-not-applicable annotations
 remain separate from these counts. After history passes, it is no longer named
 in PARTIAL: outstanding watchdog abort and every coverage-gap ID (including
 SD-GAP-TLS-ADMIN-SUITES) remain, plus an unselected-profile qualifier when applicable.
@@ -1919,3 +2051,57 @@ privacy qualification, activation or deployment approval. CTL-011/012 stay Open.
 #141 merges, merge current main **into** #143 normally, without rebase/force-push;
 the coordinator will select the needed combined reruns. This docs-only evidence
 commit changes neither harness behavior nor the tested Rust inputs.
+
+
+### #143 integration with merged #141 and #144 (2026-12-11)
+
+Normal main merge: `origin/main` was `5acb8286` when fetched, containing
+#141 (`c129af5`) and the subsequently merged #144. Both A2 history and B
+stop-timeout sections/results are retained. Neither the prior #141 14/14 runs
+nor B's 15/15 runs are relabelled as combined acceptance.
+
+Harness behavior changes in this merge: large-history is mandatory again on
+both artifacts/managers/profiles, with authenticated admin HTTPS display
+polling and strict confirmation/clear checks; the measurement-only availability
+probe cannot satisfy acceptance. Modern history units use the prepared chroot
+mount settings and capture bounded service mountinfo. B's version-selected
+99-stop-timeout policy, rollback/precedence checks and all three incomplete-stop
+origins remain in place. Test conflicts were resolved to require **17 ordinary
+cases per profile / 34 per manager** and **12 abort exclusions per profile / 24
+per manager**; obsolete history deferrals must fail. The common unit, product
+API deadlines, custody and real watchdog signal are unchanged by this merge.
+
+The integration required **all four manager/profile lab reruns**, not just
+debug, because both debug and release exercise the combined history/stop-timeout
+harness. Fresh production and nfs-qualification gates were required:
+#144 changes Rust comments/tests and formatting, so the runner's complete Rust
+source-inventory check rejects the older `68a2708` gate inputs even though
+product behavior is unchanged. No pinned image rebuild is needed.
+
+| Combined manager/profile | Run directory | Result |
+| --- | --- | --- |
+| 228 debug | `systemd-20261211T024214Z-0c6d7b23` | PARTIAL, 17/17 pass |
+| 228 release | `systemd-20261211T041215Z-020bca42` | PARTIAL, 17/17 pass |
+| Modern debug | `systemd-20261211T053408Z-ade0989b` | PARTIAL, 17/17 pass; no SIGABRT or core in journals |
+| Modern release | `systemd-20261211T071642Z-58505d33` | PARTIAL, 17/17 pass; no SIGABRT or core in journals |
+
+Coordinator-reported combined results on 2026-12-11 at **`b2d071f`**, with
+fresh passing production gate `20261211T012603Z-b911b4a6` and qualification
+gate `20261211T015521Z-0000219a-nfs-qualification`. All four runs passed
+large-history and all three incomplete-stop origins. This is combined evidence,
+not an inference from the separate earlier A2 and B matrices. The strict admin
+HTTPS display/confirmation/clear checks and no-crash timeout assertions stayed
+in force; measurement-only retries were not acceptance retries.
+
+These four runs complete the combined reruns requested above. Every result
+remains PARTIAL: deliberate watchdog abort and `SD-GAP-TLS-ADMIN-SUITES` are
+still unqualified (single-profile reports also declare the unselected artifact
+profile). No core in these non-crash runs is not evidence that an invoked crash
+collector respects target core-privacy policy. No full watchdog qualification,
+activation, deployment or real-host approval follows. This evidence update is
+docs only and changes neither harness behavior nor matching Rust gate inputs.
+
+The four passing B profiles at `68a2708` and four passing A2 profiles remain
+separate historical evidence. Full qualification, watchdog-abort/core privacy,
+SD-GAP-TLS-ADMIN-SUITES and CTL-011/012 remain open. No real-host provision,
+install, enable, mount/sysctl or collector changes are authorized.

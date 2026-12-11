@@ -21,11 +21,11 @@ PROPERTIES = ('Type,NotifyAccess,WatchdogUSec,WatchdogTimestampMonotonic,Restart
               'StateChangeTimestampMonotonic,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic')
 KINDS = ('pre-ready', 'stop-restart', 'watchdog-recovery', 'crash-claim', 'crash-publish', 'crash-publish-receipt',
          'critical-claim', 'critical-writer', 'live-child', 'rate-limit', 'long-window',
-         'load', 'transfer-compare', 'incomplete-stop', 'large-history')
+         'load', 'transfer-compare', 'incomplete-stop', 'incomplete-stop-manager', 'incomplete-stop-error', 'large-history')
 FAULTS = {'pre-ready', 'watchdog-recovery', 'crash-claim', 'crash-publish', 'crash-publish-receipt',
-          'critical-claim', 'critical-writer', 'live-child', 'incomplete-stop'}
+          'critical-claim', 'critical-writer', 'live-child', 'incomplete-stop', 'incomplete-stop-manager', 'incomplete-stop-error'}
 ABORT_KINDS = frozenset({'watchdog-recovery', 'crash-claim', 'crash-publish',
-                         'crash-publish-receipt', 'critical-claim', 'critical-writer', 'incomplete-stop'})
+                         'crash-publish-receipt', 'critical-claim', 'critical-writer'})
 ABORT_EXCLUSION_REASON = ('user decision 2026-12-01: crash collector unverifiable on shared WSL2 kernel; '
                           'deferred to non-WSL target')
 
@@ -387,7 +387,7 @@ def startup_timings(text, pid):
     return found
 
 
-def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None, core_prepare=None, core_check=None, checkpoint=None):
+def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=None, copy=None, stdin_exec=None, core_prepare=None, core_check=None, checkpoint=None, no_core=None):
     assert nfs_lab is None
     from systemd_history import exercise as history
     from nfs_both import before, recovered
@@ -396,6 +396,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         return host('systemctl ' + command, check=check, timeout=180)
 
     expected_settings = {}
+    stop_policies = {}
 
     def props(unit):
         p = dict(line.split('=', 1) for line in ctl(f'show {unit} --property={PROPERTIES}').stdout.splitlines() if '=' in line)
@@ -462,6 +463,12 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         assert re.findall(r'^RestartPreventExitStatus=(.*)$', text, re.M) == ['0'], 'wrong clean-exit restart exception'
         expected_settings[c.unit] = dict(watchdog=watchdog, stop=stop, notify=notify)
         ctl('daemon-reload')
+        from systemd_stop_timeout import install as stop_policy
+        c.result['stop_timeout_policy'] = stop_policy(host, ctl, c.unit, stop_policies)
+        assert c.result['stop_timeout_policy']['selected'] == (not legacy), 'manager profile/version mismatch'
+        if not legacy and 'stop_timeout_precedence' not in report:
+            from systemd_stop_timeout import precedence_cases
+            report['stop_timeout_precedence'] = precedence_cases(host,ctl,c.unit,stop_policies)
         c.result['effective_unit_definition'] = ctl(f'cat {c.unit}').stdout
         if pre_mounted_root:
             raw = ctl(f'show {c.unit} --property=MountAPIVFS,BindLogSockets').stdout
@@ -486,6 +493,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             ctl('daemon-reload')
             verify = host(f'systemd-analyze verify /etc/systemd/system/{other}', check=False)
             assert verify.returncode == 0
+            stop_policy(host, ctl, other, stop_policies)
             comparison = props(other)
             effective(comparison, modern=True)
             c.result['canonical_unit_comparison'] = dict(effective=comparison, parser=verify.stderr)
@@ -983,41 +991,93 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         stop(c)
 
     def incomplete(c):
+        from systemd_stop_timeout import timeout_evidence
+        from systemd_core_scope import capture
+        mode = {'incomplete-stop':'operator','incomplete-stop-manager':'manager',
+                'incomplete-stop-error':'error'}[c.result['case']]
         pid = start(c, pause='shutdown_drain', stop=8)
-        controller = execute(f'{c.binary} --stop {c.config_path}', '1000:1000', check=False)
-        value = json.loads(controller.stdout)
-        assert controller.returncode == 2 and value['phase'] == 'ShutdownIncomplete', f'incomplete stop: expected exit2/ShutdownIncomplete, got rc={controller.returncode} status={value}'
-        assert value['shutdown_remaining_ms'] == 0 and value['shutdown_wait_seconds'] == 2, f'incomplete stop: first deadline/budget differs: {value}'
-        repeated_at = time.monotonic()
-        repeated = execute(f'{c.binary} --stop {c.config_path}', '1000:1000', check=False)
-        repeated_seconds = time.monotonic()-repeated_at
-        assert repeated_seconds < 1.5, 'expired first deadline was reset by repeated stop'
-        again = json.loads(repeated.stdout)
-        assert repeated.returncode == 2 and again['shutdown_remaining_ms'] == 0, f'incomplete repeated stop: rc={repeated.returncode} status={again}'
-        assert again['instance_id'] == value['instance_id'] and again['shutdown_wait_seconds'] == 2, f'incomplete repeated stop changed identity/budget: first={value} repeated={again}'
-        c.result['first_deadline_unchanged'] = dict(first=value, repeated=again, repeated_seconds=repeated_seconds)
-        ctl(f'stop --no-block {c.unit}')
-        after_signal = execute(f'{c.binary} --status {c.config_path}', '1000:1000', check=False)
-        signal_snapshot = json.loads(after_signal.stdout)
-        assert after_signal.returncode == 2 and signal_snapshot['shutdown_remaining_ms'] == 0, f'incomplete manager stop: rc={after_signal.returncode} status={signal_snapshot}'
-        assert signal_snapshot['instance_id'] == value['instance_id'], 'incomplete manager stop changed instance identity'
-        c.result['first_deadline_unchanged']['after_manager_signal'] = signal_snapshot
-        time.sleep(9)
-        assert_process_held(c, pid, 'incomplete stop after manager deadline')
-        held = execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout
-        ctl(f'start --no-block {c.unit}', check=False)
+        policy = c.result['stop_timeout_policy']
+        assert (policy.get('verified_absent') if legacy else policy.get('effective') == 'terminate'), 'unsafe stop-timeout policy'
+        assert no_core is not None, 'no-crash VM observations unavailable; do not induce timeout'
+        baseline = no_core()
+        c.result['no_core_before'] = baseline
+        c.result['stop_cgroup_before'] = capture(host,c.unit,legacy)
+        epoch = execute(f'cat {c.base}/state/workers.json','1000:1000').stdout
+        mark = cursor()
+        c.result['stop_origin'] = mode
+        if mode == 'manager':
+            ctl(f'stop --no-block {c.unit}')
+        elif mode == 'error':
+            execute(f'mv {c.base}/state/instance.lock {c.base}/state/instance.lock.saved','1000:1000')
+            try:
+                wait(c,lambda p:any('STATUS=Stopping after service failure' in r for r in receipts(journal(c.unit),pid)))
+            finally:
+                execute(f'mv {c.base}/state/instance.lock.saved {c.base}/state/instance.lock','1000:1000')
+        else:
+            reply = execute(f'{c.binary} --stop {c.config_path}','1000:1000',check=False)
+            assert reply.returncode == 2, 'paused operator stop must return incomplete'
+        # First application deadline is 2 s; status after it and each later
+        # signal must remain expired. No second stop extends the budget.
+        def expired():
+            def probe(p):
+                response = execute(f'{c.binary} --status {c.config_path}','1000:1000',check=False)
+                value = json.loads(response.stdout)
+                if value.get('shutdown_remaining_ms') != 0: return False
+                assert response.returncode == 2 and value['shutdown_wait_seconds'] == 2, value
+                c.result.setdefault('deadline_snapshots',[]).append(value)
+                return True
+            wait(c,probe,budget=10)
+            value = c.result['deadline_snapshots'][-1]
+            assert value['instance_id'] == c.result['deadline_snapshots'][0]['instance_id'], 'deadline identity changed'
+            return value
+        expired()
+        wait(c,lambda p:p['SubState'] in ('final-sigterm','failed'),budget=30)
+        expired()
+        began = time.monotonic()
+        repeated = execute(f'{c.binary} --stop {c.config_path}','1000:1000',check=False)
+        assert repeated.returncode == 2 and time.monotonic()-began < 1.5, 'second SIGTERM/repeated stop reset app deadline'
+        assert json.loads(repeated.stdout)['shutdown_remaining_ms'] == 0
+        failed = wait(c,lambda p:p['ActiveState']=='failed' and p['Result']=='timeout',budget=30)
+        assert_process_held(c,pid,'survived both stop timers')
+        expired()
+        c.result['timeout_evidence'] = timeout_evidence(journal(c.unit),c.unit,pid,mode,8)
+        check_lifecycle(c,pid,failed=mode=='error')
+        forks = invocation_forks(journal(c.unit))
+        time.sleep(6) # RestartSec=5 plus observation slack, AFTER final failure
+        after = props(c.unit)
+        assert after['Result']=='timeout' and after.get('NRestarts')==failed.get('NRestarts'), 'automatic restart after final timeout'
+        assert invocation_forks(journal(c.unit)) == forks, 'automatic ExecStart while original survives'
+        assert_process_held(c,pid,'after restart observation window')
+        c.result['timeout_failed_manager'] = after
+        ctl(f'start --no-block {c.unit}',check=False)
         time.sleep(2)
-        assert_process_held(c, pid, 'incomplete stop after restart contender')
-        assert execute(f'cat {c.base}/state/workers.json', '1000:1000').stdout == held, 'incomplete stop: restart contender changed the owned epoch'
-        c.result['incomplete_stop'] = dict(application=value, manager=props(c.unit))
-        execute(f': >{c.rendezvous}/go', '1000:1000')
+        assert_process_held(c,pid,'manual start contender')
+        text = journal(c.unit)
+        if not legacy:
+            assert invocation_forks(text)==forks, 'modern manager executed contender with leftover process'
+        else:
+            for event in receipt_events(text):
+                if event['pid'] != pid: assert 'READY=1' not in event['fields'], '228 contender acquired custody'
+        assert execute(f'cat {c.base}/state/workers.json','1000:1000').stdout == epoch, 'contender changed worker epoch'
+        c.result['manual_contender'] = dict(manager=props(c.unit),forks=invocation_forks(text))
+        expired()
+        c.result['no_core_after'] = no_core(baseline)
+        # Cancel any 228 contender's failure restart; never kill/adopt workers.
+        ctl(f'stop --no-block {c.unit}',check=False)
+        execute(f': >{c.rendezvous}/go','1000:1000')
         c.await_exit(pid)
+        ctl(f'reset-failed {c.unit}',check=False)
+        new = start(c)
+        assert new != pid, 'recovery adopted original process'
+        assert execute(f'cat {c.base}/state/workers.json','1000:1000').stdout != epoch, 'recovery reused old epoch'
+        c.result['explicit_recovery_pid'] = new
+        stop(c)
 
     handlers = {'pre-ready': pre_ready, 'stop-restart': stop_restart, 'watchdog-recovery': watchdog_recovery,
                 'live-child': live_child, 'rate-limit': rate_limit, 'long-window': long_window, 'transfer-compare': transfer_compare,
                 'crash-claim': watchdog_recovery, 'crash-publish': watchdog_recovery, 'crash-publish-receipt': watchdog_recovery,
                 'critical-claim': critical_hang, 'critical-writer': critical_hang,
-                'load': load, 'incomplete-stop': incomplete}
+                'load': load, 'incomplete-stop': incomplete, 'incomplete-stop-manager': incomplete, 'incomplete-stop-error': incomplete}
     for production in (False, True):
         for profile in selected_profiles(report):
             for kind in KINDS:
@@ -1034,7 +1094,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                 try:
                     point = {'crash-claim': 'claim_apply', 'crash-publish': 'publish', 'crash-publish-receipt': 'publish_receipt'}.get(kind, 'copy_chunk')
                     c = Case(profile, point, production=production, local_only=True,
-                             shutdown=kind == 'incomplete-stop', shutdown_wait=2 if kind == 'incomplete-stop' else None,
+                             shutdown=kind.startswith('incomplete-stop'), shutdown_wait=2 if kind.startswith('incomplete-stop') else None,
                              suffix=f'-notify-{kind}')
                     c.unit = f'fm-notify-{len(report["cases"])}.service'
                     c.result['case'] = kind
@@ -1073,7 +1133,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
                                 c.result['journal_file'] = c.unit+'.journal'
                                 c.result['cleanup_properties'] = props(c.unit)
                                 if report.get('exclude_watchdog_abort') and re.search(
-                                        r'status=6/ABRT\b', text):
+                                        r'(?:code=dumped|status=(?:6/ABRT|11/SEGV|4/ILL|7/BUS|8/FPE|5/TRAP)\b)', text):
                                     report['retain_core_evidence'] = True
                                     c.result['unexpected_abort_journal'] = text
                                     report['retained_resources'] = dict(container=client,
