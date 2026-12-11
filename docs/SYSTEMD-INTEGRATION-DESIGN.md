@@ -1271,3 +1271,38 @@ production `20261210T161723Z-f1687ecd`, qualification
 non-crash stop-timeout behavior on the two pinned lab profiles, not a production
 core-privacy policy or full watchdog qualification. No real-host changes were
 authorized by these runs. CTL-011/012 remain Open.
+
+
+## A2 history acceptance restored after #140
+
+#140 merged at a7589ed with green SLES gates and review approval. The next
+Python/docs slice removes the 10K256 deferral from new matrix runs and restores
+authenticated admin HTTPS Page reads concurrent with online clear. The exact
+case/timeout/data/freshness obligations stay intact; /proc samples stay bounded.
+History is mandatory on both managers and all selected profiles/artifacts and
+vanishes from the PARTIAL headline only because it executed and passed. Abort
+exclusions and every remaining coverage-gap ID still prevent qualification.
+[Updated run commands/counts/evidence](SYSTEMD-LIFECYCLE-LAB.md#a2--restored-10k256-acceptance-after-140).
+The coordinator reports #141 large-history passed on 228 and modern,
+debug and release: each matrix PARTIAL 14/14. The 228 runs were at `fd80c8d`;
+modern runs were at `8446757`. Later layout changes left 228 rendering unchanged.
+See SYSTEMD-LIFECYCLE-LAB.md's final #141 acceptance record for exact run/gate
+IDs and limits. Watchdog abort and SD-GAP-TLS-ADMIN-SUITES remain open; these
+results grant no full qualification or deployment approval. B/C remain separate
+PRs; #143 needs current main merged normally after #141 merges.
+
+
+## Combined A2/B integration (2026-12-11)
+
+#143 merges current main `5acb8286` normally, including #141 at `c129af5`
+and #144. All prior A2 and B result records remain attributed to their actual
+heads. The combined harness keeps restored strict history/admin display
+acceptance and the modern prepared-chroot correction alongside version-selected
+stop-timeout policy and its three no-crash timeout origins. It requires 17
+ordinary cases per selected profile; all four pinned manager/profile runs need
+fresh combined evidence. The complete Rust-source gate check also requires
+fresh gates because #144 changed store tests/comments/formatting. No product
+behavior, public deadline, candidate common unit or watchdog signal changes in
+this integration; no new crate or pinned image is introduced. See the lab's
+integration record for accounting, commands and pending results. CTL-011/012,
+watchdog-abort/core privacy and SD-GAP-TLS-ADMIN-SUITES remain Open.

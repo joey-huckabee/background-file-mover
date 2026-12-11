@@ -164,16 +164,31 @@ or slow storage, can still lengthen a round. Blocked and cancelled candidates
 are not blindly filtered out, since uncertain claim recovery must be preserved.
 The 10K256 settled benchmark does not measure that unfinished-backlog case.
 
-A small follow-up PR will add comments **and executable regressions beside** the
-reservation deletes in `finish_claim` and `history.rs`. The protected invariant
-is that reservations may be removed only when every claim is confirmed, or while
-forgetting the entire safely eligible job and its recovery linkage atomically.
-Removing them from a retained incomplete/uncertain job would silently hide it
-from the discovery screen. Existing startup validation and failed-final-receipt
-rollback controls remain; the requested extra delete-site tests are deferred
-because this closeout commit is docs only. No Rust comments/tests are changed
-here. This records the reviewer's P3s without representing the extra tests as
-already delivered.
+The separate reservation-invariant follow-up adds comments at the actual
+reservation deletes in `finish_claim` and `history.rs`, linked to store tests.
+The protected invariant is that reservations may be removed only when every
+claim is confirmed, or while forgetting the entire safely eligible job and its
+recovery linkage atomically. Removing them from a retained incomplete/uncertain
+job would silently hide it from the discovery screen.
+
+The claim-receipt regression now asserts discovery before/after the first
+receipt, through an unfinished final intent and failed final-receipt transaction,
+and exclusion only after the whole handoff commits. The new history regression
+checks incomplete/pending cancellation skips and busy refusal, injects failure
+after claim/reservation deletion, proves rollback restores the recovery hint,
+and then proves successful eligible clear removes all job linkage together.
+These are DB-only tests, not new filesystem-deletion evidence; existing startup
+validation and custody behavior are unchanged. At **1a6cd22** (including the
+coordinator's cargo fmt and `expect_err` clippy fix), the coordinator reports the
+full mover-store suite **130 passed, 0 failed, 3 ignored**, with **clippy clean**.
+These follow-up results are separate from the accepted 8fd63a9c results above.
+
+Reproduce both controls locally with the gate SQLite flags:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib failed_last_receipt_rolls_back_claim_fact_and_reservation_release -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib history_forget_reservation_release_is_atomic_with_all_job_linkage -- --nocapture
+```
 
 After the #141 reruns, B (modern stop-timeout drop-in) and C (TLS/admin suites
 under systemd) remain separate PRs. No real-host activation, core-policy/sysctl

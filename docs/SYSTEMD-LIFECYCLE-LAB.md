@@ -775,10 +775,10 @@ and incomplete-stop (stop-timeout abort-capable) for both debug/release and prod
 with reason **user decision 2026-12-01: crash collector unverifiable on shared WSL2
 kernel; deferred to non-WSL target**. No excluded case is credited as passed.
 No core-approval token is needed in this mode; the report records no deliberate
-abort armed. With the approved history deferral, 24 executable cases across
-both profiles (12 per profile) keep their normal strict assertions.
+abort armed. With history restored after #140, 28 executable cases across
+both profiles (14 per profile) keep their normal strict assertions.
 An attempt to arm an abort in this mode fails before arming.
-Successful completion reports **PARTIAL: watchdog abort and large-history and
+Successful completion reports **PARTIAL: watchdog abort and
 SD-GAP-TLS-ADMIN-SUITES unqualified** (plus any other coverage-gap IDs or
 unselected profile), never PASSED; any ordinary case/cleanup failure remains FAILED. The existing full
 TLS/admin-under-manager coverage gap also remains explicit and unqualified.
@@ -947,7 +947,7 @@ eighteen declared production fault omissions, per manager.
 | Rate limit | Three real failed starts, then start-limit refusal, no fourth daemon; retain effective 300-s/3 limits. Remove cause and explicit reset-failed recovers original state. No shortened rate-limit override. A separate long-window case keeps a healthy service for 301 seconds, then permits three new starts without reload/reset-failed, proving the old successful start aged out. | PENDING | PENDING |
 | Load | Six simultaneous paced senders make up to four new transfers each, then replay; status/health polls continue for 150 s under the default profile; count back-pressure, no unexpected errors or PID replacement, at least three WATCHDOG receipts. All accepted new jobs must commit with unique IDs; the separate fixed-work off/on comparison transfers three MiB per mode and is descriptive, not a statistical performance bound. The full TLS/admin suites remain an explicit unapproved gap, distinct from history HTTPS checks. | PENDING | PENDING |
 | Incomplete stop | Qualification shutdown_drain with app wait 2/fixture manager timeout 8: ShutdownIncomplete/2, old PID/epoch survives, restart cannot change it; release and confirm actual exit. Original application deadline is never reset. | PENDING | PENDING |
-| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. **Display polling is retained: deferred with the whole case in #139; restored through the explicit admin HTTPS display path in the startup-speed PR (user decision 2026-12-08).** | NOT RUN (approved deferral) | NOT RUN (approved deferral) |
+| SD-WD-HISTORY-10K256 | 10,000 settled-Cancelled UUID jobs × 256 files and completed claims. Corrupted-last-row control refuses without READY; valid full startup succeeds; authenticated online clear accounts for all 10,000, with display polling and writer gap bound <60 s. Final jobs/files/claims all zero. **Re-enabled after #140: authenticated admin HTTPS display polling is mandatory alongside online clear; startup bound 1,200 s and /proc samples unchanged.** | PENDING rerun | PENDING rerun |
 
 For every executed case keep parser stdout/stderr, rendered unit, effective
 systemctl settings, manager debug notification receipts, final Result,
@@ -1120,8 +1120,9 @@ instance/source enrollment and original state. It uses the existing Rust 10K256
 regression's synthetic claim identity/size shape and the seven-vector-tested UUID
 request framing; these identities never authorize payload effects. All jobs are
 settled Cancelled. No physical 2,560,000-file tree is created. A pristine copy is
-kept; a damaged final-job control is tested first, then the pristine data is
-restored only while there is no active owner.
+kept; valid startup and online clear run first, then the damaged-final-job
+control runs last. Database replacement occurs only with confirmed closed
+ownership and no SQLite sidecars; failed-startup residue is never deleted.
 
 Private local CA/server credentials and an application account are disposable.
 The account password travels through explicit --stdin, never argv/environment.
@@ -1146,12 +1147,17 @@ pulses can only reduce the actual maximum gap. The first confirmation precedes
 the first clear, and a final fresh confirmation follows completion, bracketing
 the whole online-clear window. The report retains every interval and the maximum
 upper bound. Additional stale STATUS, watchdog expiry, skipped clear or failed
-display read still fails when the full case is restored. The current dormant
-private `--status` poll is not a display query or a substitute for this criterion.
-The startup-speed PR must restore authenticated display polling via the admin
-HTTPS listener (for example `GET /api/v2/admin/jobs`), never native producer
-ingress, before re-enabling the case. This is documentation only in #139; the
-deferred harness behavior is unchanged. Startup has a combined external duration plus the separately measured
+display read still fails. The restored poll is authenticated admin HTTPS
+`GET /api/v2/admin/jobs?limit=1`, a Page read through ReadStore, never native
+producer ingress or private `--status`. A completed successful sample must fall
+inside the online-clear window and samples must overlap a POST clear request.
+All reads must return 200 (including an empty page after clear); no retries turn
+storage_unavailable, service_busy or authentication failures into passes.
+Reports retain sample intervals, p50/p95/p99/max and clear-window bounds, with
+end-to-end TLS/Podman overhead explicitly included. Session/CSRF values and page
+bodies never enter reports. The poll thread keeps its operation diagnostics
+local until joined; it never checkpoints the shared report concurrently with
+action requests. Main-thread account/action evidence remains checkpointed. Startup has a combined external duration plus the separately measured
 writer-full-validation and reader-pool-open diagnostics described above; timing
 includes the named operations, not an invented finer breakdown. No before-READY 60-second startup deadline is introduced.
 
@@ -1740,11 +1746,11 @@ SIGABRT still retains the owned fixture for audit. No kernel-pipe proof is used.
 
 B starts from main efc1ab2 while #141 is tested independently. Its base still
 contains #139's history accounting; it does not change #141 or waive the restored
-history test. Merge the eventual #141 main normally into B before final combined
-acceptance. Current B accounting is 30 ordinary cases for both profiles (15 per
-profile), including the three incomplete-stop variants on each qualification
-profile; the real watchdog-abort cases remain excluded. After #141 merges the
-history cases add two ordinary cases per profile. All results remain PARTIAL
+history test. Before the main merge, B accounting was 30 ordinary cases for
+both profiles (15 per profile), including the three incomplete-stop variants
+on each qualification profile. The combined branch now requires 34 ordinary
+cases (17 per profile), including two restored history cases per profile;
+the real watchdog-abort cases remain excluded. All results remain PARTIAL
 while watchdog/gap/profile requirements remain unqualified.
 
 Run these on B **after other lab fixtures finish**, one fixture at a time.
@@ -1826,3 +1832,260 @@ Portable tests cover journals with and without modern signal-send lines for
 all three stop origins, including missing/wrong-PID/reordered receipts. The fresh-gate
 manager reruns at `68a2708` are recorded in the four-profile table above.
 The portable tests alone are not manager qualification evidence.
+
+
+## A2 — restored 10K256 acceptance after #140
+
+Product #140 is merged at **a7589ed**, with coordinator SLES gates green and
+independent review approved. This Python/docs follow-up supersedes the
+SD-HISTORY-DEFER-20261204 exclusion for **new runs only**. Every selected profile
+and both production/qualification artifacts must execute and pass large-history
+on 228 and modern. Missing/failed history or an obsolete not_run entry fails
+matrix accounting. Old partial/failed reports and the original deferral decision
+are preserved as history. The final four-profile #141 results are recorded
+in the acceptance record below.
+
+History now uses the authenticated admin display poll described above, alongside
+the original 32-job action batches, writer freshness witnesses, startup/reader
+timings, corrupt-final-job refusal, no-restart checks and final zero-row audits.
+The 1,200-second startup waits and bounded /proc StartupProbe are unchanged.
+The common unit, Rust, manager images and approved VM bootstrap boundary are
+unchanged. Stop-timeout B and manager-owned TLS/admin suites C remain separate.
+
+For #141 before integration with B, `--exclude-watchdog-abort` executed
+**28 cases per manager** across both profiles, including four history cases,
+plus 28 abort-related not_run rows; a single profile executed **14 cases**
+plus 14 abort-related not_run rows. The combined #143 matrix now executes
+**34 cases per manager** (17 per profile), with 24 abort-related not_run rows
+(12 per profile). The three incomplete-stop origins are executable safe-policy
+checks rather than abort exclusions. Production fault-not-applicable annotations
+remain separate from these counts. After history passes, it is no longer named
+in PARTIAL: outstanding watchdog abort and every coverage-gap ID (including
+SD-GAP-TLS-ADMIN-SUITES) remain, plus an unselected-profile qualifier when applicable.
+An ordinary failure remains FAILED; partial success remains nonzero and is not
+watchdog activation/deployment approval. Full-history results await review.
+
+### Run commands — PowerShell, sequential fixtures
+
+Set `$ProductionGate` and `$QualificationGate` to passing production and
+nfs-qualification directories matching main **efc1ab2** (both startup #140 and
+retry-discovery #142 fixes). The final runs below used production
+`20261210T095231Z-702b2308` and qualification
+`20261210T090343Z-9069bd12-nfs-qualification`. #139 binaries lack the startup
+fix; pre-#142 artifacts lack the retry-discovery fix. This follow-up changes no
+Rust, so the matching gated artifacts are reusable; the runner still compares every Rust archive input and
+refuses stale sources. Use the existing pinned manager images. No core-approval
+flag is needed while abort cases are excluded. Run one fixture at a time,
+especially the 228 legacy hierarchy; use separate profile invocations to keep
+long runs manageable. Large metadata construction and 313 clear batches take
+time/disk; no additional job-limit or timeout change is implied.
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite notify --allow-host-cgroup-bootstrap --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite notify --vm-read wsl --vm-systemd-pid 17 --exclude-watchdog-abort --profiles release
+```
+
+Expected successful single-profile status is
+`PARTIAL: watchdog abort and SD-GAP-TLS-ADMIN-SUITES and unselected artifact profile unqualified`.
+Keep report.json, unit journals, all three startup timings, display samples/
+distribution, writer checkpoint bound, and cleanup_errors for coordinator review.
+No install/enable or changes to any real host are authorized by these commands.
+
+### PR #141: first restored large-history run (2026-12-08)
+
+The 228 debug run `systemd-20261208T152946Z-e8d19949` passed 12/14 cases;
+both large-history cases reached READY but failed an online confirmation with
+503. This is failed acceptance, not a new exclusion. The harness sends 32 IDs,
+not all 10,000; confirmation scope remains on the writer, separate from the
+ReadStore display poll. See [the 503 investigation](SYSTEMD-HISTORY-503-ANALYSIS.md)
+for measured startup results, code-path evidence, the unmeasured retry-discovery
+hypothesis and the bounded next-run diagnostics. Python/docs-only diagnostic
+changes preserve the two passing Rust gate inputs; manager reruns remain needed.
+
+The diagnostic rerun `systemd-20261208T162249Z-df66c260` also passed 12/14.
+Both first confirmations returned `storage_unavailable` (32 IDs, 142-byte target,
+2.875 s including transport), with the writer runnable. This is a product
+availability finding. The [investigation](SYSTEMD-HISTORY-503-ANALYSIS.md) now
+lists post-READY writer work and proposes a separately approved bounded-discovery
+fix. A measurement-only GET confirmation backoff follows the strict refusal,
+recording first observed availability or a censored 300 s observation window.
+It always re-raises the original failure, never performs a clear POST after it,
+and cannot turn the case into a pass. Allow up to about **10 additional minutes
+per profile** if both history points exhaust that window, plus existing in-flight
+call/cleanup bounds. Startup's 1,200 s limit remains unchanged. The existing
+228 debug command and passing Rust gates remain reusable for the next capture.
+
+
+### #141 modern history chroot mount correction (2026-12-10)
+
+At `fd80c8d`, using production gate `20261210T095231Z-702b2308` and
+qualification gate `20261210T090343Z-9069bd12-nfs-qualification`:
+
+| Manager/profile | Run | Result |
+| --- | --- | --- |
+| 228 debug | `systemd-20261210T114156Z-1ea3bfe9` | PARTIAL, 14/14 pass; large-history passed, 628 admin requests, startup preflight about 84 s / writer validation about 61 s |
+| 228 release | `systemd-20261210T130553Z-b623b3da` | PARTIAL, 14/14 pass |
+| Modern debug | `systemd-20261210T142144Z-38fce7ff` | 12/14; both history points refused at empty-state-writer-close because the operator path was beneath a subdirectory bind root |
+
+These are coordinator-reported pinned-profile results, not full qualification or
+deployment approval. Modern release at that head was still running when these
+results were supplied; its outcome is not inferred here.
+
+The product correctly refused the modern service's `/` mount, whose filesystem
+root was a subdirectory. Moving a socket to a nested tmpfs would not resolve
+this: ingress validation checks **every** ancestor mount, including `/`.
+Account and credential paths have the same exclusion. The lab must instead
+provide a non-aliased chroot view, as 228 already does.
+
+Only the modern **large-history** lab unit (and its never-started canonical
+comparison fixture) now explicitly sets `MountAPIVFS=no` and
+`BindLogSockets=no`. The driver already mounts proc/dev and the manager notify
+socket into `/sles` before running any unit. Modern systemd otherwise defaults
+MountAPIVFS to yes for RootDirectory, implying log-socket binds and a mount
+namespace; this synthesized subdirectory root is the fixture incompatibility.
+See v262 [effective API/log mount defaults](https://github.com/systemd/systemd/blob/v262/src/core/execute.c#L1721-L1755)
+and [mount-namespace selection](https://github.com/systemd/systemd/blob/v262/src/core/execute.c#L262-L340).
+The stderr journal stream is opened by the manager before chroot and remains
+captured; no log-socket bind is required for those inherited descriptors.
+No mount-safety check, common candidate unit, hardening setting, real-host
+configuration, sysctl, container image or Rust input changes.
+
+The installed modern history unit's two effective settings must both read back
+`no`. On **both managers**, each successful empty/large-history service start
+also captures `/proc/<MainPID>/mountinfo` and records
+`history_endpoint_mounts`: all ancestors of the operator socket, account and
+credential directory must be directly mounted local filesystems, without
+subdirectory roots or device/root aliases. The service's own checks remain the
+primary startup guard. Portable tests reject the observed modern layout and
+prove a nested safe mount cannot hide an unsafe ancestor root.
+
+Modern debug/release reruns were pending at this correction; see the final
+passing acceptance record below. Use the same
+commands and the same matching #141 gates; this correction is Python/docs only.
+The 1,200 s bound, startup /proc samples, strict clear and authenticated admin
+display polling, and measurement-only availability probe are unchanged.
+
+
+### #141 chroot-visible mount evidence correction (2026-12-10)
+
+Modern debug run `systemd-20261210T153637Z-2b42e097` at `948d355`
+passed 12/14 cases. Both history cases reached the new fixture-only mount
+assertion at empty-state-writer-close. **The empty-state product startup had
+succeeded**: `start()` had already confirmed READY, health and service identity.
+The large dataset had not yet been populated/started in these cases. This does
+not prove large-history acceptance on modern.
+
+The added requirement for an explicit `/` mountinfo record was wrong. Linux
+[mountinfo](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)
+reports mount points relative to the process root and omits mounts outside a
+chroot. A chroot into a directory which is not a mount point need not expose
+its enclosing filesystem's mount point. The prior failed run did not preserve
+the raw inventory; the traceback establishes absence of a visible `/` entry,
+not the rest of its contents. New captures will make that layout inspectable.
+
+The corrected fixture mirrors `ingress_local`/`ingress_unaliased` in
+`mover-fs/src/instance.rs`: parse the nonempty visible inventory, check **every
+visible ancestor** of each configured endpoint, reject subdirectory-bind roots,
+aliases, nonlocal filesystem kinds and a path that is itself a mount point.
+It requires no invented root record. A path with no visible ancestor is recorded
+explicitly in `paths_without_visible_ancestor`; this is the same mount-inventory
+case the product accepts. Product startup remains mandatory, including its
+named directory owner/group/mode and final local-filesystem checks in
+`mover-fs/src/ingress.rs::directory`, plus account/credential safety checks.
+No product mount rule or startup refusal changes.
+
+Each start now reads at most 4 MiB + one sentinel byte from the actual PID's
+mountinfo and refuses an inventory larger than the product's 4 MiB limit.
+Before validation it saves `history_mount_observations`: PID, source path,
+observed size, capture limits and truncation status, and at most 16 KiB of raw
+text (whole if small, otherwise prefix/suffix). This remains in a failed case
+result, including parse/ancestry failures. Passing entries also record whether
+a visible `/` entry exists and which endpoint paths lack a visible ancestor.
+Tests cover chroots with no visible root, unsafe visible ancestors in that
+layout, and bounded diagnostics preserved on failure.
+
+This Python/docs-only correction leaves the supplied #141 gates reusable.
+Modern debug/release acceptance reruns subsequently passed as recorded below;
+the 1,200 s startup bound,
+strict admin/display checks, prepared-mount settings and 228 unit rendering
+remain unchanged.
+
+
+### #141 final four-profile acceptance record (2026-12-10)
+
+The coordinator reports **large-history passing on both points in all four
+manager/profile runs**. All ordinary cases passed; all matrices remain PARTIAL.
+
+| Pinned manager/profile | Harness head actually run | Run directory | Result |
+| --- | --- | --- | --- |
+| 228 debug | `fd80c8d` | `systemd-20261210T114156Z-1ea3bfe9` | PARTIAL, 14/14 pass |
+| 228 release | `fd80c8d` | `systemd-20261210T130553Z-b623b3da` | PARTIAL, 14/14 pass |
+| Modern debug | `8446757` | `systemd-20261210T202822Z-1704c05e` | PARTIAL, 14/14 pass |
+| Modern release | `8446757` | `systemd-20261210T215649Z-d7f5e8b4` | PARTIAL, 14/14 pass |
+
+Both matching gates PASSED on main `efc1ab2`: production
+`20261210T095231Z-702b2308`, qualification
+`20261210T090343Z-9069bd12-nfs-qualification`. #141 changed only harness/docs
+after that Rust baseline. The 228 runs were at `fd80c8d`; `948d355`/
+`8446757` corrected modern history layout and mount evidence without changing
+228 unit rendering. These records do not claim the later shared mount-evidence
+check itself was rerun on 228.
+
+Reported debug history results: preflight about **84 s**, writer validation
+about **61 s**, **628 admin requests, no failures**. Strict confirmation/clear,
+authenticated admin HTTPS display polling, writer witnesses and the rest of
+SD-WD-HISTORY-10K256 passed; a later measurement-only success could not satisfy
+them. The 1,200 s startup bound and bounded /proc samples remain unchanged.
+The earlier request-body, modern mount-layout and extra root-entry-check failures
+above are superseded, not erased or counted as passing evidence.
+
+Remaining exclusions are deliberate watchdog abort and
+`SD-GAP-TLS-ADMIN-SUITES` (plus the declared unselected-profile accounting within
+each single-profile report). Large-history is no longer an outstanding exclusion
+in these passing runs. All four results are PARTIAL, not full watchdog/core
+privacy qualification, activation or deployment approval. CTL-011/012 stay Open.
+
+#143's separate stop-timeout harness touches some of these same files. After
+#141 merges, merge current main **into** #143 normally, without rebase/force-push;
+the coordinator will select the needed combined reruns. This docs-only evidence
+commit changes neither harness behavior nor the tested Rust inputs.
+
+
+### #143 integration with merged #141 and #144 (2026-12-11)
+
+Normal main merge: `origin/main` was `5acb8286` when fetched, containing
+#141 (`c129af5`) and the subsequently merged #144. Both A2 history and B
+stop-timeout sections/results are retained. Neither the prior #141 14/14 runs
+nor B's 15/15 runs are relabelled as combined acceptance.
+
+Harness behavior changes in this merge: large-history is mandatory again on
+both artifacts/managers/profiles, with authenticated admin HTTPS display
+polling and strict confirmation/clear checks; the measurement-only availability
+probe cannot satisfy acceptance. Modern history units use the prepared chroot
+mount settings and capture bounded service mountinfo. B's version-selected
+99-stop-timeout policy, rollback/precedence checks and all three incomplete-stop
+origins remain in place. Test conflicts were resolved to require **17 ordinary
+cases per profile / 34 per manager** and **12 abort exclusions per profile / 24
+per manager**; obsolete history deferrals must fail. The common unit, product
+API deadlines, custody and real watchdog signal are unchanged by this merge.
+
+**Rerun all four manager/profile lab commands above**, not just debug: both
+debug and release now exercise the combined history/stop-timeout harness.
+Rebuild matching production and nfs-qualification gates on this merged head:
+#144 changes Rust comments/tests and formatting, so the runner's complete Rust
+source-inventory check rejects the older `68a2708` gate inputs even though
+product behavior is unchanged. No pinned image rebuild is needed.
+
+| Combined manager/profile | Result |
+| --- | --- |
+| 228 debug | Pending coordinator run |
+| 228 release | Pending coordinator run |
+| Modern debug | Pending coordinator run |
+| Modern release | Pending coordinator run |
+
+The four passing B profiles at `68a2708` and four passing A2 profiles remain
+separate historical evidence. Full qualification, watchdog-abort/core privacy,
+SD-GAP-TLS-ADMIN-SUITES and CTL-011/012 remain open. No real-host provision,
+install, enable, mount/sysctl or collector changes are authorized.

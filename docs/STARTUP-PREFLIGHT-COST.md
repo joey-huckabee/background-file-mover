@@ -271,3 +271,16 @@ stored-manifest/pairing/scope checks, **without admin credentials or full daemon
 startup**. READ_PREFLIGHT is a narrower store-only measurement. Preserve these
 labels when reporting numbers. Repeat with `--release` (also use the release
 executable) to establish release behavior; do not mix profiles in comparisons.
+
+## A2 harness acceptance re-enabled after #140
+
+Product #140 merged at a7589ed (coordinator gates green, reviewer approved).
+The separate Python/docs follow-up now removes the history exclusion and
+restores admin HTTPS `GET /api/v2/admin/jobs?limit=1` display polling concurrent
+with authenticated online clear. The original 10K256 scale, corrupt-final-job
+control, 1,200-second bound, writer freshness and /proc observations are retained.
+No smaller substitute is counted.
+[Manager run commands](SYSTEMD-LIFECYCLE-LAB.md#run-commands--powershell-sequential-fixtures)
+reuse #140 artifacts; no Rust changes are made in A2. Before/after product
+measurements above are not new manager acceptance. Full case results and all
+remaining watchdog/TLS-admin qualification obligations await reviewed evidence.

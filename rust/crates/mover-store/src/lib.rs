@@ -1249,6 +1249,10 @@ impl Database {
             "DELETE FROM missing WHERE job_id=?1 AND file_index=?2",
             params![intent.job_id, intent.file_index as i64],
         )?;
+        // Retry discovery uses file 0's reservation as incomplete-handoff proof.
+        // Keep the ENTIRE ledger until the last claim receipt commits; a per-file
+        // release would hide uncertain claims. Regression:
+        // tests::failed_last_receipt_rolls_back_claim_fact_and_reservation_release.
         tx.execute("DELETE FROM reservations WHERE job_id=?1 AND (SELECT count(*) FROM claims WHERE job_id=?1 AND done=1)=(SELECT file_count FROM jobs WHERE job_id=?1)", [intent.job_id])?;
         let result = load(&tx, intent.job_id)?.ok_or(StoreError::CorruptState)?;
         tx.commit()?;
