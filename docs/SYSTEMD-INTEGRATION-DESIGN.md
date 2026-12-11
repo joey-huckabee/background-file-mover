@@ -1289,7 +1289,8 @@ modern runs were at `8446757`. Later layout changes left 228 rendering unchanged
 See SYSTEMD-LIFECYCLE-LAB.md's final #141 acceptance record for exact run/gate
 IDs and limits. Watchdog abort and SD-GAP-TLS-ADMIN-SUITES remain open; these
 results grant no full qualification or deployment approval. B/C remain separate
-PRs; #143 needs current main merged normally after #141 merges.
+PRs; #143 subsequently merged main normally and passed the combined runs
+recorded below.
 
 
 ## Combined A2/B integration (2026-12-11)
@@ -1299,10 +1300,17 @@ and #144. All prior A2 and B result records remain attributed to their actual
 heads. The combined harness keeps restored strict history/admin display
 acceptance and the modern prepared-chroot correction alongside version-selected
 stop-timeout policy and its three no-crash timeout origins. It requires 17
-ordinary cases per selected profile; all four pinned manager/profile runs need
-fresh combined evidence. The complete Rust-source gate check also requires
-fresh gates because #144 changed store tests/comments/formatting. No product
+ordinary cases per selected profile. The coordinator reports all four combined
+runs at **b2d071f** passing **17/17, PARTIAL**: 228 debug
+`systemd-20261211T024214Z-0c6d7b23`, 228 release
+`systemd-20261211T041215Z-020bca42`, modern debug
+`systemd-20261211T053408Z-ade0989b`, modern release
+`systemd-20261211T071642Z-58505d33`. Large-history and all three incomplete-stop
+cases passed on every profile; modern debug/release journals showed no SIGABRT
+or core. Fresh gates both PASSED: production `20261211T012603Z-b911b4a6`,
+qualification `20261211T015521Z-0000219a-nfs-qualification`. They include the
+#144 store test/comment/format changes required by the full source-input check. No product
 behavior, public deadline, candidate common unit or watchdog signal changes in
 this integration; no new crate or pinned image is introduced. See the lab's
-integration record for accounting, commands and pending results. CTL-011/012,
+integration record for accounting, commands and combined results. CTL-011/012,
 watchdog-abort/core privacy and SD-GAP-TLS-ADMIN-SUITES remain Open.

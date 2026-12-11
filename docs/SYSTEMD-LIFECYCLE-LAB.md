@@ -2071,19 +2071,35 @@ cases per profile / 34 per manager** and **12 abort exclusions per profile / 24
 per manager**; obsolete history deferrals must fail. The common unit, product
 API deadlines, custody and real watchdog signal are unchanged by this merge.
 
-**Rerun all four manager/profile lab commands above**, not just debug: both
-debug and release now exercise the combined history/stop-timeout harness.
-Rebuild matching production and nfs-qualification gates on this merged head:
+The integration required **all four manager/profile lab reruns**, not just
+debug, because both debug and release exercise the combined history/stop-timeout
+harness. Fresh production and nfs-qualification gates were required:
 #144 changes Rust comments/tests and formatting, so the runner's complete Rust
 source-inventory check rejects the older `68a2708` gate inputs even though
 product behavior is unchanged. No pinned image rebuild is needed.
 
-| Combined manager/profile | Result |
-| --- | --- |
-| 228 debug | Pending coordinator run |
-| 228 release | Pending coordinator run |
-| Modern debug | Pending coordinator run |
-| Modern release | Pending coordinator run |
+| Combined manager/profile | Run directory | Result |
+| --- | --- | --- |
+| 228 debug | `systemd-20261211T024214Z-0c6d7b23` | PARTIAL, 17/17 pass |
+| 228 release | `systemd-20261211T041215Z-020bca42` | PARTIAL, 17/17 pass |
+| Modern debug | `systemd-20261211T053408Z-ade0989b` | PARTIAL, 17/17 pass; no SIGABRT or core in journals |
+| Modern release | `systemd-20261211T071642Z-58505d33` | PARTIAL, 17/17 pass; no SIGABRT or core in journals |
+
+Coordinator-reported combined results on 2026-12-11 at **`b2d071f`**, with
+fresh passing production gate `20261211T012603Z-b911b4a6` and qualification
+gate `20261211T015521Z-0000219a-nfs-qualification`. All four runs passed
+large-history and all three incomplete-stop origins. This is combined evidence,
+not an inference from the separate earlier A2 and B matrices. The strict admin
+HTTPS display/confirmation/clear checks and no-crash timeout assertions stayed
+in force; measurement-only retries were not acceptance retries.
+
+These four runs complete the combined reruns requested above. Every result
+remains PARTIAL: deliberate watchdog abort and `SD-GAP-TLS-ADMIN-SUITES` are
+still unqualified (single-profile reports also declare the unselected artifact
+profile). No core in these non-crash runs is not evidence that an invoked crash
+collector respects target core-privacy policy. No full watchdog qualification,
+activation, deployment or real-host approval follows. This evidence update is
+docs only and changes neither harness behavior nor matching Rust gate inputs.
 
 The four passing B profiles at `68a2708` and four passing A2 profiles remain
 separate historical evidence. Full qualification, watchdog-abort/core privacy,
