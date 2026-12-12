@@ -1,5 +1,11 @@
 # Roadmap
 
+> **Current release status superseded (2026-12-12):** use
+> [RELEASE-ROADMAP.md](RELEASE-ROADMAP.md) for the evidence audit, open gates and
+> ordered final-release packages. Dated planning prose below is historical;
+> checked items credit implementation/artifacts, not whole-gate closure.
+> The new audit counts 0 Closed / 0 Ready-to-close / 8 Open gates.
+
 This file contains future work and unresolved decisions for the Rust transfer
 coordinator. Remove tasks when they are complete; keep implementation evidence
 in the result documents, changelog and trace matrix.
@@ -15,14 +21,15 @@ no frontend build tooling, third-party libraries or external assets.
 The written v2 contract is frozen by group 53. Producer UUID/v2, migration and
 native HTTPS/reload/client testing have scoped implementation evidence through
 increment 126. Earlier planning checkpoints below do not reopen those decisions
-or supersede the no-proxy choice. Admin sessions/actions and the production
-dashboard remain unfinished. Packaging is not the next dashboard milestone.
+or supersede the no-proxy choice. The dashboard/account/action implementation
+has since landed (checked below); final UI trim and release qualification are
+separate. The audit is now the current scheduler.
 
 - [x] Map each proposed screen/field to the frozen contract and actual stored
   data. See the [dashboard backend map](dashboard/BACKEND-MAP.md) for exact
   read sources, page-local derivations, omissions and missing runtime boundaries.
   No telemetry or routes are added to reproduce fictional mockup content.
-- [ ] Implement the first working dashboard slice: host-local admin account
+- [x] Implement the first working dashboard slice: host-local admin account
   setup/password changes, a separate protected admin HTTPS audience, login,
   session/CSRF/inactivity/global logout, embedded offline assets and bounded
   read-only history/detail/retention. Keep producer and trusted-local operator
@@ -45,8 +52,10 @@ dashboard remain unfinished. Packaging is not the next dashboard milestone.
   Actions remain. [Increment 159](RUST-INCREMENT-159.md) adds live password
   activation over a host-local socket
   ([design](dashboard/PASSWORD-ACTIVATION-DESIGN.md)).
-  Account setup alone does not complete this dashboard milestone.
-- [ ] Add reviewed-state retry, then safe cancellation, confirmed history clear
+  The implementation milestone is complete through increments 127–136;
+  final browser/UI trim and release-profile qualification remain below.
+  Earlier design-only statements above describe their original checkpoints.
+- [x] Add reviewed-state retry, then safe cancellation, confirmed history clear
   and separately confirmed owned-data deletion in bounded increments. Preserve
   exact replay, actual effect settlement and group-50 complete forgetting.
   Done: retry ([137](RUST-INCREMENT-137.md)/[138](RUST-INCREMENT-138.md)),
@@ -174,11 +183,19 @@ Encode the required UUID recording_id; finalize lexical canonicalization. Preser
   specific requested workflow must be scoped rather than silently covered by the
   earlier general dashboard deferral. No dashboard implementation yet.
 
-- [ ] P01: Freeze versioned OpenAPI, manifest validation and supported route,
-  retry/error, ID-retention, encoding/path and metadata contracts. Reconcile
-  draft-only features against active requirements without silently dropping them.
-- [ ] P02-03: Implement protected producer ingress/caller binding and the selected
-  authenticated remote proxy; complete RA-01-16. Keep registration deferred.
+- [x] P01 engineering contract: versioned OpenAPI, manifest, route, retry/error,
+  ID-retention, encoding/path and metadata contract frozen by group 53
+  ([increment 121](RUST-INCREMENT-121.md)); current structural checker covers
+  the later documented extensions. Runtime/consumer/security qualification
+  is separate from the artifact freeze.
+- [ ] P01/P10 release reconciliation: finish active-requirement and native
+  RA-01–16 cell dispositions without silently dropping them; see the audit.
+- [x] P02-03 implementation: protected producer ingress/caller binding and
+  native HTTPS/mTLS, reload, bounded TLS execution and independent clients
+  ([121](RUST-INCREMENT-121.md), [123](RUST-INCREMENT-123.md)–[126](RUST-INCREMENT-126.md)).
+  The approved transport is native HTTPS, **no external proxy**.
+- [ ] P02-03 shipping qualification: complete native-profile RA-01–16, credential/
+  account/security and target acceptance. Registration remains deferred.
 - [ ] P04: Persist allocation intent/receipts for claim-private, recording,
   payload-staging and manifest-staging objects. Qualify crash boundaries and
   conservative ambiguous/foreign refusal; offline repair stays deferred.
@@ -203,8 +220,11 @@ Encode the required UUID recording_id; finalize lexical canonicalization. Preser
   [increment 167](RUST-INCREMENT-167.md). DOC-04 [restart runbook](RUST-RESTART-RUNBOOK.md)
   refreshed in [increment 168](RUST-INCREMENT-168.md); DOC-05
   [deployment matrix](SUPPORTED-DEPLOYMENT.md) in [increment 169](RUST-INCREMENT-169.md).
-  L1/L2/L3 traceability started in [increment 170](RUST-INCREMENT-170.md)
-  ([plan](TRACE-MATRIX.md#plan)); DPR mapped.
+  L2 mapping reached **199/199** ([plan](TRACE-MATRIX.md#plan)); full parent
+  verification, missing L1 derivations and retained backlog remain open.
+- [x] DOC-01–05 guide artifacts: producer, consumer, operator, restart and
+  deployment references exist (increments 166–169). Final shipping-profile
+  consistency and the RC-24 walkthrough remain unchecked in P11/P12.
 - [ ] P12: Rehearse the exact candidate, rerun both required SLES gates and close
   every FR gate before proposing production authorization or release.
 
@@ -223,6 +243,26 @@ stay stopped; do not automatically start E6. Every Rust build/test must use the
 [SLES gate](RUST-SLES-GATE.md), not host-only cargo tests. Retain the opt-in NFS
 qualification capability permanently.
 
+## Later implemented slices (current audit cross-reference)
+
+- [x] Configurable logging: [increment 172](RUST-INCREMENT-172.md), with local
+  measured performance; final candidate checks remain in the release audit.
+- [x] Display read isolation and bounded producer admission/retry hints:
+  [increment 173](RUST-INCREMENT-173.md),
+  [admission investigation](PRODUCER-ADMISSION-INVESTIGATION.md).
+- [x] Startup and settled-history retry-discovery speed fixes (#140/#142):
+  [startup measurements](STARTUP-PREFLIGHT-COST.md),
+  [retry-discovery results](RETRY-DISCOVERY.md).
+- [x] Std notify lifecycle and progress-watchdog implementation (#137/#138):
+  [design/implementation notes](SYSTEMD-INTEGRATION-DESIGN.md). This is not
+  activation or watchdog-abort qualification.
+- [x] #141 strict large-history manager acceptance on 228/modern, debug/release:
+  [four PARTIAL 14/14 results](SYSTEMD-LIFECYCLE-LAB.md#141-final-four-profile-acceptance-record-2026-12-10).
+- [ ] #143 review/merge remains pending; its combined PARTIAL 17/17 results are
+  branch evidence, not merged implementation. Do not change it in this audit.
+- [ ] Manager-owned TLS/admin suites and non-WSL watchdog-abort/core-privacy
+  evidence remain open. See R01/R02/R13 in [the release plan](RELEASE-ROADMAP.md).
+
 ## Design decisions
 
 - [ ] Finalize bounded POST handoff waits and exact retry/backoff timing; implement
@@ -236,9 +276,10 @@ qualification capability permanently.
   sizes, explicit subfolder paths, symlink/mount escape and directory preservation.
 - [ ] Implement optional generator grouping and pinned layout replay; validate
   generator path components and filesystem/S3-prefix collision behavior.
-- [ ] Implement configurable postcommit source cleanup, including recorded job
+- [x] Implement configurable postcommit source cleanup, including recorded job
   policy/current startup authorization, retained-source accounting and independent
-  cleanup retries. Keep initial development profiles deletion-disabled.
+  cleanup retries ([increment 162](RUST-INCREMENT-162.md)). Live interruption
+  and NFS qualification remain open; production enablement stays separate.
 - [x] Add timer-driven missing-file retries, clock-anomaly diagnostics and bounded backoff.
   Done in [increment 163](RUST-INCREMENT-163.md) ([design](MISSING-FILE-RETRY-DESIGN.md)).
 - [ ] Complete remaining [source-space acceptance evidence](SOURCE-SPACE-ADMISSION-DESIGN.md):
@@ -248,12 +289,16 @@ qualification capability permanently.
   limits. Do not promote the protected-local slice to production NFS support.
 - [ ] Validate the protocol's applied/not-applied/uncertain outcome model and
   ownership evidence against partial claims, publication and stale worker effects.
-- [ ] Finalize the versioned completion manifest schema and validation under the
+- [x] Finalize the versioned completion manifest schema and validation under the
   confirmed consumer wait-for-COMMITTED.json contract; settle filename encoding,
-  metadata policy and downstream retention through source cleanup.
-- [ ] Design one scheduler state owner, a dedicated local SQLite owner and bounded
-  command/result channels. Prioritize claims/reconciliation and coalesce progress
-  without starving durable acknowledgements.
+  metadata policy and downstream retention through source cleanup. Contract/
+  codecs/runtime are in increments 116–118; final consumer/cutover acceptance
+  remains in the release audit.
+- [x] SQLite owner and bounded command/result foundation, with read-only display
+  pool and bounded producer admission: [read pool](RUST-INCREMENT-173.md),
+  [admission](PRODUCER-ADMISSION-DESIGN.md), [retry discovery](RETRY-DISCOVERY.md).
+- [ ] Qualify the stronger retained D10 progress/blocked-call guarantees; bounded
+  queues do not make a stalled Store or kernel operation interruptible.
 - [ ] Extend payload supervision with durable assignments for remaining effects,
   per-endpoint admission budgets, worker replacement limits and uncertain-assignment
   fencing. Define behavior when a hard-mounted NFS operation does not return.
