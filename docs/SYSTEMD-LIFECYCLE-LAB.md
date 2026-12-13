@@ -1919,3 +1919,86 @@ privacy qualification, activation or deployment approval. CTL-011/012 stay Open.
 #141 merges, merge current main **into** #143 normally, without rebase/force-push;
 the coordinator will select the needed combined reruns. This docs-only evidence
 commit changes neither harness behavior nor the tested Rust inputs.
+
+## C — manager-owned native HTTPS/admin-auth acceptance (design, 2026-12-13)
+
+User approved C on 2026-12-08; coordinator requested implementation 2026-12-13.
+A separate `--suite tls-admin --exclude-watchdog-abort` selection runs only the
+manager-owned native HTTPS/admin-auth integration suite on 228/modern and
+production/qualification artifacts, debug/release. The manager launches the
+actual gated executable with Type=notify/NotifyAccess=main; no wrapper owns the
+service. READY, stable MainPID/epoch and clean STOPPING are checked by the same
+PID-scoped machinery. Both profiles use the already-prepared SLES chroot mounts
+as for history, avoiding modern's subdirectory-bind root. No real host changes.
+
+Generate a disposable CA, server key/cert and two trusted client leaves in the
+owned fixture. Only one client fingerprint is allowed for the fixture generator.
+Create a random fixture admin password via the private stdin account command;
+keys/passwords/cookies/CSRF never enter report/argv or committed files. Manager
+OpenSSL is the independent client, TLS 1.2 + http/1.1 ALPN (the common 228 client
+capability). This suite does **not** claim manager TLS 1.3 client coverage or
+replace the ordinary Rust TLS suite's versions, resource/fault, reload and race
+tests; those remain separate SLES-gate obligations. Record the client version.
+
+Required integration assertions: missing-client certificate must produce a real
+TLS certificate alert (timeout/EOF alone fails); unlisted trusted client gets
+403; listed client can submit and replay one UUID with 202; producer cannot read
+admin/status; admin HTTPS requires no producer certificate, rejects anonymous
+reads, wrong password and wrong Origin, issues Secure/HttpOnly/SameSite cookie,
+serves authenticated session/history/detail, enforces CSRF/Origin on logout,
+revokes all sessions on logout and drops sessions on manager restart. Accepted
+custody/replay survives restart, and private operator status stays available.
+
+All required operation IDs must be recorded once as passing, including post-
+restart checks. An ordinary error/timeout fails the case. Two cases per selected
+profile (production + qualification); four when both profiles are selected.
+Reports are PARTIAL lab-subset records, not full systemd qualification. Only
+passing cases may label SD-GAP-TLS-ADMIN-SUITES `qualified-in-lab` for the exact
+selected manager/artifact/profile and **enumerated checks**. Four runs plus
+independent review are required before closing that gap's integration scope;
+older notify reports retain their unqualified labels. CTL-011/012 remain Open.
+R17 evidence ledger: source/tests added here; coordinator execution pending.
+
+C implementation/run contract: `scripts/systemd_tls_admin.py` enumerates 25
+mandatory operation IDs; matrix accounting rejects missing/duplicate/failed
+operations, skipped cases and missing production/qualification artifacts.
+`acceptance_suite=tls-admin` is explicit while `suite=notify` retains the existing
+owned-fixture cleanup boundary. The ordinary notify suite is unchanged and still
+lists its gap: these reports do not silently re-label historical evidence.
+Per-case coverage and top-level coverage observations are scoped lab candidates;
+review the four reports together before crediting the integration gap.
+The command intentionally returns nonzero PARTIAL status even when the subset
+passes, since full manager/watchdog qualification is not claimed.
+
+No Rust, unit template, image or dependency changes. Matching existing gates
+remain reusable (full Rust inventory equality is still checked). Source hashes
+include the new client harness. The TLS-client version, protocol/ALPN, per-check
+status/elapsed time, MainPID lifecycle and safe coverage IDs are retained;
+private HTTP bodies/headers, keys/password/cookies/CSRF are withheld. Certificate
+refusal uses a nonzero OpenSSL exit, no application bytes and an explicit incoming
+certificate alert. A client timeout always fails and cannot count as rejection.
+
+PowerShell, one fixture at a time, using matching passing gates:
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite tls-admin --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite tls-admin --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite tls-admin --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite tls-admin --vm-read wsl --exclude-watchdog-abort --profiles release
+```
+
+Expected each: two passing cases, each with 25 passing integration operations,
+PARTIAL lab-subset status. Result placeholders (no manager run here):
+
+| Manager/profile | Integration evidence |
+| --- | --- |
+| 228 debug | Pending coordinator run |
+| 228 release | Pending coordinator run |
+| Modern debug | Pending coordinator run |
+| Modern release | Pending coordinator run |
+
+Ordinary SLES Rust TLS/admin suites remain required in both modes. This harness
+has no manual deletion, real credential/state, sysctl or deployment boundary;
+only the already-approved temporary 228 cgroup bootstrap is reused. Unexpected
+core signals still retain the owned fixture and fail closed. Production core
+privacy and deliberate watchdog-abort qualification are unaffected.

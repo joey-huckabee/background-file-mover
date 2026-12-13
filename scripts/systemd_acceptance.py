@@ -193,6 +193,21 @@ def assert_process_held(c, pid, label):
 
 
 def matrix_status(report):
+    if report.get('acceptance_suite') == 'tls-admin':
+        from systemd_tls_admin import check_operations
+        expected = {('tls-admin',p,b) for p in selected_profiles(report) for b in (False,True)}
+        actual = [(c['case'],c['profile'],c['production']) for c in report['cases']]
+        assert len(actual)==len(expected) and set(actual)==expected, 'TLS/admin matrix coverage differs'
+        assert not report.get('not_run'), 'TLS/admin subset cannot skip required checks'
+        for case in report['cases']:
+            assert case['passed'], 'TLS/admin manager case failed'
+            check_operations(case['tls_admin_operations'])
+        report['acceptance_evidence'] = False
+        report['coverage_observations'] = [dict(id='SD-GAP-TLS-ADMIN-SUITES',
+            status='qualified-in-lab for enumerated checks and selected artifacts; independent review required',
+            manager=report['manager_profile'],profiles=selected_profiles(report),
+            limitation='TLS1.2/native HTTPS/admin-auth integration subset, not all ordinary Rust TLS fault tests or full systemd qualification')]
+        return 'PARTIAL: TLS/admin integration subset passed; full manager/watchdog qualification pending'
     excluded = set(ABORT_KINDS) if report.get('exclude_watchdog_abort') else set()
     kinds = set(KINDS) - excluded
     expected = {(kind, profile, production) for production in (False, True)
@@ -448,7 +463,7 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
             environment += f'FILE_MOVER_QUALIFICATION_REACTOR_RENDEZVOUS={c.reactor_pause}\n'
             c.result['qualification_rendezvous'] = dict(child=c.rendezvous, reactor=c.reactor_pause)
         host(f"umask 077; cat >{env} <<'ENV'\n{environment}ENV")
-        pre_mounted_root = report['manager_profile'] == 'modern' and c.result.get('case') == 'large-history'
+        pre_mounted_root = report['manager_profile'] == 'modern' and c.result.get('case') in ('large-history','tls-admin')
         text = render(c.binary, config or c.config_path, env, watchdog=watchdog, stop=stop, pre_mounted_root=pre_mounted_root)
         if not notify:
             text = text.replace('Type=notify', 'Type=simple').replace('NotifyAccess=main', 'NotifyAccess=none')
@@ -1013,14 +1028,18 @@ def exercise(Case, host, execute, spawn, popen, output, client, report, nfs_lab=
         execute(f': >{c.rendezvous}/go', '1000:1000')
         c.await_exit(pid)
 
-    handlers = {'pre-ready': pre_ready, 'stop-restart': stop_restart, 'watchdog-recovery': watchdog_recovery,
+    def tls_admin(c):
+        from systemd_tls_admin import exercise as run_tls_admin
+        run_tls_admin(c,host,execute,stdin_exec,start=start,stop=stop,props=props)
+
+    handlers = {'tls-admin': tls_admin, 'pre-ready': pre_ready, 'stop-restart': stop_restart, 'watchdog-recovery': watchdog_recovery,
                 'live-child': live_child, 'rate-limit': rate_limit, 'long-window': long_window, 'transfer-compare': transfer_compare,
                 'crash-claim': watchdog_recovery, 'crash-publish': watchdog_recovery, 'crash-publish-receipt': watchdog_recovery,
                 'critical-claim': critical_hang, 'critical-writer': critical_hang,
                 'load': load, 'incomplete-stop': incomplete}
     for production in (False, True):
         for profile in selected_profiles(report):
-            for kind in KINDS:
+            for kind in (('tls-admin',) if report.get('acceptance_suite') == 'tls-admin' else KINDS):
                 if excluded_abort(kind, report.get('exclude_watchdog_abort', False)):
                     report.setdefault('not_run', []).append(dict(case=kind, profile=profile,
                         production=production, status='not_run', reason=ABORT_EXCLUSION_REASON))
