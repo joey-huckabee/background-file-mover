@@ -134,3 +134,50 @@ fn config_only_diagnostics_hide_values_and_validate_semantics_and_arguments() {
     assert!(String::from_utf8(result.stderr).unwrap().contains("usage:"));
     assert!(fs::read_dir(f.root.join("state")).unwrap().next().is_none());
 }
+
+#[test]
+fn startup_and_preflight_share_config_limits_decode_and_option_validation() {
+    let f = Fixture::uninitialized(300);
+    let path = f.root.join("config.json");
+    let mut invalid: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    invalid["database_readers"] = json!(0);
+    for (bytes, startup_message, check_message) in [
+        (
+            serde_json::to_vec(&invalid).unwrap(),
+            "database_readers must be an integer from 1 through 8",
+            ":1: database_readers must be an integer from 1 through 8",
+        ),
+        (
+            vec![b' '; 16385],
+            "configuration too large",
+            ":1: configuration exceeds 16384 bytes",
+        ),
+        (
+            b"{\nBROKEN}".to_vec(),
+            "key must be a string",
+            ":2: invalid configuration JSON",
+        ),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let startup = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
+            .arg(&path)
+            .output()
+            .unwrap();
+        let preflight = check(&path);
+        assert_eq!(startup.status.code(), Some(1));
+        assert_eq!(preflight.status.code(), Some(1));
+        assert!(
+            String::from_utf8(startup.stderr)
+                .unwrap()
+                .contains(startup_message)
+        );
+        assert!(
+            String::from_utf8(preflight.stderr)
+                .unwrap()
+                .contains(check_message)
+        );
+        assert!(startup.stdout.is_empty());
+        assert!(preflight.stdout.is_empty());
+        assert!(fs::read_dir(f.root.join("state")).unwrap().next().is_none());
+    }
+}

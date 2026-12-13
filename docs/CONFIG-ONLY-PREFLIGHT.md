@@ -56,3 +56,13 @@ cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 
 Run fmt and both SLES gate modes as usual. Cargo/fmt/clippy could not run in the
 worker environment. Record actual results here before promoting trace evidence.
+
+## Shared-loader follow-up
+
+Startup `read_config` and `--check-config` now call one `load_config` helper for
+bounded read, decode and semantic validation. A typed internal error preserves
+startup's existing diagnostics while letting preflight render only safe category
+and location. Its control-character filename refusal and no-resource startup
+boundary are unchanged. A paired actual-CLI regression checks both entry points'
+size, malformed JSON and option failures and that no state files appear.
+Coordinator Cargo/fmt/clippy execution is pending; no trace promotion is made.
