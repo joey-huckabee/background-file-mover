@@ -1958,7 +1958,8 @@ checks. **SD-GAP-TLS-ADMIN-SUITES and R02 remain open**: their acceptance is an
 adapter running the existing Rust TLS/admin suites under the manager. These
 25 Python/OpenSSL checks are not that adapter. Whether to accept the subset for
 C is a question for the user; no such scope decision is inferred from a pass. CTL-011/012 remain Open.
-R17 evidence ledger: source/tests added here; coordinator execution pending.
+R17 evidence ledger: coordinator subset runs are recorded below. Full managed
+Rust-suite coverage and CTL-011/012 closure remain pending.
 
 C implementation/run contract: `scripts/systemd_tls_admin.py` enumerates 25
 mandatory operation IDs; matrix accounting rejects missing/duplicate/failed
@@ -1990,14 +1991,43 @@ python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gat
 ```
 
 Expected each: two passing cases, each with 25 passing integration operations,
-PARTIAL lab-subset status. Result placeholders (no manager run here):
+PARTIAL lab-subset status. Coordinator-reported results at **0dadbd4f**:
 
-| Manager/profile | Integration evidence |
-| --- | --- |
-| 228 debug | Pending coordinator run |
-| 228 release | Pending coordinator run |
-| Modern debug | Pending coordinator run |
-| Modern release | Pending coordinator run |
+| Manager/profile | Run under `rust/validation/` | Result | Cases | Checks per case |
+| --- | --- | --- | --- | --- |
+| 228 debug | `systemd-20261213T175245Z-e96d12b4` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| 228 release | `systemd-20261213T175625Z-60534134` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| Modern debug | `systemd-20261213T175954Z-02d3148b` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| Modern release | `systemd-20261213T180340Z-a48ec5d8` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+
+Each run covers production and qualification artifacts, with 50 operation rows
+(25 per artifact). The passing SLES gates were production
+`20261213T161801Z-d1b81e00` and qualification
+`20261213T164927Z-0c6cc246-nfs-qualification`, built at **27baa5e**. Rust build
+inputs were unchanged through **0dadbd4f**, so those artifacts were reused.
+These are observations for the pinned lab profiles only; no full-suite, target,
+watchdog-abort or deployment qualification follows from the subset results.
+
+The first batch at **eb603e3f** is retained separately:
+
+| Manager/profile | Run under `rust/validation/` | Outcome |
+| --- | --- | --- |
+| 228 debug | `systemd-20261213T174107Z-ec64018e` | FAILED at `tls-admin-certificate-refusal` in both artifact cases |
+| 228 release | `systemd-20261213T174314Z-0afe8647` | FAILED at `tls-admin-certificate-refusal` in both artifact cases |
+| Modern debug | `systemd-20261213T174513Z-84902472` | PARTIAL; subset checks passed |
+| Modern release | `systemd-20261213T174904Z-0765ac32` | PARTIAL; subset checks passed |
+
+The inferred cause of the 228 failures is the legacy OpenSSL 1.0.2j numeric
+received-alert form, which the original name-only matcher rejected. This is an
+inference from the client version and classifier, **not a captured diagnosis**:
+client output was withheld in that first batch. **0dadbd4f** added numeric-alert
+recognition and bounded alert-only diagnostics; the replacement batch above
+passed. Failed runs do not count as acceptance evidence.
+
+R02 remains **Open**: `SD-TLS-ADMIN-SUBSET` is `subset-observed` on both managers
+and profiles, while `SD-GAP-TLS-ADMIN-SUITES` still requires the adapter executing
+the existing Rust TLS/admin suites against manager-owned fixtures. No user waiver
+or reduction of that requirement is inferred.
 
 Ordinary SLES Rust TLS/admin suites remain required in both modes. This harness
 has no manual deletion, real credential/state, sysctl or deployment boundary;
@@ -2033,5 +2063,6 @@ output; timeout, EOF, connection refusal and sent alerts cannot count as rejecti
 alert-only lines and nonsecret exit/output-presence metadata even when refusal
 proof fails. It never includes full client output, requests, cookies or passwords.
 Portable tests cover 1.0.2 numeric/legacy named forms, modern named errors and
-negative/diagnostic controls. Real-manager reruns remain pending. The observation
+negative/diagnostic controls. The four replacement subset runs above passed at
+0dadbd4f; the first-batch cause remains inferred because its alert text was not captured. The observation
 stays `SD-TLS-ADMIN-SUBSET`; `SD-GAP-TLS-ADMIN-SUITES` remains open.
