@@ -63,14 +63,14 @@ def fields(source, name):
 
 
 def generated():
-    options = numbers((SRC / 'config_options.rs').read_text())
+    options = numbers((SRC / 'config_options.rs').read_text(encoding="utf-8"))
     by_path = {r[1]: r for r in options.values()}
-    transfer = (ROOT / 'rust/crates/mover-fs/src/transfer.rs').read_text()
+    transfer = (ROOT / 'rust/crates/mover-fs/src/transfer.rs').read_text(encoding="utf-8")
     copy_default = arithmetic(re.search(r'pub const DEFAULT_COPY_BUFFER: usize = ([^;]+);', transfer)[1])
     copy_rule = re.search(r'\(([^()]+)\.\.=([^()]+)\)\.contains\(&bytes\) && bytes.is_multiple_of\((\d+)\)', transfer)
     assert copy_rule, 'review changed low-level buffer validator'
     copy_bounds = [arithmetic(e) for e in copy_rule.groups()]
-    root_source = (SRC / 'lib.rs').read_text()
+    root_source = (SRC / 'lib.rs').read_text(encoding="utf-8")
     assert re.search(r'fn copy_buffer_default\(\) -> u64 \{\s*mover_fs::DEFAULT_COPY_BUFFER as u64\s*\}', root_source), 'copy buffer default wiring drift'
     assert 'mover_fs::valid_copy_buffer(self.copy_buffer_bytes)' in root_source, 'copy buffer validator wiring drift'
     out = ['# Configuration reference', '',
@@ -95,7 +95,7 @@ def generated():
               ('../../mover-fs/src/mount_profile.rs', 'NfsMountProfile', 'binding.nfs_mount')]
     used = set()
     for filename, name, prefix in groups:
-        source = (SRC / filename).read_text()
+        source = (SRC / filename).read_text(encoding="utf-8")
         out += [f'## {prefix or "Root object"}', '',
                 f'Source: [declarations and validation](../{(SRC / filename).resolve().relative_to(ROOT).as_posix()}).', '',
                 '| Field | JSON/Rust type | When omitted | Primitive numeric bounds |',
@@ -141,7 +141,7 @@ def generated():
         out.append('')
     assert used == set(by_path), f'undocumented scalar options: {set(by_path) - used}'
     # Tagged native variants retain their actual Rust source as the inventory.
-    native = (SRC / 'native.rs').read_text().split('pub enum NativeIngress {\n', 1)[1].split('\n}\n', 1)[0]
+    native = (SRC / 'native.rs').read_text(encoding="utf-8").split('pub enum NativeIngress {\n', 1)[1].split('\n}\n', 1)[0]
     out += ['## Native ingress transport variants', '',
             '`native_ingress` is absent by default. When present, `transport` selects `http` or',
             '`https`; all fields in the selected variant are required. HTTP is explicit',
@@ -170,7 +170,7 @@ def main():
     args = parser.parse_args()
     expected = generated()
     if args.write:
-        OUTPUT.write_text(expected, encoding='utf-8')
+        OUTPUT.write_text(expected, encoding="utf-8", newline="\n")
     else:
         assert OUTPUT.read_text(encoding='utf-8') == expected, 'config reference drift; run with --write'
     print('Configuration reference matches shared Rust definitions.')

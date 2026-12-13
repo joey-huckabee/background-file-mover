@@ -9,10 +9,25 @@ import config_reference as reference
 class ConfigReferenceTests(unittest.TestCase):
     def test_committed_reference_matches_and_links_exist(self):
         text = reference.generated()
-        self.assertEqual(text, reference.OUTPUT.read_text())
+        self.assertEqual(text, reference.OUTPUT.read_text(encoding="utf-8"))
         import re
         for target in re.findall(r'\]\(([^)]+)\)', text):
             self.assertTrue((reference.OUTPUT.parent / target).is_file(), target)
+
+    def test_all_source_reads_use_utf8_and_output_uses_lf(self):
+        original = Path.read_text
+
+        def utf8_only(path, *args, **kwargs):
+            self.assertEqual(kwargs.get('encoding'), 'utf-8', str(path))
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', utf8_only):
+            expected = reference.generated()
+        with patch('sys.argv', ['config_reference.py', '--write']), \
+                patch.object(Path, 'write_text', autospec=True) as write, \
+                patch('builtins.print'):
+            reference.main()
+        write.assert_called_once_with(reference.OUTPUT, expected, encoding='utf-8', newline='\n')
 
     def test_definitions_refuse_unknown_duplicate_and_invalid_rows(self):
         for row in [
