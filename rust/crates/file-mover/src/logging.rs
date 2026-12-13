@@ -39,10 +39,10 @@ pub struct Logging {
     pub max_files: u32,
 }
 fn bytes_default() -> u64 {
-    64 * 1024 * 1024
+    crate::config_options::LOG_BYTES.default
 }
 fn files_default() -> u32 {
-    16
+    crate::config_options::LOG_FILES.default
 }
 impl Default for Logging {
     fn default() -> Self {
@@ -60,12 +60,12 @@ impl Logging {
         self.enabled && self.level != Level::Off
     }
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        if !(65536..=1073741824).contains(&self.max_file_bytes)
-            || !(1..=20).contains(&self.max_files)
+        if !crate::config_options::LOG_BYTES.accepts(self.max_file_bytes)
+            || !crate::config_options::LOG_FILES.accepts(self.max_files)
             || self
                 .max_file_bytes
                 .checked_mul(u64::from(self.max_files))
-                .is_none_or(|v| v > 1073741824)
+                .is_none_or(|v| v > crate::config_options::LOG_TOTAL_BYTES)
         {
             return Err("invalid logging rotation budget");
         }

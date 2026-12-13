@@ -25,18 +25,19 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             enabled: false,
-            min_available_bytes: 0,
-            min_available_percent: 0,
-            max_sample_age_seconds: 5,
-            probe_timeout_seconds: 2,
+            min_available_bytes: crate::config_options::SPACE_BYTES.default,
+            min_available_percent: crate::config_options::SPACE_PERCENT.default,
+            max_sample_age_seconds: crate::config_options::SPACE_AGE.default,
+            probe_timeout_seconds: crate::config_options::SPACE_TIMEOUT.default,
         }
     }
 }
 impl Policy {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.min_available_percent > 100
-            || !(1..=60).contains(&self.max_sample_age_seconds)
-            || !(1..=self.max_sample_age_seconds).contains(&self.probe_timeout_seconds)
+        if !crate::config_options::SPACE_PERCENT.accepts(self.min_available_percent)
+            || !crate::config_options::SPACE_AGE.accepts(self.max_sample_age_seconds)
+            || !(crate::config_options::SPACE_TIMEOUT.min..=self.max_sample_age_seconds)
+                .contains(&self.probe_timeout_seconds)
             || (self.enabled && self.min_available_bytes == 0 && self.min_available_percent == 0)
         {
             return Err("invalid source-space admission policy");

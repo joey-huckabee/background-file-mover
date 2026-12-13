@@ -1,5 +1,10 @@
 # Rust operator status and recovery guide
 
+For option names, omission defaults and numeric bounds, use the
+[generated configuration reference](CONFIGURATION-REFERENCE.md). Configuration-only
+validation checks syntax/options; filesystem, credentials and startup safety checks
+still run when the selected command needs them.
+
 For guarded offline admin-account initialization, password changes and nonsecret
 status, use the [account setup guide](ADMIN-ACCOUNT-SETUP.md) and
 [increment128](RUST-INCREMENT-128.md). These commands require the mover and its
