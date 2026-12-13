@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="860" viewBox="0 0 1200 860" role="img" aria-labelledby="title desc">
+<title id="title">Durable allocation: current crash gap and proposed journal</title>
+<desc id="desc">Current creation precedes SQLite intent. Proposed preparation precedes exclusive create; a durable identity receipt and attachment precede custody effects. An existing object without receipt is preserved and refused.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#334155"/></marker></defs>
+<rect width="1200" height="860" fill="#fff"/>
+<style>text { font-family: "DejaVu Sans", Arial, sans-serif; fill: #172033; font-size: 17px; } .title { font-size: 25px; font-weight: bold; } .head { font-size: 20px; font-weight: bold; } .line { stroke: #334155; stroke-width: 2; marker-end: url(#arrow); } .life { stroke: #94a3b8; stroke-dasharray: 5 5; } .warn { fill: #fff1f2; stroke: #9f1239; } .ok { fill: #ecfdf5; stroke: #166534; }</style>
+<text x="30" y="40" class="title">Allocate safely: record intent before creation, identity before effects</text>
+<text x="45" y="85" class="head">Current order</text>
+<text x="80" y="120">Claim worker</text><text x="490" y="120">Filesystem child</text><text x="970" y="120">SQLite writer</text>
+<path d="M150 135 V310 M560 135 V310 M1040 135 V310" class="life"/>
+<path d="M150 155 H560" class="line"/><text x="200" y="148">Observe + Allocate</text>
+<text x="580" y="180">mkdir / sync / return identity</text>
+<path d="M560 205 H150" class="line"/>
+<rect x="170" y="218" width="820" height="45" rx="6" class="warn"/>
+<text x="190" y="247">Crash here: area exists, no durable allocation or claim identity</text>
+<path d="M150 290 H1040" class="line"/><text x="650" y="283">begin_claim commit</text>
+<text x="45" y="360" class="head">Proposed order (design only)</text>
+<text x="80" y="397">Claim / delivery worker</text><text x="490" y="397">Filesystem child</text><text x="970" y="397">SQLite writer</text>
+<path d="M150 410 V685 M560 410 V685 M1040 410 V685" class="life"/>
+<path d="M150 440 H1040" class="line"/><text x="260" y="433">1. Prepare allocation + commit; wait for actual completion</text>
+<path d="M150 485 H560" class="line"/><text x="195" y="477">2. Exclusive create / sync</text>
+<path d="M560 525 H150" class="line"/><text x="180" y="517">3. Exact identity receipt</text>
+<path d="M150 570 H1040" class="line"/><text x="270" y="563">4. Commit receipt; then attach normal intent + journal phase</text>
+<path d="M150 625 H560" class="line"/><text x="190" y="617">5. Existing custody effects</text>
+<rect x="45" y="702" width="1110" height="120" rx="8" class="ok"/>
+<text x="65" y="733">Recovery requires durable identity authority, not just an intended name.</text>
+<text x="65" y="763">Existing object + no receipt: preserve, report and refuse before payload effects.</text>
+<text x="65" y="793">Apply to claim-private, recording/layout, payload staging and manifest staging.</text>
+</svg>
