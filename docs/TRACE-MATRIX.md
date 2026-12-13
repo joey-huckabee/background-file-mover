@@ -62,3 +62,25 @@ first-release exclusions retain their original text with D04 scope markers.
 
 All eight release gates remain open. Product approvals and source/state safety
 requirements are unchanged by source cleanup.
+
+## R09a config-only source ledger (2026-12-13)
+
+`--check-config` now exists as a separate no-store/no-service command;
+[implementation and pending executable controls](CONFIG-ONLY-PREFLIGHT.md).
+CTL-019 moves from Deviation to **Inspection**, not Tested: source addresses the
+mechanism, but coordinator execution is pending. CFG-007 remains Partly tested.
+Current mapped counts: **199/199** — Tested 34, Partly tested 96, Inspection 42,
+Deviation 6, Out of scope 11, Open 10. L1 remains Traced 0 / Partly traced 28 /
+Backlog 31. The dated original 79-ID decision cohort is preserved independently
+of current implementation disposition; checker regressions cover that history.
+This is an R17 ledger update, not RC-23 or FR gate closure.
+
+## R09b automatic-cleanup warning ledger (2026-12-13)
+
+[Existing reporting and new controls](PRIVATE-LEFTOVERS-EVIDENCE.md): CLN-004
+stays Partly tested. Main already had durable warning/status/attention reporting;
+this separate follow-up adds automatic move-worker propagation/restart/no-retry
+and actual detail-renderer controls. Node checks pass locally; the coordinator ran the new Rust
+test 3/3 in the WSL namespace. Real-browser acceptance is still pending. No disposition counts
+or parent/FR status change in this branch. R09a's config-only trace change
+merged separately in #147.

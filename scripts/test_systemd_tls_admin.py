@@ -130,6 +130,80 @@ class TlsAdmin(unittest.TestCase):
         with self.assertRaises(AssertionError):matrix_status(dict(report,not_run=[dict(case='tls-admin')]))
         with self.assertRaises(AssertionError):matrix_status(dict(report,cases=[dict(case,passed=False) for case in cases]))
 
+    def test_shared_tls_admin_install_selects_and_verifies_stop_policy(self):
+        import ast
+        import re
+        import tempfile
+        import systemd_acceptance
+        from systemd_stop_timeout import CONTENT, NAME
+        tree=ast.parse(Path(systemd_acceptance.__file__).read_text(encoding='utf-8'))
+        outer=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='exercise')
+        node=next(n for n in outer.body if isinstance(n,ast.FunctionDef) and n.name=='install')
+        module=ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[]))
+        # Execute the production nested installer with mocked manager I/O, not
+        # a second rendering implementation. The stop-policy module is real.
+        for version,policy in ((228,'terminate'),(262,'terminate'),(262,'abort')):
+            with self.subTest(version=version,policy=policy), tempfile.TemporaryDirectory() as folder:
+                calls=[]; units={}; records={}
+                c=R(unit='fm-notify-0.service',binary='/tmp/qualification-debug',
+                    config_path='/tmp/config.json',result=dict(case='tls-admin'))
+                def host(command,**kwargs):
+                    calls.append(command)
+                    if command.startswith('cat >/etc/systemd/system/'):
+                        name=command.split('/etc/systemd/system/',1)[1].split(' ',1)[0]
+                        units[name]=command.split("<<'UNIT'\n",1)[1].removesuffix('UNIT')
+                    if command.startswith('cat /etc/systemd/system/'):
+                        return R(stdout=units[command.rsplit('/',1)[1]])
+                    return R(stdout='',stderr='',returncode=0)
+                def ctl(command):
+                    calls.append('systemctl '+command)
+                    if command=='show --property=Version':return R(stdout=f'Version={version}\n')
+                    if command.startswith('cat '):
+                        unit=command.split()[1]
+                        extra=CONTENT.decode() if records.get(unit,{}).get('installed') else ''
+                        return R(stdout=units[unit]+extra)
+                    if '--property=TimeoutStopFailureMode' in command:
+                        return R(stdout=f'TimeoutStopFailureMode={policy}\n')
+                    if '--property=MountAPIVFS,BindLogSockets' in command:
+                        return R(stdout='MountAPIVFS=no\nBindLogSockets=no\n')
+                    return R(stdout='')
+                report=dict(manager_profile='228' if version==228 else 'modern')
+                env=dict(host=host,ctl=ctl,report=report,render=render,re=re,output=Path(folder),
+                         legacy=version==228,expected_settings={},stop_policies=records,
+                         props=lambda unit:dict(TimeoutStartUSec='0',WatchdogUSec='infinity'),
+                         effective=lambda *a,**k:None)
+                exec(compile(module,systemd_acceptance.__file__,'exec'),env)
+                with patch('systemd_stop_timeout.precedence_cases',return_value={'mock':True}):
+                    if policy=='abort':
+                        with self.assertRaisesRegex(RuntimeError,'not terminate'):env['install'](c)
+                        self.assertTrue(records[c.unit]['removed_after_refusal'])
+                        self.assertTrue(any('rm -- ' in command and NAME in command for command in calls))
+                        continue
+                    env['install'](c)
+                record=c.result['stop_timeout_policy']
+                self.assertEqual(record['selected'],version>=246)
+                if version==228:
+                    self.assertTrue(record['verified_absent'])
+                    self.assertNotIn('TimeoutStopFailureMode=',c.result['effective_unit_definition'])
+                    self.assertFalse(any('mkdir -p' in command for command in calls))
+                else:
+                    self.assertEqual(record['effective'],'terminate')
+                    self.assertIn('TimeoutStopFailureMode=terminate',c.result['effective_unit_definition'])
+                    self.assertIn('MountAPIVFS=no',units[c.unit])
+                    self.assertIn('stop_timeout_precedence',report)
+
+    def test_driver_hash_inventory_contains_tls_and_stop_timeout_inputs(self):
+        import ast
+        driver=Path(__file__).with_name('check-systemd-boundaries.py')
+        tree=ast.parse(driver.read_text(encoding='utf-8'))
+        inventories=[ast.literal_eval(n.value) for n in ast.walk(tree)
+                     if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='names'
+                                                      for t in n.targets)
+                     and isinstance(n.value,ast.List)]
+        required={'systemd_tls_admin.py','systemd_stop_timeout.py','bundle/stage-unit.sh',
+                  'bundle/verify-unit.sh','bundle/file-mover.service.d/99-file-mover-stop-timeout.conf'}
+        self.assertTrue(any(required.issubset(set(names)) for names in inventories))
+
     def test_common_unit_not_changed_by_prepared_chroot_rendering(self):
         text=render('/tmp/qualification-debug','/tmp/config','/run/env',pre_mounted_root=True)
         self.assertIn('Type=notify',text)

@@ -120,7 +120,7 @@ grep -i 'alert' {manager}/refusal.err | head -c 8192
     evidence=certificate_refusal(proof)
     c.result['tls_admin_certificate_refusal']=evidence
     assert evidence['passed'], 'missing explicit TLS certificate refusal proof (see tls_admin_certificate_refusal alert-only diagnostics)'
-    rows.append(dict(id='no-client-certificate',passed=True,evidence='nonzero OpenSSL exit, no application bytes, explicit certificate alert; timeout is not refusal evidence'))
+    rows.append(dict(id='no-client-certificate',passed=True,evidence='received fatal alert 40/42/116; a certificate-bearing handshake with the same settings succeeds; nonzero exit, no application bytes; timeout is not refusal evidence'))
     call('unlisted-client',19878,'POST','/api/v2/jobs',403,c.body,certificate='unlisted')
     call('producer-admin-denied',19878,'GET','/api/v2/admin/session',403,certificate='client')
     call('producer-status-denied',19878,'GET','/api/v2/jobs/1',403,certificate='client')

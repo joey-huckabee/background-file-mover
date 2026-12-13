@@ -1,3 +1,5 @@
+#[cfg(feature = "nfs-qualification")]
+mod qualification_signals;
 use std::sync::{Arc, atomic::AtomicBool};
 /// User-facing commands print readable errors. Internal worker invocations keep
 /// their previous stderr bytes, since some workers' stderr is an IPC channel.
@@ -22,6 +24,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = args.next() else {
         return Err("usage: file-mover CONFIG.json | --check-platform".into());
     };
+    if path == "--check-config" {
+        let config_path = args
+            .next()
+            .ok_or("usage: file-mover --check-config CONFIG.json")?;
+        if args.next().is_some() {
+            return Err("usage: file-mover --check-config CONFIG.json".into());
+        }
+        check_config(&config_path)?;
+        println!("Configuration valid (syntax and options only).");
+        return Ok(());
+    }
     if path == "--internal-admin-account-worker" {
         let action = args
             .next()
@@ -470,18 +483,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let notifications = lifecycle.notifications_from_environment();
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(feature = "nfs-qualification")]
+        let qualification_receiver = qualification_signals::Receiver::start(lifecycle.clone())?;
+        #[cfg(feature = "nfs-qualification")]
+        let supervise_terminate = qualification_receiver.is_none();
+        #[cfg(not(feature = "nfs-qualification"))]
+        let supervise_terminate = true;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
-                let mut terminate =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                let terminate_stop = lifecycle.clone();
-                tokio::spawn(async move {
-                    while terminate.recv().await.is_some() {
-                        terminate_stop.request_shutdown();
-                    }
-                });
+                if supervise_terminate {
+                    let mut terminate =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                    let terminate_stop = lifecycle.clone();
+                    tokio::spawn(async move {
+                        while terminate.recv().await.is_some() {
+                            terminate_stop.request_shutdown();
+                        }
+                    });
+                }
                 let signal_stop = lifecycle.clone();
                 tokio::spawn(async move {
                     while tokio::signal::ctrl_c().await.is_ok() {
@@ -496,16 +517,71 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
-fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Error>> {
+/// Shared bounded read/decode/option validation. Formatting is caller-specific:
+/// startup retains its existing errors; preflight never prints input-bearing text.
+enum ConfigLoadError {
+    Open(std::io::Error),
+    Read(std::io::Error),
+    TooLarge,
+    Decode(serde_json::Error),
+    Options(&'static str),
+}
+impl ConfigLoadError {
+    fn into_startup_error(self) -> Box<dyn std::error::Error> {
+        match self {
+            Self::Open(error) | Self::Read(error) => error.into(),
+            Self::TooLarge => "configuration too large".into(),
+            Self::Decode(error) => error.into(),
+            Self::Options(message) => message.into(),
+        }
+    }
+    fn diagnostic(&self) -> (usize, &str) {
+        match self {
+            Self::Open(_) => (1, "configuration file could not be opened"),
+            Self::Read(_) => (1, "configuration file could not be read"),
+            Self::TooLarge => (1, "configuration exceeds 16384 bytes"),
+            Self::Options(message) => (1, *message),
+            Self::Decode(error) => {
+                let message = match error.classify() {
+                    serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
+                        "invalid configuration JSON"
+                    }
+                    serde_json::error::Category::Data => "invalid configuration schema",
+                    serde_json::error::Category::Io => "configuration decode failed",
+                };
+                (error.line().max(1), message)
+            }
+        }
+    }
+}
+fn load_config(path: &str) -> Result<file_mover::Config, ConfigLoadError> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
+    std::fs::File::open(path)
+        .map_err(ConfigLoadError::Open)?
         .take(16385)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(ConfigLoadError::Read)?;
     if bytes.len() > 16384 {
-        return Err("configuration too large".into());
+        return Err(ConfigLoadError::TooLarge);
     }
-    let config: file_mover::Config = serde_json::from_slice(&bytes)?;
-    config.validate()?;
+    let config: file_mover::Config =
+        serde_json::from_slice(&bytes).map_err(ConfigLoadError::Decode)?;
+    config.validate().map_err(ConfigLoadError::Options)?;
     Ok(config)
+}
+fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Error>> {
+    load_config(path).map_err(ConfigLoadError::into_startup_error)
+}
+
+/// Config-only: do not construct a runtime, lifecycle, Store, guard or sink here.
+/// Serde messages can contain input values; expose location/category, never text.
+fn check_config(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if path.chars().any(char::is_control) {
+        return Err("configuration filename contains control characters".into());
+    }
+    load_config(path).map(|_| ()).map_err(|error| {
+        let (line, message) = error.diagnostic();
+        format!("{path}:{line}: {message}").into()
+    })
 }
