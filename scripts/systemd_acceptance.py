@@ -203,11 +203,15 @@ def matrix_status(report):
             assert case['passed'], 'TLS/admin manager case failed'
             check_operations(case['tls_admin_operations'])
         report['acceptance_evidence'] = False
-        report['coverage_observations'] = [dict(id='SD-GAP-TLS-ADMIN-SUITES',
-            status='qualified-in-lab for enumerated checks and selected artifacts; independent review required',
+        report['coverage_observations'] = [dict(id='SD-TLS-ADMIN-SUBSET',
+            status='subset-observed',
             manager=report['manager_profile'],profiles=selected_profiles(report),
             limitation='TLS1.2/native HTTPS/admin-auth integration subset, not all ordinary Rust TLS fault tests or full systemd qualification')]
-        return 'PARTIAL: TLS/admin integration subset passed; full manager/watchdog qualification pending'
+        gaps = report.setdefault('unapproved_coverage_gaps', [])
+        if not any(gap['id'] == 'SD-GAP-TLS-ADMIN-SUITES' for gap in gaps):
+            gaps.append(dict(PENDING_COVERAGE[0]))
+        pending = ', '.join(gap['id'] for gap in gaps)
+        return 'PARTIAL: SD-TLS-ADMIN-SUBSET observed; ' + pending + ' and full manager/watchdog qualification remain open'
     excluded = set(ABORT_KINDS) if report.get('exclude_watchdog_abort') else set()
     kinds = set(KINDS) - excluded
     expected = {(kind, profile, production) for production in (False, True)

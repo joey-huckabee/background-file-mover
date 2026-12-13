@@ -137,6 +137,6 @@ printf '%s' '{{"certificate_alert":true}}'
     assert props(c.unit)['MainPID']==restarted, 'manager replaced service during restart checks'
     stop(c)
     check_operations(rows)
-    c.result['tls_admin_coverage']=dict(id='SD-GAP-TLS-ADMIN-SUITES',status='qualified-in-lab candidate; coordinator runs and review required',
+    c.result['tls_admin_coverage']=dict(id='SD-TLS-ADMIN-SUBSET',status='subset-observed',
         scope='enumerated manager-owned TLS1.2/native-audience/admin-auth integration checks; not all ordinary Rust TLS fault tests',
         operation_ids=list(REQUIRED),client_sha256=digest)

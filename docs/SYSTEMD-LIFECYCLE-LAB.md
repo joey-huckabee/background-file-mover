@@ -1952,11 +1952,12 @@ custody/replay survives restart, and private operator status stays available.
 All required operation IDs must be recorded once as passing, including post-
 restart checks. An ordinary error/timeout fails the case. Two cases per selected
 profile (production + qualification); four when both profiles are selected.
-Reports are PARTIAL lab-subset records, not full systemd qualification. Only
-passing cases may label SD-GAP-TLS-ADMIN-SUITES `qualified-in-lab` for the exact
-selected manager/artifact/profile and **enumerated checks**. Four runs plus
-independent review are required before closing that gap's integration scope;
-older notify reports retain their unqualified labels. CTL-011/012 remain Open.
+Reports are PARTIAL lab-subset records, not full systemd qualification. Passing cases record **SD-TLS-ADMIN-SUBSET** with neutral status
+`subset-observed` for the exact selected manager/artifact/profile and enumerated
+checks. **SD-GAP-TLS-ADMIN-SUITES and R02 remain open**: their acceptance is an
+adapter running the existing Rust TLS/admin suites under the manager. These
+25 Python/OpenSSL checks are not that adapter. Whether to accept the subset for
+C is a question for the user; no such scope decision is inferred from a pass. CTL-011/012 remain Open.
 R17 evidence ledger: source/tests added here; coordinator execution pending.
 
 C implementation/run contract: `scripts/systemd_tls_admin.py` enumerates 25
@@ -1965,8 +1966,9 @@ operations, skipped cases and missing production/qualification artifacts.
 `acceptance_suite=tls-admin` is explicit while `suite=notify` retains the existing
 owned-fixture cleanup boundary. The ordinary notify suite is unchanged and still
 lists its gap: these reports do not silently re-label historical evidence.
-Per-case coverage and top-level coverage observations are scoped lab candidates;
-review the four reports together before crediting the integration gap.
+Per-case and top-level coverage observations use the separate subset ID only.
+Four passing subset runs cannot close or qualify SD-GAP-TLS-ADMIN-SUITES;
+review them as supplemental evidence while R02 remains open.
 The command intentionally returns nonzero PARTIAL status even when the subset
 passes, since full manager/watchdog qualification is not claimed.
 
@@ -2002,3 +2004,15 @@ has no manual deletion, real credential/state, sysctl or deployment boundary;
 only the already-approved temporary 228 cgroup bootstrap is reused. Unexpected
 core signals still retain the owned fixture and fail closed. Production core
 privacy and deliberate watchdog-abort qualification are unaffected.
+
+
+### #146 review correction: subset is not the C/R02 adapter (2026-12-13)
+
+Both per-case and matrix observations now name `SD-TLS-ADMIN-SUBSET` with status
+`subset-observed`. Matrix headlines explicitly retain SD-GAP-TLS-ADMIN-SUITES;
+that gap remains in `unapproved_coverage_gaps` even for a successful subset.
+No status says qualified-in-lab. R02 still requires the existing Rust suites to
+run under manager ownership. Changing that acceptance requires the user's answer,
+which the coordinator is seeking. The current subset's tests, four commands,
+secret boundaries and operation assertions are unchanged. Coordinator execution
+is pending; no R17/trace disposition or release gate is promoted.

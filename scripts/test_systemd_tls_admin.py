@@ -56,6 +56,8 @@ class TlsAdmin(unittest.TestCase):
         c,events,run=self.fixture()
         with patch('systemd_tls_admin.secrets.token_urlsafe',return_value='PRIVATE_PASSWORD'):run()
         check_operations(c.result['tls_admin_operations'])
+        self.assertEqual(c.result['tls_admin_coverage']['id'],'SD-TLS-ADMIN-SUBSET')
+        self.assertEqual(c.result['tls_admin_coverage']['status'],'subset-observed')
         self.assertEqual([e for e in events if e[0]=='start'],[('start','41'),('start','42')])
         self.assertEqual([e for e in events if e[0]=='stop'],[('stop','41'),('stop','42')])
         record=json.dumps(c.result)
@@ -74,9 +76,12 @@ class TlsAdmin(unittest.TestCase):
         rows=[dict(id=key,passed=True) for key in REQUIRED]
         cases=[dict(case='tls-admin',profile='debug',production=b,passed=True,tls_admin_operations=rows) for b in (False,True)]
         report=dict(acceptance_suite='tls-admin',manager_profile='228',profiles=['debug'],cases=cases)
-        self.assertTrue(matrix_status(report).startswith('PARTIAL: TLS/admin'))
+        self.assertTrue(matrix_status(report).startswith('PARTIAL: SD-TLS-ADMIN-SUBSET'))
         self.assertFalse(report['acceptance_evidence'])
-        self.assertIn('selected artifacts',report['coverage_observations'][0]['status'])
+        self.assertEqual(report['coverage_observations'][0]['id'],'SD-TLS-ADMIN-SUBSET')
+        self.assertEqual(report['coverage_observations'][0]['status'],'subset-observed')
+        self.assertEqual(report['unapproved_coverage_gaps'][0]['id'],'SD-GAP-TLS-ADMIN-SUITES')
+        self.assertIn('SD-GAP-TLS-ADMIN-SUITES',matrix_status(report))
         for broken in (rows[:-1],rows+rows[-1:], [dict(row,passed=False) for row in rows]):
             with self.assertRaises(AssertionError):check_operations(broken)
         with self.assertRaises(AssertionError):matrix_status(dict(report,cases=cases[:1]))
