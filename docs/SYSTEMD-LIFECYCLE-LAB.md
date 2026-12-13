@@ -2200,7 +2200,35 @@ python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gat
 ```
 
 Expected each: two passing cases, each with 25 passing integration operations,
-PARTIAL lab-subset status. Coordinator-reported results at **0dadbd4f**:
+PARTIAL lab-subset status.
+
+### Current subset evidence: merged head cca9d62
+
+Coordinator-reported results at **cca9d62** (b3ddad9a plus merged main, including
+#151), using fresh passing production gate `20261213T191007Z-dc698ec8` and
+qualification gate `20261213T193941Z-515b3e91-nfs-qualification`:
+
+| Manager/profile | Run under `rust/validation/` | Result | Cases | Checks per case | cleanup_errors |
+| --- | --- | --- | --- | --- | --- |
+| 228 debug | `systemd-20261213T202643Z-42c05129` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| 228 release | `systemd-20261213T203032Z-a05977be` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| Modern debug | `systemd-20261213T203410Z-255d6a48` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| Modern release | `systemd-20261213T203910Z-b4b8334f` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+
+Each run covers production and qualification artifacts: 50 operation rows, 25 per
+case. These runs use the post-#143 shared install path. Modern includes the
+`99-file-mover-stop-timeout.conf` drop-in and effective-terminate verification;
+228 retains the directive-absent path. All owned fixture cleanup completed without
+reported errors. This is the current pinned-manager/profile **subset** evidence;
+it does not qualify the full Rust-suite adapter, watchdog aborts, target policy or
+deployment. `SD-GAP-TLS-ADMIN-SUITES` and R02 remain open.
+
+### Superseded subset evidence: pre-#143-harness integration
+
+The following **0dadbd4f** batch is retained as superseded pre-#143-harness
+integration evidence. It does not test the merged shared installer and is not
+counted as execution of cca9d62:
+
 
 | Manager/profile | Run under `rust/validation/` | Result | Cases | Checks per case |
 | --- | --- | --- | --- | --- |
@@ -2272,11 +2300,13 @@ output; timeout, EOF, connection refusal and sent alerts cannot count as rejecti
 alert-only lines and nonsecret exit/output-presence metadata even when refusal
 proof fails. It never includes full client output, requests, cookies or passwords.
 Portable tests cover 1.0.2 numeric/legacy named forms, modern named errors and
-negative/diagnostic controls. The four replacement subset runs above passed at
-0dadbd4f; the first-batch cause remains inferred because its alert text was not captured. The observation
-stays `SD-TLS-ADMIN-SUBSET`; `SD-GAP-TLS-ADMIN-SUITES` remains open.
+negative/diagnostic controls. The replacement subset runs at 0dadbd4f passed and
+are retained as superseded pre-#143-harness evidence; the current merged-head
+batch is cca9d62 above. The first-batch cause remains inferred because its alert
+text was not captured. The observation stays `SD-TLS-ADMIN-SUBSET`;
+`SD-GAP-TLS-ADMIN-SUITES` remains open.
 
-### #146 main integration before final subset reruns
+### #146 main integration and subsequent subset reruns
 
 Normal merge of main `b13ed630` brings the reviewed #143 stop-timeout provisioner
 and the intervening release/configuration changes into this older subset branch.
@@ -2297,8 +2327,9 @@ with a successful certificate-bearing handshake using the same settings. Alert
 40 alone is generic handshake failure, not certificate-specific evidence. Other
 refusal guards and all 25 required subset operations remain mandatory.
 
-The four passing subset runs at 0dadbd4f above are historical evidence for that
-head, not execution of the merged installer. Main's Rust input changes require
-matching rebuilt gates before the four merged-head subset reruns. Those reruns
-are pending; `SD-TLS-ADMIN-SUBSET` remains a subset observation and
+The four passing subset runs at 0dadbd4f above are superseded historical evidence
+for that head, not execution of the merged installer. Main's Rust input changes
+required matching rebuilt gates; the fresh gates and all four merged-head subset
+reruns at cca9d62 are now recorded as current evidence above. No status promotion
+follows: `SD-TLS-ADMIN-SUBSET` remains a subset observation and
 `SD-GAP-TLS-ADMIN-SUITES`/R02 remain open.
