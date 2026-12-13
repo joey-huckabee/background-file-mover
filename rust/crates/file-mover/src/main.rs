@@ -517,47 +517,71 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
-fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Error>> {
+/// Shared bounded read/decode/option validation. Formatting is caller-specific:
+/// startup retains its existing errors; preflight never prints input-bearing text.
+enum ConfigLoadError {
+    Open(std::io::Error),
+    Read(std::io::Error),
+    TooLarge,
+    Decode(serde_json::Error),
+    Options(&'static str),
+}
+impl ConfigLoadError {
+    fn into_startup_error(self) -> Box<dyn std::error::Error> {
+        match self {
+            Self::Open(error) | Self::Read(error) => error.into(),
+            Self::TooLarge => "configuration too large".into(),
+            Self::Decode(error) => error.into(),
+            Self::Options(message) => message.into(),
+        }
+    }
+    fn diagnostic(&self) -> (usize, &str) {
+        match self {
+            Self::Open(_) => (1, "configuration file could not be opened"),
+            Self::Read(_) => (1, "configuration file could not be read"),
+            Self::TooLarge => (1, "configuration exceeds 16384 bytes"),
+            Self::Options(message) => (1, *message),
+            Self::Decode(error) => {
+                let message = match error.classify() {
+                    serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
+                        "invalid configuration JSON"
+                    }
+                    serde_json::error::Category::Data => "invalid configuration schema",
+                    serde_json::error::Category::Io => "configuration decode failed",
+                };
+                (error.line().max(1), message)
+            }
+        }
+    }
+}
+fn load_config(path: &str) -> Result<file_mover::Config, ConfigLoadError> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
+    std::fs::File::open(path)
+        .map_err(ConfigLoadError::Open)?
         .take(16385)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(ConfigLoadError::Read)?;
     if bytes.len() > 16384 {
-        return Err("configuration too large".into());
+        return Err(ConfigLoadError::TooLarge);
     }
-    let config: file_mover::Config = serde_json::from_slice(&bytes)?;
-    config.validate()?;
+    let config: file_mover::Config =
+        serde_json::from_slice(&bytes).map_err(ConfigLoadError::Decode)?;
+    config.validate().map_err(ConfigLoadError::Options)?;
     Ok(config)
+}
+fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Error>> {
+    load_config(path).map_err(ConfigLoadError::into_startup_error)
 }
 
 /// Config-only: do not construct a runtime, lifecycle, Store, guard or sink here.
 /// Serde messages can contain input values; expose location/category, never text.
 fn check_config(path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Read;
     if path.chars().any(char::is_control) {
         return Err("configuration filename contains control characters".into());
     }
-    let fault = |line: usize, message: &str| format!("{path}:{line}: {message}");
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|_| fault(1, "configuration file could not be opened"))?
-        .take(16385)
-        .read_to_end(&mut bytes)
-        .map_err(|_| fault(1, "configuration file could not be read"))?;
-    if bytes.len() > 16384 {
-        return Err(fault(1, "configuration exceeds 16384 bytes").into());
-    }
-    let config: file_mover::Config = serde_json::from_slice(&bytes).map_err(|error| {
-        let message = match error.classify() {
-            serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
-                "invalid configuration JSON"
-            }
-            serde_json::error::Category::Data => "invalid configuration schema",
-            serde_json::error::Category::Io => "configuration decode failed",
-        };
-        fault(error.line().max(1), message)
-    })?;
-    config.validate().map_err(|message| fault(1, message))?;
-    Ok(())
+    load_config(path).map(|_| ()).map_err(|error| {
+        let (line, message) = error.diagnostic();
+        format!("{path}:{line}: {message}").into()
+    })
 }

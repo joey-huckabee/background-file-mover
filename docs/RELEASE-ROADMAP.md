@@ -224,8 +224,9 @@ candidate without reproduction and disposition.
 ## Ordered packages to final release
 
 **CP** marks the expected critical-path packages for the unchanged NFS-capable
-first release; this is a dependency forecast, not a measured calendar schedule. Size is relative review/test effort: S one focused slice; M a few
-small PRs/runs; L several bounded slices or expensive external evidence. Each
+first release; this is a dependency forecast, not a measured calendar schedule.
+Size is relative review/test effort: S one focused slice; M **1–2 PRs** plus
+their runs; L several bounded slices or expensive external evidence. Each
 PR needs independent review and appropriate coordinator checks; substantive
 Rust still needs both SLES modes. This planning document authorizes no new
 implementation or environment action. C and the previously approved work keep

@@ -75,13 +75,22 @@ Backlog 31. The dated original 79-ID decision cohort is preserved independently
 of current implementation disposition; checker regressions cover that history.
 This is an R17 ledger update, not RC-23 or FR gate closure.
 
+## R09b automatic-cleanup warning ledger (2026-12-13)
+
+[Existing reporting and new controls](PRIVATE-LEFTOVERS-EVIDENCE.md): CLN-004
+stays Partly tested. Main already had durable warning/status/attention reporting;
+this separate follow-up adds automatic move-worker propagation/restart/no-retry
+and actual detail-renderer controls. Node checks pass locally; the coordinator ran the new Rust
+test 3/3 in the WSL namespace. Real-browser acceptance is still pending. No disposition counts
+or parent/FR status change in this branch. R09a's config-only trace change
+merged separately in #147.
 
 ## R17: shared configuration reference (R10)
 
 CFG-011 moves from Open to **Inspection**: typed numeric defaults/bounds and the
 Serde inventory generate [CONFIGURATION-REFERENCE.md](CONFIGURATION-REFERENCE.md),
 with portable drift/parser checks. [Scope and pending runtime controls](SHARED-CONFIG-DEFINITIONS.md)
-retain explicit compound safety validators. Coordinator Rust execution and both
-SLES gates are pending. Current mapped counts: **199/199** — Tested 34, Partly
+retain explicit compound safety validators. The coordinator ran fmt/clippy, the config tests and the full
+API suite (161/161) locally; CI ran both SLES gates. Current mapped counts: **199/199** — Tested 34, Partly
 tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Prior counts above
 are dated implementation checkpoints; L1 coverage review and all FR gates remain open.

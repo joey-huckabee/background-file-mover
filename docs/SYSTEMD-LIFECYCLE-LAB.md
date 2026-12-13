@@ -2114,8 +2114,10 @@ unknown or stale-manager state refuses with explicit stderr guidance. Version,
 definition and effective-policy query/parse failures also identify the failed
 check. Staging distinguishes a missing parent directory from a symlink parent.
 Mock shell tests exercise both manager eras, both new refusals, invalid versions
-and the missing-parent diagnostic. No unit settings, fault case or manager
-acceptance criterion changes; the coordinator's four passing combined runs above
+and the missing-parent diagnostic. The shipped `stage-unit.sh`/`verify-unit.sh`
+are mock-tested only; the four manager runs installed/verified the drop-in via
+the Python lab provisioner, not those shell helpers. No unit settings, fault
+case or manager acceptance criterion changes; the coordinator's four passing combined runs above
 remain the manager evidence, with no manager rerun required for these corrections.
 
 The qualification-only signal receiver still joins its thread during teardown,
