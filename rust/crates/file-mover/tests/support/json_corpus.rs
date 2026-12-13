@@ -70,9 +70,7 @@ fn expectations(name: &str) -> (&'static str, &'static str) {
         "deep-array" | "deep-object" | "duplicate-known" | "duplicate-escaped" => {
             ("invalid_json", "invalid configuration schema")
         }
-        "huge-integer" | "unknown-field" => {
-            ("invalid_submission", "invalid configuration schema")
-        }
+        "huge-integer" | "unknown-field" => ("invalid_submission", "invalid configuration schema"),
         "huge-exponent" => ("invalid_submission", "invalid configuration JSON"),
         "invalid-utf8" | "surrogate-high" | "surrogate-low" | "trailing-data" | "bom-utf8"
         | "bom-utf16" => ("invalid_json", "invalid configuration JSON"),
@@ -86,7 +84,11 @@ fn documents(name: &str, raw: &[u8], base: &Value, config: bool) -> (Vec<u8>, Ve
     let field = match name {
         "deep-array" | "deep-object" => Some(if config { "generator_id" } else { "files" }),
         "invalid-utf8" | "surrogate-high" | "surrogate-low" => Some("generator_id"),
-        _ if numeric => Some(if config { "max_retained_bytes" } else { "expected_sizes_bytes" }),
+        _ if numeric => Some(if config {
+            "max_retained_bytes"
+        } else {
+            "expected_sizes_bytes"
+        }),
         _ => None,
     };
     let mut control = base.clone();
@@ -102,8 +104,10 @@ fn documents(name: &str, raw: &[u8], base: &Value, config: bool) -> (Vec<u8>, Ve
     let Some(field) = field else {
         if name == "bom-utf16" {
             let units: Vec<_> = raw[2..]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
                 .collect();
             let template = String::from_utf16(&units).unwrap();
             let utf8 = String::from_utf8(render(template.as_bytes(), &control)).unwrap();
@@ -153,7 +157,10 @@ fn adversarial_json_corpus_refuses_producer_inputs_without_echo_or_custody_effec
     assert!(decode_producer(&serde_json::to_vec(&valid).unwrap()).is_ok());
     for (name, raw) in CASES {
         let (body, control) = documents(name, raw, &valid, false);
-        assert!(decode_producer(&control).is_ok(), "{name}: positive producer control");
+        assert!(
+            decode_producer(&control).is_ok(),
+            "{name}: positive producer control"
+        );
         let (expected_code, _) = expectations(name);
         let began = Instant::now();
         if body.len() > 65536 {
