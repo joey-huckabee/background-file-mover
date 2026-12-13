@@ -1633,3 +1633,19 @@ Back-pressure does not promise a successful place across retries. Operator
 actions remain serialized on the writer; display reads use ReadStore and never
 authorize effects. Native HTTPS retains separate producer/admin TLS budgets and
 the private operator connection reservation.
+
+## Validate configuration without starting the service
+
+Run as the intended service account:
+
+```sh
+file-mover --check-config /absolute/path/config.json
+```
+
+Exit 0 means JSON and option validation passed; exit 1 reports a bounded
+`file:line: message` error. It reads only the named configuration: it does not
+open SQLite, acquire service ownership, load credentials, bind sockets, create
+logs or start transfers. Paths may be absent and a configured port may already
+be occupied. It does not certify paths, mounts, enrollment, credentials or state;
+normal guarded startup still performs those checks. Use `--check-state` for the
+separate existing-state inspection. See [scope and evidence](CONFIG-ONLY-PREFLIGHT.md).

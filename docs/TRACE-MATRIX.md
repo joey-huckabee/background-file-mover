@@ -62,3 +62,15 @@ first-release exclusions retain their original text with D04 scope markers.
 
 All eight release gates remain open. Product approvals and source/state safety
 requirements are unchanged by source cleanup.
+
+## R09a config-only source ledger (2026-12-13)
+
+`--check-config` now exists as a separate no-store/no-service command;
+[implementation and pending executable controls](CONFIG-ONLY-PREFLIGHT.md).
+CTL-019 moves from Deviation to **Inspection**, not Tested: source addresses the
+mechanism, but coordinator execution is pending. CFG-007 remains Partly tested.
+Current mapped counts: **199/199** — Tested 34, Partly tested 96, Inspection 42,
+Deviation 6, Out of scope 11, Open 10. L1 remains Traced 0 / Partly traced 28 /
+Backlog 31. The dated original 79-ID decision cohort is preserved independently
+of current implementation disposition; checker regressions cover that history.
+This is an R17 ledger update, not RC-23 or FR gate closure.
