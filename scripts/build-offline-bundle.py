@@ -132,7 +132,7 @@ def archive_bytes(files: dict[str, bytes], name: str, epoch: int) -> bytes:
                 member.uid = member.gid = 0
                 member.uname = member.gname = "root"
                 member.mtime = epoch
-                member.mode = 0o755 if relative in ("bin/file-mover", "install.sh", "verify.sh") else 0o644
+                member.mode = 0o755 if relative in ("bin/file-mover", "install.sh", "verify.sh", "systemd/stage-unit.sh", "systemd/verify-unit.sh") else 0o644
                 tar.addfile(member, io.BytesIO(data))
     return buffer.getvalue()
 
@@ -156,6 +156,8 @@ def main() -> int:
     for name in ("install.sh", "verify.sh"):
         files[name] = (ROOT / "scripts/bundle" / name).read_bytes().replace(b"\r\n", b"\n")
     files["systemd/file-mover.service.in"] = (ROOT / "scripts/bundle/file-mover.service.in").read_bytes().replace(b"\r\n", b"\n")
+    for name in ("stage-unit.sh", "verify-unit.sh", "file-mover.service.d/99-file-mover-stop-timeout.conf"):
+        files["systemd/"+name] = (ROOT / "scripts/bundle" / name).read_bytes().replace(b"\r\n", b"\n")
     config = (ROOT / "rust/config/local.example.json").read_bytes().replace(b"\r\n", b"\n")
     files["config/local.example.json"] = config
     for role in ("source", "destination"):

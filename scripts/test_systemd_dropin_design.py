@@ -1,7 +1,8 @@
 """Portable lexical design regression, NOT a systemd-manager acceptance test.
 
-Only temporary fixture files are created. No drop-in is shipped or installed.
-The actual systemd merge/effective-property case stays in the pending design.
+Only temporary fixture files are created by these tests. The separate bundle
+now ships the reviewed drop-in; these lexical tests are not manager evidence.
+The real-manager effective-property cases run through systemd_stop_timeout.py.
 """
 import configparser
 from pathlib import Path
