@@ -73,12 +73,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The coordinator ran the prior broad-refusal tests at 2ab2efcf twice (2/2 each).
-That baseline does not validate these new fault-specific categories and per-case
-controls; their runtime execution remains pending.
+That baseline did not validate the fault-specific categories and per-case
+controls. At 34aae9c7 the coordinator ran `cargo fmt --check` and clippy
+(`-D warnings`) clean, and both corpus tests passed twice (2/2 each) in the WSL
+test namespace, covering the exact expectations and positive controls.
 
-Both SLES modes and independent review are required. Worker checks cover corpus
-inventory/byte sizes, trace references and whitespace only; Cargo/fmt/clippy and
-actual corpus execution are pending here. No successful runtime result is claimed.
+These are local results, not SLES qualification; CI runs both SLES modes.
+Independent review approved the fault isolation and exact expectations.
 
 R17 / JSON-005 moves from Open to Inspection on the new corpus/test mechanism,
 not Tested or requirement closure. Independent third-party conformance and a real
