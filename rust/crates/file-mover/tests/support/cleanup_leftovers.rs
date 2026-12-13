@@ -31,7 +31,10 @@ fn automatic_move_cleanup_reports_preserved_extra_files_without_retry_or_data_lo
     assert_eq!(done["details"]["source_cleanup"]["removed"], 1);
     assert_eq!(done["details"]["source_cleanup"]["pending"], 0);
     assert_eq!(done["details"]["source_cleanup"]["failed"], 0);
-    assert_eq!(done["details"]["source_cleanup"]["next_attempt_at"], Value::Null);
+    assert_eq!(
+        done["details"]["source_cleanup"]["next_attempt_at"],
+        Value::Null
+    );
     assert_eq!(done["details"]["source_cleanup"]["last_error"], Value::Null);
     assert_eq!(done["details"]["files"][0]["phase"], "SourceRemoved");
     assert!(!area.join("data").exists());
