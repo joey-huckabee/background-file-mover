@@ -1,3 +1,6 @@
+#[path = "support/cleanup_leftovers.rs"]
+mod cleanup_leftovers;
+
 #[path = "support/json_corpus.rs"]
 mod json_corpus;
 

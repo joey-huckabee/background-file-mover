@@ -39,7 +39,7 @@ pub struct AdminIngress {
     pub allow_data_deletion: bool,
 }
 fn idle_default() -> u32 {
-    1800
+    crate::config_options::IDLE.default
 }
 
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -92,7 +92,7 @@ impl AdminIngress {
         }
         if !(1..=8).contains(&self.server_certificates.len())
             || !(1..=16).contains(&self.server_ca_certificates.len())
-            || !(1..=2_147_483_647).contains(&self.inactivity_timeout_seconds)
+            || !crate::config_options::IDLE.accepts(self.inactivity_timeout_seconds)
         {
             return Err("admin TLS policy or inactivity timeout exceeds bounds");
         }

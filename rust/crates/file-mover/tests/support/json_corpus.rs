@@ -65,6 +65,73 @@ fn render(raw: &[u8], base: &Value) -> Vec<u8> {
     body
 }
 
+fn expectations(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "deep-array" | "deep-object" | "duplicate-known" | "duplicate-escaped" => {
+            ("invalid_json", "invalid configuration schema")
+        }
+        "huge-integer" | "unknown-field" => {
+            ("invalid_submission", "invalid configuration schema")
+        }
+        "huge-exponent" => ("invalid_submission", "invalid configuration JSON"),
+        "invalid-utf8" | "surrogate-high" | "surrogate-low" | "trailing-data" | "bom-utf8"
+        | "bom-utf16" => ("invalid_json", "invalid configuration JSON"),
+        "oversize" => ("request_too_large", "configuration exceeds 16384 bytes"),
+        _ => panic!("case needs explicit decoder expectations"),
+    }
+}
+
+fn documents(name: &str, raw: &[u8], base: &Value, config: bool) -> (Vec<u8>, Vec<u8>) {
+    let numeric = matches!(name, "huge-integer" | "huge-exponent");
+    let field = match name {
+        "deep-array" | "deep-object" => Some(if config { "generator_id" } else { "files" }),
+        "invalid-utf8" | "surrogate-high" | "surrogate-low" => Some("generator_id"),
+        _ if numeric => Some(if config { "max_retained_bytes" } else { "expected_sizes_bytes" }),
+        _ => None,
+    };
+    let mut control = base.clone();
+    if numeric {
+        if config {
+            control["max_retained_bytes"] = json!(1);
+        } else {
+            let key = base["files"][0].as_str().unwrap();
+            control["expected_sizes_bytes"] = json!({(key): "1"});
+        }
+    }
+    let positive = serde_json::to_vec(&control).unwrap();
+    let Some(field) = field else {
+        if name == "bom-utf16" {
+            let units: Vec<_> = raw[2..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            let template = String::from_utf16(&units).unwrap();
+            let utf8 = String::from_utf8(render(template.as_bytes(), &control)).unwrap();
+            let mut body = raw[..2].to_vec();
+            for unit in utf8.encode_utf16() {
+                body.extend_from_slice(&unit.to_le_bytes());
+            }
+            return (body, positive);
+        }
+        return (render(raw, &control), positive);
+    };
+    control.as_object_mut().unwrap().remove(field);
+    let fields = serde_json::to_vec(&control).unwrap();
+    let mut body = fields[..fields.len() - 1].to_vec();
+    body.extend_from_slice(format!(",\"{field}\":").as_bytes());
+    if numeric && !config {
+        // Producer sizes are canonical decimal strings, never JSON numbers.
+        let key = serde_json::to_string(base["files"][0].as_str().unwrap()).unwrap();
+        body.extend_from_slice(format!("{{{key}:\"").as_bytes());
+        body.extend_from_slice(raw);
+        body.extend_from_slice(b"\"}");
+    } else {
+        body.extend_from_slice(raw);
+    }
+    body.push(b'}');
+    (body, positive)
+}
+
 fn namespace(f: &Fixture) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = fs::read_dir(f.root.join("source/.file-mover"))
         .unwrap()
@@ -85,7 +152,9 @@ fn adversarial_json_corpus_refuses_producer_inputs_without_echo_or_custody_effec
     let valid = f.input("json-corpus", json!([PRIVATE]));
     assert!(decode_producer(&serde_json::to_vec(&valid).unwrap()).is_ok());
     for (name, raw) in CASES {
-        let body = render(raw, &valid);
+        let (body, control) = documents(name, raw, &valid, false);
+        assert!(decode_producer(&control).is_ok(), "{name}: positive producer control");
+        let (expected_code, _) = expectations(name);
         let began = Instant::now();
         if body.len() > 65536 {
             let error = decode_producer(&body).expect_err("oversize producer input must refuse");
@@ -125,18 +194,7 @@ fn adversarial_json_corpus_refuses_producer_inputs_without_echo_or_custody_effec
         assert_eq!(response["retryable"], false, "{name}");
         assert!(response["recording_id"].is_null(), "{name}");
         assert!(response["retry_after_seconds"].is_null(), "{name}");
-        assert!(
-            matches!(
-                response["error"].as_str(),
-                Some(
-                    "invalid_json"
-                        | "invalid_submission"
-                        | "invalid_file_paths"
-                        | "request_too_large"
-                )
-            ),
-            "{name}: unexpected error code"
-        );
+        assert_eq!(response["error"].as_str(), Some(expected_code), "{name}");
         assert!(
             began.elapsed() < Duration::from_secs(30),
             "{name}: refusal timeout"
@@ -202,7 +260,13 @@ fn adversarial_json_corpus_refuses_config_inputs_without_echo_or_opening_state()
     assert!(control.status.success(), "valid config control must pass");
     assert!(control.stderr.is_empty());
     for (name, raw) in CASES {
-        fs::write(&path, render(raw, &valid)).unwrap();
+        let (body, control) = documents(name, raw, &valid, true);
+        fs::write(&path, control).unwrap();
+        let positive = check_config(&path);
+        assert!(positive.status.success(), "{name}: positive config control");
+        assert!(positive.stderr.is_empty(), "{name}");
+        let (_, expected_category) = expectations(name);
+        fs::write(&path, body).unwrap();
         let output = check_config(&path);
         assert_eq!(output.status.code(), Some(1), "{name}: config must refuse");
         assert!(output.stdout.is_empty(), "{name}: unexpected stdout");
@@ -217,14 +281,10 @@ fn adversarial_json_corpus_refuses_config_inputs_without_echo_or_opening_state()
             .unwrap_or_else(|| panic!("{name}: unexpected diagnostic prefix"));
         let (line, message) = location.split_once(": ").unwrap();
         assert!(line.parse::<usize>().unwrap() > 0, "{name}");
-        assert!(
-            matches!(
-                message.trim_end_matches('\n'),
-                "invalid configuration JSON"
-                    | "invalid configuration schema"
-                    | "configuration exceeds 16384 bytes"
-            ),
-            "{name}: diagnostic must contain only the fixed category"
+        assert_eq!(
+            message.trim_end_matches('\n'),
+            expected_category,
+            "{name}: wrong decoder category"
         );
         assert_eq!(
             fs::read(&database).unwrap(),

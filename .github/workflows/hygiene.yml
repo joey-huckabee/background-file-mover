@@ -42,5 +42,9 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p test_trace_l1.py
           python3 scripts/trace_l1.py
+      - name: Shared configuration reference and definition drift
+        run: |
+          python3 scripts/config_reference.py
+          python3 -m unittest discover -s scripts -p test_config_reference.py
       - name: Embedded retry-context vectors match the contract copy
         run: cmp docs/api/retry-context.candidate.vectors.json rust/crates/file-mover/src/retry_context.vectors.json

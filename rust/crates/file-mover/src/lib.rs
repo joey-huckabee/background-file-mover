@@ -6,6 +6,7 @@ pub mod admin;
 pub mod bootstrap;
 mod cert_info;
 pub mod claim_worker;
+mod config_options;
 mod confirmation;
 pub mod control;
 pub mod delivery_worker;
@@ -100,7 +101,7 @@ pub struct Config {
     pub delivery_concurrency: u32,
     /// Files of one job copied at the same time (1-8), each by its own worker
     /// child on shared destination custody. Never derived from CPU count.
-    #[serde(default = "delivery_concurrency_default")]
+    #[serde(default = "file_concurrency_default")]
     pub delivery_file_concurrency: u32,
     /// Copy and verification buffer bytes: 64 KiB to 64 MiB in 4 KiB pages
     /// (L2-COPY-002). Default 1 MiB.
@@ -108,25 +109,28 @@ pub struct Config {
     pub copy_buffer_bytes: u64,
 }
 fn settle_default() -> u32 {
-    5
+    config_options::SETTLE.default
 }
 fn copy_buffer_default() -> u64 {
     mover_fs::DEFAULT_COPY_BUFFER as u64
 }
 fn shutdown_default() -> u32 {
-    60
+    config_options::SHUTDOWN.default
 }
 fn delivery_concurrency_default() -> u32 {
-    1
+    config_options::DELIVERY.default
+}
+fn file_concurrency_default() -> u32 {
+    config_options::FILE_DELIVERY.default
 }
 fn retained_jobs_default() -> u64 {
-    64
+    config_options::RETAINED_JOBS.default
 }
 fn retained_bytes_default() -> u64 {
-    1024 * 1024 * 1024 * 1024
+    config_options::RETAINED_BYTES.default
 }
 fn retry_default() -> u32 {
-    300
+    config_options::RETRY.default
 }
 fn absolute(path: &str) -> bool {
     path.starts_with('/')
@@ -140,28 +144,28 @@ fn absolute(path: &str) -> bool {
         })
 }
 fn database_readers_default() -> u8 {
-    2
+    config_options::DATABASE_READERS.default
 }
 impl Config {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !(1..=8).contains(&self.database_readers) {
+        if !config_options::DATABASE_READERS.accepts(self.database_readers) {
             return Err("database_readers must be an integer from 1 through 8");
         }
         self.source_space_admission.validate()?;
         self.logging.validate_config(self)?;
-        if !(1..=3600).contains(&self.shutdown_wait_seconds) {
+        if !config_options::SHUTDOWN.accepts(self.shutdown_wait_seconds) {
             return Err("shutdown_wait_seconds must be an integer from 1 through 3600");
         }
-        if !(1..=8).contains(&self.delivery_concurrency) {
+        if !config_options::DELIVERY.accepts(self.delivery_concurrency) {
             return Err("delivery_concurrency must be an integer from 1 through 8");
         }
-        if !(1..=8).contains(&self.delivery_file_concurrency) {
+        if !config_options::FILE_DELIVERY.accepts(self.delivery_file_concurrency) {
             return Err("delivery_file_concurrency must be an integer from 1 through 8");
         }
         if !mover_fs::valid_copy_buffer(self.copy_buffer_bytes) {
             return Err("copy_buffer_bytes must be 64 KiB to 64 MiB in whole 4 KiB pages");
         }
-        if !(1..=300).contains(&self.missing_file_settle_seconds) {
+        if !config_options::SETTLE.accepts(self.missing_file_settle_seconds) {
             return Err("missing_file_settle_seconds must be an integer from 1 through 300");
         }
         self.destination_binding
@@ -178,8 +182,8 @@ impl Config {
                 .native_ingress
                 .as_ref()
                 .is_some_and(native::NativeIngress::https))
-            || self.max_retained_jobs == 0
-            || self.max_retained_bytes == 0
+            || !config_options::RETAINED_JOBS.accepts(self.max_retained_jobs)
+            || !config_options::RETAINED_BYTES.accepts(self.max_retained_bytes)
             || self.generator_id.trim().is_empty()
             || self.generator_id.len() > 128
             || ![
