@@ -565,7 +565,8 @@ fn load_config(path: &str) -> Result<file_mover::Config, ConfigLoadError> {
     if bytes.len() > 16384 {
         return Err(ConfigLoadError::TooLarge);
     }
-    let config: file_mover::Config = serde_json::from_slice(&bytes).map_err(ConfigLoadError::Decode)?;
+    let config: file_mover::Config =
+        serde_json::from_slice(&bytes).map_err(ConfigLoadError::Decode)?;
     config.validate().map_err(ConfigLoadError::Options)?;
     Ok(config)
 }
