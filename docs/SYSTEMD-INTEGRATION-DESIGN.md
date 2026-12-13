@@ -1018,9 +1018,9 @@ stage**, not the image builder, developer workstation or gate manager:
    changes. Record the new version/package set and assignments; the manifest is
    a point-in-time observation, not a permanent compatibility approval.
 
-This is an implementation description, not an implemented selector or permission
-to provision any host. The bundle builder/installer/helper changes form a later
-reviewed PR; this PR adds no drop-in or installation behavior.
+This reviewed sequence is implemented by the separate B follow-up described
+at the end of this document. It grants no permission to provision a real host;
+manager acceptance and target authorization remain separate.
 
 ![Install-time drop-in selection](diagrams/systemd-drop-in-selection.svg)
 
@@ -1228,6 +1228,51 @@ The four f7b2df57 partial runs and supplemental fcbfc5a1 journal recheck are
 PARTIAL headlines must name every outstanding coverage-gap ID in the report;
 no absence of a gap from the headline may imply qualification.
 
+### B implementation submitted (2026-12-10)
+
+The user-approved stop-timeout add-on is implemented separately from the common
+unit in `scripts/bundle/file-mover.service.d/99-file-mover-stop-timeout.conf`.
+Bundle staging selects by running-manager Version; install.sh retains its
+versioned-directory-only boundary. The read-only post-provision verifier blocks
+activation on an effective-policy mismatch. In the owned Podman lab, policy
+installation includes exact-byte rollback of its own new file on refusal;
+no vendor/site file is masked or changed. See OFFLINE-INSTALL.md for these
+separate staging/provision/verification responsibilities.
+
+The lab now checks the precedence cases above against the actual inactive
+modern unit, then restores/verifies terminate before inducing a stop. Separate
+operator/manager/error incomplete-stop cases require both timeout intervals,
+final SIGTERM, no new deadline, Result=timeout, retained custody, no automatic
+restart, version-specific manual contender exclusion and explicit recovery.
+Before/after VM no-core observations are not a crash-collector privacy proof.
+228 remains unmodified. The real watchdog still uses SIGABRT. The coordinator reports all four manager/profile runs at `68a2708` passing
+15/15 with PARTIAL status; SYSTEMD-LIFECYCLE-LAB.md records the run suffixes,
+matching gate IDs and limits. Modern stop timeout reached final-sigterm and
+Result=timeout without SIGABRT. Deliberate watchdog-abort, target core privacy,
+the TLS/admin coverage gap and combined history acceptance remain open.
+CTL-011/012 stay Open. No real-host provision/start/enable is authorized.
+
+
+PR #143 signal-evidence implementation note (2026-12-10): v228 does not log
+per-process SIGTERM sends. Incomplete-stop acceptance therefore requires fixed,
+PID-scoped application signal receipts on both managers, in addition to both
+manager state/time intervals and the unchanged-deadline/no-restart checks.
+The qualification-only `shutdown_drain` fixture has a joined receiver thread
+so signal receipts remain observable while its main runtime is paused. This
+changes qualification build inputs and requires fresh gates; production signal
+handling is unchanged. See the lab's 228 incomplete-stop correction record.
+
+
+B acceptance record (2026-12-10): the four coordinator-reported runs at
+`68a2708` are 228 debug `b98b3fee`, 228 release `94aaca06`, modern debug
+`bb89a806`, modern release `851ab671`, each PARTIAL 15/15. Gates:
+production `20261210T161723Z-f1687ecd`, qualification
+`20261210T164633Z-486fdd8a-nfs-qualification`. These establish the tested
+non-crash stop-timeout behavior on the two pinned lab profiles, not a production
+core-privacy policy or full watchdog qualification. No real-host changes were
+authorized by these runs. CTL-011/012 remain Open.
+
+
 ## A2 history acceptance restored after #140
 
 #140 merged at a7589ed with green SLES gates and review approval. The next
@@ -1244,4 +1289,28 @@ modern runs were at `8446757`. Later layout changes left 228 rendering unchanged
 See SYSTEMD-LIFECYCLE-LAB.md's final #141 acceptance record for exact run/gate
 IDs and limits. Watchdog abort and SD-GAP-TLS-ADMIN-SUITES remain open; these
 results grant no full qualification or deployment approval. B/C remain separate
-PRs; #143 needs current main merged normally after #141 merges.
+PRs; #143 subsequently merged main normally and passed the combined runs
+recorded below.
+
+
+## Combined A2/B integration (2026-12-11)
+
+#143 merges current main `5acb8286` normally, including #141 at `c129af5`
+and #144. All prior A2 and B result records remain attributed to their actual
+heads. The combined harness keeps restored strict history/admin display
+acceptance and the modern prepared-chroot correction alongside version-selected
+stop-timeout policy and its three no-crash timeout origins. It requires 17
+ordinary cases per selected profile. The coordinator reports all four combined
+runs at **b2d071f** passing **17/17, PARTIAL**: 228 debug
+`systemd-20261211T024214Z-0c6d7b23`, 228 release
+`systemd-20261211T041215Z-020bca42`, modern debug
+`systemd-20261211T053408Z-ade0989b`, modern release
+`systemd-20261211T071642Z-58505d33`. Large-history and all three incomplete-stop
+cases passed on every profile; modern debug/release journals showed no SIGABRT
+or core. Fresh gates both PASSED: production `20261211T012603Z-b911b4a6`,
+qualification `20261211T015521Z-0000219a-nfs-qualification`. They include the
+#144 store test/comment/format changes required by the full source-input check. No product
+behavior, public deadline, candidate common unit or watchdog signal changes in
+this integration; no new crate or pinned image is introduced. See the lab's
+integration record for accounting, commands and combined results. CTL-011/012,
+watchdog-abort/core privacy and SD-GAP-TLS-ADMIN-SUITES remain Open.

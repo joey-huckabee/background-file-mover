@@ -19,6 +19,10 @@ def check(trace: str, sheet: str) -> list[str]:
                 rows[cells[0]] = (cells[1], cells[3])
     expected = {i for i, (disposition, notes) in rows.items()
                 if disposition in APPROVAL
+                # Implementing a retained obligation must not erase its dated
+                # membership of the original approval cohort. Supplementary IDs
+                # are still removed below; current disposition is not history.
+                or "**Backlog (approved 2026-11-22)," in notes
                 or "**Approved rewording (" in notes
                 or (i in SUPERSEDED and SUPERSEDED[i] in notes)
                 or disposition == "Out of scope (approved)"}

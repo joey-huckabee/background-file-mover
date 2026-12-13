@@ -1,3 +1,5 @@
+#[cfg(feature = "nfs-qualification")]
+mod qualification_signals;
 use std::sync::{Arc, atomic::AtomicBool};
 /// User-facing commands print readable errors. Internal worker invocations keep
 /// their previous stderr bytes, since some workers' stderr is an IPC channel.
@@ -22,6 +24,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = args.next() else {
         return Err("usage: file-mover CONFIG.json | --check-platform".into());
     };
+    if path == "--check-config" {
+        let config_path = args
+            .next()
+            .ok_or("usage: file-mover --check-config CONFIG.json")?;
+        if args.next().is_some() {
+            return Err("usage: file-mover --check-config CONFIG.json".into());
+        }
+        check_config(&config_path)?;
+        println!("Configuration valid (syntax and options only).");
+        return Ok(());
+    }
     if path == "--internal-admin-account-worker" {
         let action = args
             .next()
@@ -470,18 +483,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let notifications = lifecycle.notifications_from_environment();
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(feature = "nfs-qualification")]
+        let qualification_receiver = qualification_signals::Receiver::start(lifecycle.clone())?;
+        #[cfg(feature = "nfs-qualification")]
+        let supervise_terminate = qualification_receiver.is_none();
+        #[cfg(not(feature = "nfs-qualification"))]
+        let supervise_terminate = true;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
-                let mut terminate =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                let terminate_stop = lifecycle.clone();
-                tokio::spawn(async move {
-                    while terminate.recv().await.is_some() {
-                        terminate_stop.request_shutdown();
-                    }
-                });
+                if supervise_terminate {
+                    let mut terminate =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                    let terminate_stop = lifecycle.clone();
+                    tokio::spawn(async move {
+                        while terminate.recv().await.is_some() {
+                            terminate_stop.request_shutdown();
+                        }
+                    });
+                }
                 let signal_stop = lifecycle.clone();
                 tokio::spawn(async move {
                     while tokio::signal::ctrl_c().await.is_ok() {
@@ -508,4 +529,35 @@ fn read_config(path: &str) -> Result<file_mover::Config, Box<dyn std::error::Err
     let config: file_mover::Config = serde_json::from_slice(&bytes)?;
     config.validate()?;
     Ok(config)
+}
+
+/// Config-only: do not construct a runtime, lifecycle, Store, guard or sink here.
+/// Serde messages can contain input values; expose location/category, never text.
+fn check_config(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    if path.chars().any(char::is_control) {
+        return Err("configuration filename contains control characters".into());
+    }
+    let fault = |line: usize, message: &str| format!("{path}:{line}: {message}");
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| fault(1, "configuration file could not be opened"))?
+        .take(16385)
+        .read_to_end(&mut bytes)
+        .map_err(|_| fault(1, "configuration file could not be read"))?;
+    if bytes.len() > 16384 {
+        return Err(fault(1, "configuration exceeds 16384 bytes").into());
+    }
+    let config: file_mover::Config = serde_json::from_slice(&bytes).map_err(|error| {
+        let message = match error.classify() {
+            serde_json::error::Category::Syntax | serde_json::error::Category::Eof => {
+                "invalid configuration JSON"
+            }
+            serde_json::error::Category::Data => "invalid configuration schema",
+            serde_json::error::Category::Io => "configuration decode failed",
+        };
+        fault(error.line().max(1), message)
+    })?;
+    config.validate().map_err(|message| fault(1, message))?;
+    Ok(())
 }

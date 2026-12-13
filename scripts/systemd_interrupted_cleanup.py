@@ -22,9 +22,11 @@ LABEL = 'interrupted fixture cleanup, NOT acceptance evidence'
 def validate_progress(directory, rows):
     assert directory.name == RUN and not (directory/'report.json').exists(), 'only the named interrupted run without report.json is supported'
     assert isinstance(rows,list) and 0 < len(rows) <= 28, 'missing/unexpected interrupted case progress'
+    # This one historical run predates verified terminate policy. New matrix
+    # inclusion must never retroactively authorize its incomplete-stop cleanup.
     seen = set()
     for row in rows:
-        assert isinstance(row,dict) and row.get('case') in set(KINDS)-ABORT_KINDS, 'abort-capable/unknown case in interrupted progress; ordinary cleanup refused'
+        assert isinstance(row,dict) and row.get('case') in set(KINDS)-ABORT_KINDS and not row.get('case','').startswith('incomplete-stop'), 'abort-capable/unknown case in interrupted progress; ordinary cleanup refused'
         assert row.get('profile') in ('debug','release') and type(row.get('production')) is bool, 'invalid progress profile/artifact'
         key=(row['case'],row['profile'],row['production'])
         assert key not in seen, 'duplicate case progress'
