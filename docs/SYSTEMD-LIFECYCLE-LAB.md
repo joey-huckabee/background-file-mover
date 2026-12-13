@@ -2105,3 +2105,21 @@ The four passing B profiles at `68a2708` and four passing A2 profiles remain
 separate historical evidence. Full qualification, watchdog-abort/core privacy,
 SD-GAP-TLS-ADMIN-SUITES and CTL-011/012 remain open. No real-host provision,
 install, enable, mount/sysctl or collector changes are authorized.
+
+### #143 final verifier review corrections (2026-12-13)
+
+The read-only bundle verifier now requires `LoadState=loaded` and
+`NeedDaemonReload=no` before crediting effective stop policy. Missing, unloaded,
+unknown or stale-manager state refuses with explicit stderr guidance. Version,
+definition and effective-policy query/parse failures also identify the failed
+check. Staging distinguishes a missing parent directory from a symlink parent.
+Mock shell tests exercise both manager eras, both new refusals, invalid versions
+and the missing-parent diagnostic. No unit settings, fault case or manager
+acceptance criterion changes; the coordinator's four passing combined runs above
+remain the manager evidence, with no manager rerun required for these corrections.
+
+The qualification-only signal receiver still joins its thread during teardown,
+but ignores a join error rather than panicking in Drop. This tiny Rust source
+change is not a shell-only change: coordinator Cargo/CI and future source-hash
+checks must use the updated inputs. No new crash/collector or real-host action
+is introduced. Trace dispositions remain unchanged; CTL-011/012 stay Open.

@@ -8,6 +8,7 @@ case "$out" in /*) ;; *) echo 'Absolute output required' >&2; exit 2;; esac
 case "$out" in /etc|/etc/*|*[!A-Za-z0-9_./-]*|*/../*|*/./*|*//*|*/|*/..|*/.) echo 'Refusing unsafe/system output path' >&2; exit 2;; esac
 test ! -e "$out" && test ! -L "$out" || { echo 'Output exists; refusing overwrite' >&2; exit 1; }
 parent=$(dirname -- "$out")
+test -d "$parent" || { echo 'Missing parent directory' >&2; exit 1; }
 test "$parent" = "$(CDPATH= cd -- "$parent" && pwd -P)" || { echo 'Symlink parent refused' >&2; exit 1; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(dirname -- "$here")

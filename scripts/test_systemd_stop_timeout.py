@@ -104,8 +104,8 @@ class StopTimeout(unittest.TestCase):
                 target=systemd/name;target.parent.mkdir(exist_ok=True)
                 shutil.copyfile(ROOT/'scripts/bundle'/name,target)
             binaries=base/'bin';binaries.mkdir()
-            mock=binaries/'systemctl';mock.write_text('#!/bin/sh\ncase "$*" in "show --property=Version") printf "Version=%s\\n" "$MOCK_VERSION";; *TimeoutStopFailureMode*) printf "TimeoutStopFailureMode=%s\\n" "$MOCK_POLICY";; cat*) printf "[Service]\\n";; *) exit 1;; esac\n');mock.chmod(0o755)
-            env=dict(os.environ,PATH=str(binaries)+':'+os.environ['PATH'],MOCK_POLICY='terminate')
+            mock=binaries/'systemctl';mock.write_text('#!/bin/sh\ncase "$*" in "show --property=Version") printf "Version=%s\\n" "$MOCK_VERSION";; *LoadState*) printf "LoadState=%s\\n" "$MOCK_LOAD";; *NeedDaemonReload*) printf "NeedDaemonReload=%s\\n" "$MOCK_RELOAD";; *TimeoutStopFailureMode*) printf "TimeoutStopFailureMode=%s\\n" "$MOCK_POLICY";; cat*) printf "[Service]\\n";; *) exit 1;; esac\n');mock.chmod(0o755)
+            env=dict(os.environ,PATH=str(binaries)+':'+os.environ['PATH'],MOCK_POLICY='terminate',MOCK_LOAD='loaded',MOCK_RELOAD='no')
             for version in (228,245,246,262):
                 output=base/f'selected-{version}';env['MOCK_VERSION']=str(version)
                 run=subprocess.run(['sh',str(systemd/'stage-unit.sh'),str(output)],env=env,capture_output=True,text=True)
@@ -116,6 +116,23 @@ class StopTimeout(unittest.TestCase):
                 self.assertNotEqual(again.returncode,0)
                 check=subprocess.run(['sh',str(systemd/'verify-unit.sh'),'file-mover.service'],env=env,capture_output=True)
                 self.assertEqual(check.returncode,0)
+            for version in ('228','262'):
+                for variable,value,message in (('MOCK_LOAD','not-found','LoadState=loaded'),
+                                               ('MOCK_LOAD','error','LoadState=loaded'),
+                                               ('MOCK_RELOAD','yes','daemon-reload'),
+                                               ('MOCK_RELOAD','','daemon-reload')):
+                    refused=dict(env,MOCK_VERSION=version)
+                    refused[variable]=value
+                    result=subprocess.run(['sh',str(systemd/'verify-unit.sh'),'file-mover.service'],env=refused,capture_output=True,text=True)
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertIn(message,result.stderr)
+            missing=subprocess.run(['sh',str(systemd/'stage-unit.sh'),str(base/'missing'/'new')],env=env,capture_output=True,text=True)
+            self.assertNotEqual(missing.returncode,0)
+            self.assertIn('Missing parent directory',missing.stderr)
+            for version in ('garbage','0','1234567'):
+                result=subprocess.run(['sh',str(systemd/'verify-unit.sh'),'file-mover.service'],env=dict(env,MOCK_VERSION=version),capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('Refused:',result.stderr)
             env['MOCK_POLICY']='abort'
             self.assertNotEqual(subprocess.run(['sh',str(systemd/'verify-unit.sh'),'file-mover.service'],env=env,capture_output=True).returncode,0)
             alias=base/'alias';alias.symlink_to(base/'selected-262',target_is_directory=True)

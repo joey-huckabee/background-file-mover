@@ -85,9 +85,8 @@ impl Drop for Receiver {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            thread
-                .join()
-                .expect("qualification signal receiver panicked");
+            // Never panic during teardown, including an existing unwinding panic.
+            let _ = thread.join();
         }
     }
 }
