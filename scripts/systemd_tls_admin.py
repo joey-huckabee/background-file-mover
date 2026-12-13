@@ -1,5 +1,6 @@
 """Manager-owned HTTPS/auth checks. All credentials stay in the owned fixture."""
 import json
+import re
 import secrets
 import time
 from systemd_history import parse_http, record_service_mounts, MOUNTINFO_READ_LIMIT
@@ -17,6 +18,29 @@ REQUIRED = ('no-client-certificate','unlisted-client','producer-admin-denied',
 def check_operations(rows):
     assert [r['id'] for r in rows] == list(REQUIRED), 'TLS/admin operation coverage/order differs'
     assert all(r['passed'] for r in rows), 'TLS/admin required operation failed'
+
+
+def certificate_refusal(proof):
+    """Only received OpenSSL alerts count; retain bounded alert-only diagnostics."""
+    text = proof.decode('utf-8', errors='replace')
+    header = re.match(r'exit_code=(\d+)\napplication_output_present=([01])\n', text)
+    lines = [''.join(ch for ch in line if ch.isprintable())[:1024]
+             for line in text.splitlines() if 'alert' in line.lower()][:8]
+    received = False
+    for line in lines:
+        # OpenSSL 1.0.2 may know the alert number but not its TLS alert name.
+        # These read-side function names distinguish an incoming peer alert
+        # from local verification errors or an alert written by the client.
+        read_side = re.search(r':(?:ssl\w*read_bytes|ssl\w*get_server_hello|ssl\w*get_record):', line, re.I)
+        number = re.search(r'\bSSL alert number (116|40|42)\b', line, re.I)
+        name = re.search(r'\balert (?:handshake failure|certificate required|bad certificate)\b', line, re.I)
+        if read_side and (number or name):
+            received = True
+    evidence = dict(alert_lines=lines, received_certificate_alert=received)
+    if header:
+        evidence.update(exit_code=int(header[1]), application_output_present=header[2] == '1')
+    evidence['passed'] = bool(header and int(header[1]) != 0 and header[2] == '0' and received)
+    return evidence
 
 
 def exercise(c, host, execute, stdin_exec, *, start, stop, props):
@@ -87,13 +111,15 @@ chmod 600 *''', user='1000:1000')
 {command(19878,None)} >{manager}/refusal.out 2>{manager}/refusal.err
 code=$?
 set -e
-test "$code" -ne 0
-test ! -s {manager}/refusal.out
-grep -Eiq 'alert.*(handshake failure|certificate required|bad certificate)' {manager}/refusal.err
-printf '%s' '{{"certificate_alert":true}}'
+printf 'exit_code=%s\\n' "$code"
+if test -s {manager}/refusal.out; then present=1; else present=0; fi
+printf 'application_output_present=%s\\n' "$present"
+grep -i 'alert' {manager}/refusal.err | head -c 8192
 '''
     proof=stdin_exec(script,raw,manager=True,phase='tls-admin-certificate-refusal',timeout=20)
-    assert proof==b'{"certificate_alert":true}', 'missing explicit TLS certificate refusal proof'
+    evidence=certificate_refusal(proof)
+    c.result['tls_admin_certificate_refusal']=evidence
+    assert evidence['passed'], 'missing explicit TLS certificate refusal proof (see tls_admin_certificate_refusal alert-only diagnostics)'
     rows.append(dict(id='no-client-certificate',passed=True,evidence='nonzero OpenSSL exit, no application bytes, explicit certificate alert; timeout is not refusal evidence'))
     call('unlisted-client',19878,'POST','/api/v2/jobs',403,c.body,certificate='unlisted')
     call('producer-admin-denied',19878,'GET','/api/v2/admin/session',403,certificate='client')

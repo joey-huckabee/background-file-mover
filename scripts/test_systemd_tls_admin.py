@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as R
 import unittest
 from unittest.mock import patch
-from systemd_tls_admin import REQUIRED, check_operations, exercise
+from systemd_tls_admin import REQUIRED, certificate_refusal, check_operations, exercise
 from systemd_acceptance import matrix_status, render
 
 
@@ -32,9 +32,10 @@ class TlsAdmin(unittest.TestCase):
             self.assertTrue(kw['manager'])
             self.assertEqual(kw['timeout'],20)
             if kw['phase']=='tls-admin-certificate-refusal':
-                self.assertIn('alert.*(handshake failure|certificate required|bad certificate)',script)
-                self.assertIn('test ! -s',script)
-                return b'EOF is not evidence' if refuse else b'{"certificate_alert":true}'
+                self.assertIn("grep -i 'alert'",script)
+                self.assertIn('application_output_present=',script)
+                return (b'exit_code=1\napplication_output_present=0\nunexpected EOF\n' if refuse else
+                        b'exit_code=1\napplication_output_present=0\nerror:0A00045C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required:ssl/record/rec_layer_s3.c:SSL alert number 116\n')
             name=kw['phase'].removeprefix('tls-admin-')
             code=(403 if name in ('unlisted-client','producer-admin-denied','producer-status-denied','wrong-origin-login','logout-wrong-csrf','logout-wrong-origin') else
                   401 if name in ('anonymous-session','wrong-password','revoked-a','revoked-b','restart-session-invalid') else
@@ -71,6 +72,47 @@ class TlsAdmin(unittest.TestCase):
         with patch('systemd_tls_admin.secrets.token_urlsafe',return_value='PRIVATE_PASSWORD'):
             with self.assertRaisesRegex(AssertionError,'certificate refusal proof'):run()
         self.assertNotIn('tls_admin_coverage',c.result)
+        self.assertEqual(c.result['tls_admin_certificate_refusal']['alert_lines'],[])
+        self.assertFalse(c.result['tls_admin_certificate_refusal']['passed'])
+
+    def test_received_alerts_accept_old_numeric_and_modern_named_forms(self):
+        for line in [
+            '140000000:error:1409445C:SSL routines:ssl3_read_bytes:reason(1116):s3_pkt.c:1498:SSL alert number 116',
+            '140000000:error:14094410:SSL routines:SSL3_READ_BYTES:reason(1040):s3_pkt.c:1498:SSL alert number 40',
+            '140000000:error:14094412:SSL routines:ssl3_read_bytes:reason(1042):s3_pkt.c:1498:SSL alert number 42',
+            'error:0A00045C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required:ssl/record/rec_layer_s3.c:SSL alert number 116',
+            'error:14077410:SSL routines:SSL23_GET_SERVER_HELLO:sslv3 alert handshake failure:s23_clnt.c:802:',
+            'error:0A000412:SSL routines:ssl3_read_bytes:sslv3 alert bad certificate:ssl/record/rec_layer_s3.c:',
+        ]:
+            with self.subTest(line=line):
+                proof=('exit_code=1\napplication_output_present=0\n'+line+'\n').encode()
+                evidence=certificate_refusal(proof)
+                self.assertTrue(evidence['passed'])
+                self.assertEqual(evidence['alert_lines'],[line])
+
+    def test_non_refusals_and_sent_alerts_never_pass(self):
+        for line in ['unexpected EOF', 'Connection refused', 'timeout',
+                     'SSL3 alert write:fatal:handshake failure',
+                     'error:SSL routines:ssl3_write_bytes:SSL alert number 116',
+                     'error:SSL routines:ssl3_read_bytes:SSL alert number 117']:
+            with self.subTest(line=line):
+                proof=('exit_code=1\napplication_output_present=0\n'+line+'\n').encode()
+                self.assertFalse(certificate_refusal(proof)['passed'])
+        alert='error:SSL routines:ssl3_read_bytes:SSL alert number 116\n'
+        for header in ['exit_code=0\napplication_output_present=0\n',
+                       'exit_code=1\napplication_output_present=1\n', '']:
+            self.assertFalse(certificate_refusal((header+alert).encode())['passed'])
+
+    def test_failure_diagnostic_is_alert_only_sanitized_and_bounded(self):
+        proof=b'exit_code=1\napplication_output_present=0\nPRIVATE_COOKIE\nalert write:bad certificate\x1b\n'
+        evidence=certificate_refusal(proof)
+        self.assertFalse(evidence['passed'])
+        self.assertEqual(evidence['alert_lines'],['alert write:bad certificate'])
+        self.assertNotIn('PRIVATE_COOKIE',json.dumps(evidence))
+        many=('alert '+('x'*2000)+'\n')*20
+        evidence=certificate_refusal(many.encode())
+        self.assertEqual(len(evidence['alert_lines']),8)
+        self.assertTrue(all(len(line)<=1024 for line in evidence['alert_lines']))
 
     def test_subset_accounting_needs_every_artifact_and_operation(self):
         rows=[dict(id=key,passed=True) for key in REQUIRED]

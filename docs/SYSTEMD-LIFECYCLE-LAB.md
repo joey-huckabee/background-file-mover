@@ -2016,3 +2016,22 @@ run under manager ownership. Changing that acceptance requires the user's answer
 which the coordinator is seeking. The current subset's tests, four commands,
 secret boundaries and operation assertions are unchanged. Coordinator execution
 is pending; no R17/trace disposition or release gate is promoted.
+
+
+### TLS/admin subset: OpenSSL 1.0.2 received-alert diagnostics
+
+The 228 debug subset run `systemd-20261213T174107Z-ec64018e` failed at the first
+certificate-refusal check for both artifacts; it is not passing subset evidence.
+The SLES client was `OpenSSL 1.0.2j-fips 26 Sep 2016`. Its unknown alert-name form
+can report `reason(1116)` plus `SSL alert number 116` instead of the modern name.
+
+The classifier now requires a read-side OpenSSL error for received alert 116, 40
+or 42, or the corresponding certificate-required, handshake-failure or
+bad-certificate name. It still requires a nonzero client exit and zero application
+output; timeout, EOF, connection refusal and sent alerts cannot count as rejection.
+`tls_admin_certificate_refusal` records bounded, control-character-stripped
+alert-only lines and nonsecret exit/output-presence metadata even when refusal
+proof fails. It never includes full client output, requests, cookies or passwords.
+Portable tests cover 1.0.2 numeric/legacy named forms, modern named errors and
+negative/diagnostic controls. Real-manager reruns remain pending. The observation
+stays `SD-TLS-ADMIN-SUBSET`; `SD-GAP-TLS-ADMIN-SUITES` remains open.
