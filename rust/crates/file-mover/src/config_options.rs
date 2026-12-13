@@ -11,6 +11,9 @@ impl<T: PartialOrd> Number<T> {
         value >= self.min && value <= self.max
     }
 }
+// Aggregate rotation capacity is independent of the per-file option bound.
+pub(crate) const LOG_TOTAL_BYTES: u64 = 1073741824;
+
 macro_rules! options {
     ($( $name:ident: $ty:ty = ($path:literal, $default:literal, $min:literal, $max:literal); )*) => {
         $(pub(crate) const $name: Number<$ty> = Number {

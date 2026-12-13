@@ -65,7 +65,7 @@ impl Logging {
             || self
                 .max_file_bytes
                 .checked_mul(u64::from(self.max_files))
-                .is_none_or(|v| v > crate::config_options::LOG_BYTES.max)
+                .is_none_or(|v| v > crate::config_options::LOG_TOTAL_BYTES)
         {
             return Err("invalid logging rotation budget");
         }

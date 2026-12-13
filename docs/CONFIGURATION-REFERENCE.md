@@ -169,8 +169,8 @@ loopback-only mode, never a TLS failure fallback. Field inventory from Rust:
 
 ## Additional constraints
 
-- Logging rotation total (`max_file_bytes * max_files`) is at most the single-file
-  maximum above; enabled non-off logging requires a file and protected-scope separation.
+- Logging rotation total (`max_file_bytes * max_files`) is at most 1073741824 bytes
+  (independent total budget); enabled non-off logging requires a file and protected-scope separation.
 - Source-space probe timeout is at most the configured sample age. Enabled source-space
   admission needs at least one nonzero threshold.
 - Admin and producer HTTPS have separate audiences; private operator sockets are separate.

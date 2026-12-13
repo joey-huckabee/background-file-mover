@@ -20,12 +20,16 @@ logging aggregate rotation, source-space age/timeout, mount/binding authorizatio
 ingress audiences, credentials and protected-scope exclusions. The generated table
 links those validators and names these limits; it is not a complete JSON Schema or
 an authorization to change them. Error prose is retained for compatibility and is
-not regenerated. Changes to compound safety policy still need explicit review of
+not regenerated; the generator checks every scalar diagnostic that quotes numeric
+bounds (including copy-buffer units) against its shared definition. Logging has a
+separate `LOG_TOTAL_BYTES` aggregate cap, independent of the per-file bound. Changes to compound safety policy still need explicit review of
 the validator and its explanatory documentation.
 
 The stdlib Python source reader deliberately supports only the current literal
 numeric rows and simple Serde field declarations. Unknown syntax, duplicate paths,
-unhandled defaults or changed default wiring refuse generation. It does not run
+unhandled defaults or changed default wiring refuse generation. Boolean omission
+defaults outside the Policy default implementation require exactly
+`#[serde(default)]`; custom helpers and extra Serde attributes fail closed. It does not run
 Rust, evaluate arbitrary expressions or claim to parse arbitrary Rust macros.
 The checked-in Markdown is compared byte-for-byte in repository hygiene CI. Regenerate
 it with `python3 scripts/config_reference.py --write`; check without `--write`.
