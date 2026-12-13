@@ -4,19 +4,52 @@ use std::{fs, os::unix::fs::MetadataExt};
 
 const PRIVATE: &str = "JSON_CORPUS_PRIVATE_78";
 const CASES: &[(&str, &[u8])] = &[
-    ("deep-array", include_bytes!("../corpus/json/deep-array.json")),
-    ("deep-object", include_bytes!("../corpus/json/deep-object.json")),
-    ("duplicate-known", include_bytes!("../corpus/json/duplicate-known.json")),
-    ("duplicate-escaped", include_bytes!("../corpus/json/duplicate-escaped.json")),
-    ("huge-integer", include_bytes!("../corpus/json/huge-integer.json")),
-    ("huge-exponent", include_bytes!("../corpus/json/huge-exponent.json")),
-    ("invalid-utf8", include_bytes!("../corpus/json/invalid-utf8.bin")),
-    ("surrogate-high", include_bytes!("../corpus/json/surrogate-high.json")),
-    ("surrogate-low", include_bytes!("../corpus/json/surrogate-low.json")),
-    ("trailing-data", include_bytes!("../corpus/json/trailing-data.json")),
+    (
+        "deep-array",
+        include_bytes!("../corpus/json/deep-array.json"),
+    ),
+    (
+        "deep-object",
+        include_bytes!("../corpus/json/deep-object.json"),
+    ),
+    (
+        "duplicate-known",
+        include_bytes!("../corpus/json/duplicate-known.json"),
+    ),
+    (
+        "duplicate-escaped",
+        include_bytes!("../corpus/json/duplicate-escaped.json"),
+    ),
+    (
+        "huge-integer",
+        include_bytes!("../corpus/json/huge-integer.json"),
+    ),
+    (
+        "huge-exponent",
+        include_bytes!("../corpus/json/huge-exponent.json"),
+    ),
+    (
+        "invalid-utf8",
+        include_bytes!("../corpus/json/invalid-utf8.bin"),
+    ),
+    (
+        "surrogate-high",
+        include_bytes!("../corpus/json/surrogate-high.json"),
+    ),
+    (
+        "surrogate-low",
+        include_bytes!("../corpus/json/surrogate-low.json"),
+    ),
+    (
+        "trailing-data",
+        include_bytes!("../corpus/json/trailing-data.json"),
+    ),
     ("bom-utf8", include_bytes!("../corpus/json/bom-utf8.json")),
     ("bom-utf16", include_bytes!("../corpus/json/bom-utf16.bin")),
-    ("unknown-field", include_bytes!("../corpus/json/unknown-field.json")),
+    (
+        "unknown-field",
+        include_bytes!("../corpus/json/unknown-field.json"),
+    ),
     ("oversize", include_bytes!("../corpus/json/oversize.json")),
 ];
 
@@ -179,7 +212,9 @@ fn adversarial_json_corpus_refuses_config_inputs_without_echo_or_opening_state()
         );
         let text = String::from_utf8(output.stderr).unwrap();
         assert!(!text.contains(PRIVATE), "{name}: diagnostic echoed input");
-        let location = text.strip_prefix(&format!("{}:", path.display())).unwrap();
+        let location = text
+            .strip_prefix(&format!("file-mover: {}:", path.display()))
+            .unwrap_or_else(|| panic!("{name}: unexpected diagnostic prefix"));
         let (line, message) = location.split_once(": ").unwrap();
         assert!(line.parse::<usize>().unwrap() > 0, "{name}");
         assert!(
