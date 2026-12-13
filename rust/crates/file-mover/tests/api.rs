@@ -1,3 +1,6 @@
+#[path = "support/cleanup_leftovers.rs"]
+mod cleanup_leftovers;
+
 #[path = "support/startup_preflight.rs"]
 mod startup_preflight;
 

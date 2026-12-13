@@ -62,3 +62,13 @@ first-release exclusions retain their original text with D04 scope markers.
 
 All eight release gates remain open. Product approvals and source/state safety
 requirements are unchanged by source cleanup.
+
+## R09b automatic-cleanup warning ledger (2026-12-13)
+
+[Existing reporting and new controls](PRIVATE-LEFTOVERS-EVIDENCE.md): CLN-004
+stays Partly tested. Main already had durable warning/status/attention reporting;
+this separate follow-up adds automatic move-worker propagation/restart/no-retry
+and actual detail-renderer controls. Node checks pass locally; coordinator Rust
+execution and real-browser acceptance are still pending. No disposition counts
+or parent/FR status change in this branch. R09a's config-only trace change is
+on its own branch and is not assumed merged here.
