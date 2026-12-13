@@ -297,8 +297,11 @@ qualification capability permanently.
 - [x] SQLite owner and bounded command/result foundation, with read-only display
   pool and bounded producer admission: [read pool](RUST-INCREMENT-173.md),
   [admission](PRODUCER-ADMISSION-DESIGN.md), [retry discovery](RETRY-DISCOVERY.md).
-- [ ] Qualify the stronger retained D10 progress/blocked-call guarantees; bounded
-  queues do not make a stalled Store or kernel operation interruptible.
+- [ ] Finish scheduler prioritization of claims/reconciliation and coalesced
+  progress **without starvation of durable acknowledgements**; qualify the
+  stronger retained D10 progress/blocked-call guarantees. Owner/channel
+  foundations alone do not complete this obligation, and bounded queues do not
+  make a stalled Store or kernel operation interruptible.
 - [ ] Extend payload supervision with durable assignments for remaining effects,
   per-endpoint admission budgets, worker replacement limits and uncertain-assignment
   fencing. Define behavior when a hard-mounted NFS operation does not return.
