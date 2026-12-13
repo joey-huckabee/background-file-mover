@@ -105,3 +105,20 @@ Partly tested 96, Inspection 44, Deviation 6, Out of scope 11, Open 8. Earlier
 counts are prior checkpoints, not final-candidate closure. The generated L1 roll-up
 is Traced 0 / Partly traced 29 / Backlog 30; full parent coverage is not reviewed.
 No FR gate changes.
+
+
+## R17 progress refresh after #146/#153 (2026-12-13)
+
+[RELEASE-ROADMAP.md](RELEASE-ROADMAP.md) now records R01 done (#143), R02's
+merged subset observations with the full-suite gap/user decision open, R09a/R09b
+and R10 delivered slices, R11a's local exact-fault corpus evidence, and the R04
+merged design with implementation blocked on its OPEN fence-ending choice.
+R09 remains Partial on CLN-004 scope/browser coverage; R11 remains Partial on
+third-party conformance/fuzz/TSan. No requirement disposition changes here.
+
+Current L2 counts remain **199/199** — Tested 34, Partly tested 96, Inspection 44,
+Deviation 6, Out of scope 11, Open 8. L1 remains Traced 0 / Partly traced 29 /
+Backlog 30. RC counts remain Done 1 / Partial 16 / Missing 2 / Blocked 5;
+FR Closed 0 / Ready-to-close 0 / Open 8. Bounded package delivery does not close
+its full parent requirement or release gate. CI's unchanged TLS-test reset and
+successful attempt-2 rerun are preserved in TEST-FLAKE-ANALYSIS.md, not excused.
