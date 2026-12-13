@@ -46,9 +46,15 @@ fn config_only_preflight_never_opens_state_binds_or_loads_credentials() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"Configuration valid (syntax and options only).\n");
+    assert_eq!(
+        result.stdout,
+        b"Configuration valid (syntax and options only).\n"
+    );
     assert!(result.stderr.is_empty());
-    assert_eq!(fs::read(&db).unwrap(), b"not SQLite: preflight must not inspect this");
+    assert_eq!(
+        fs::read(&db).unwrap(),
+        b"not SQLite: preflight must not inspect this"
+    );
     assert_eq!(fs::metadata(&db).unwrap().ino(), before.ino());
     assert_eq!(fs::read_dir(f.root.join("state")).unwrap().count(), 1);
     for missing in [
