@@ -84,13 +84,22 @@ def main():
                         help='Select the finite hard-NFS lifecycle matrix; restart has two cases')
     parser.add_argument('--profiles', choices=['debug','release','both'], default='both',
                         help='Notify matrix artifact profiles; default both; separate runs never imply unrun profiles passed')
-    parser.add_argument('--suite', choices=['historical', 'notify'], default='historical')
+    parser.add_argument('--suite', choices=['historical', 'notify', 'tls-admin'], default='historical')
     parser.add_argument('--exclude-watchdog-abort', action='store_true',
                         help='User-approved partial notify matrix: no deliberate SIGABRT/watchdog-abort cases; never PASSED')
     parser.add_argument('--approved-lab-core-collector', metavar='DECISION_ID:SHA256',
                         help='User approval 2026-12-01; disposable podman-machine-default VM only; never changes sysctls')
     parser.add_argument('--build-modern-fixture', action='store_true', help='Build/freeze only the new pinned-base manager fixture; never Rust')
     args = parser.parse_args()
+    tls_admin = args.suite == 'tls-admin'
+    if tls_admin:
+        if not args.exclude_watchdog_abort:
+            parser.error('--suite tls-admin requires --exclude-watchdog-abort; this subset never arms a crash')
+        if args.cleanup or args.cleanup_interrupted or args.retire_modern or args.retire_pre_snapshot:
+            parser.error('use the existing --suite notify cleanup path for retained TLS/admin fixtures')
+        # Reuse the exact notify lab boundary/transport/cleanup, but retain the
+        # explicit subset selection in the report and matrix accounting.
+        args.suite = 'notify'
     if args.cleanup_interrupted and (args.cleanup or args.retire_modern or args.retire_pre_snapshot or args.manager != '228'):
         parser.error('--cleanup-interrupted is a separate --manager 228 cleanup; no report/retirement flags')
     if args.profiles != 'both' and (args.suite != 'notify' or args.cleanup or args.cleanup_interrupted):
@@ -217,6 +226,7 @@ def main():
                   scope='systemd 252 manager outside pinned SLES root; local payload/state only; no native SLES-systemd, hard-NFS/systemd, reboot, persistence or authorization-policy approval')
     record['manager_profile'] = args.manager
     record['suite'] = args.suite
+    record['acceptance_suite'] = 'tls-admin' if tls_admin else args.suite
     record['profiles'] = ['debug','release'] if args.profiles == 'both' else [args.profiles]
     record['unselected_profiles'] = [p for p in ('debug','release') if p not in record['profiles']]
     record['recovery_checkpoint_version'] = 1
@@ -521,7 +531,7 @@ def main():
             record['official_manager_base'] = pin
             record['scope'] = 'Pinned modern Fedora manager image ID with recorded RPMs; gated SLES application root; private PID/cgroup namespace and local fixture storage; not vendor SLES/kernel or host deployment qualification'
         if args.suite == 'notify':
-            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_stop_timeout.py', 'bundle/stage-unit.sh', 'bundle/verify-unit.sh', 'bundle/file-mover.service.d/99-file-mover-stop-timeout.conf', 'systemd_history.py', 'systemd_core.py', 'systemd_kernel_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
+            names = ['systemd_runtime.py', 'systemd_acceptance.py', 'systemd_stop_timeout.py', 'bundle/stage-unit.sh', 'bundle/verify-unit.sh', 'bundle/file-mover.service.d/99-file-mover-stop-timeout.conf', 'systemd_history.py', 'systemd_tls_admin.py', 'systemd_core.py', 'systemd_kernel_core.py', 'systemd_cleanup.py', 'probe-systemd-vm.py', 'nfs_fixture_contract.py',
                      'systemd/Containerfile.modern', 'bundle/file-mover.service.in']
             for name in names:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest()

@@ -2125,3 +2125,211 @@ but ignores a join error rather than panicking in Drop. This tiny Rust source
 change is not a shell-only change: coordinator Cargo/CI and future source-hash
 checks must use the updated inputs. No new crash/collector or real-host action
 is introduced. Trace dispositions remain unchanged; CTL-011/012 stay Open.
+
+## C — manager-owned native HTTPS/admin-auth acceptance (design, 2026-12-13)
+
+User approved C on 2026-12-08; coordinator requested implementation 2026-12-13.
+A separate `--suite tls-admin --exclude-watchdog-abort` selection runs only the
+manager-owned native HTTPS/admin-auth integration suite on 228/modern and
+production/qualification artifacts, debug/release. The manager launches the
+actual gated executable with Type=notify/NotifyAccess=main; no wrapper owns the
+service. READY, stable MainPID/epoch and clean STOPPING are checked by the same
+PID-scoped machinery. Both profiles use the already-prepared SLES chroot mounts
+as for history, avoiding modern's subdirectory-bind root. No real host changes.
+
+Generate a disposable CA, server key/cert and two trusted client leaves in the
+owned fixture. Only one client fingerprint is allowed for the fixture generator.
+Create a random fixture admin password via the private stdin account command;
+keys/passwords/cookies/CSRF never enter report/argv or committed files. Manager
+OpenSSL is the independent client, TLS 1.2 + http/1.1 ALPN (the common 228 client
+capability). This suite does **not** claim manager TLS 1.3 client coverage or
+replace the ordinary Rust TLS suite's versions, resource/fault, reload and race
+tests; those remain separate SLES-gate obligations. Record the client version.
+
+Required integration assertions: missing-client certificate receives a fatal
+alert 40/42/116; a certificate-bearing handshake with the same settings succeeds.
+Alert 40 is a generic handshake failure, not certificate-specific proof.
+Timeout/EOF alone fails; an unlisted trusted client gets
+403; listed client can submit and replay one UUID with 202; producer cannot read
+admin/status; admin HTTPS requires no producer certificate, rejects anonymous
+reads, wrong password and wrong Origin, issues Secure/HttpOnly/SameSite cookie,
+serves authenticated session/history/detail, enforces CSRF/Origin on logout,
+revokes all sessions on logout and drops sessions on manager restart. Accepted
+custody/replay survives restart, and private operator status stays available.
+
+All required operation IDs must be recorded once as passing, including post-
+restart checks. An ordinary error/timeout fails the case. Two cases per selected
+profile (production + qualification); four when both profiles are selected.
+Reports are PARTIAL lab-subset records, not full systemd qualification. Passing cases record **SD-TLS-ADMIN-SUBSET** with neutral status
+`subset-observed` for the exact selected manager/artifact/profile and enumerated
+checks. **SD-GAP-TLS-ADMIN-SUITES and R02 remain open**: their acceptance is an
+adapter running the existing Rust TLS/admin suites under the manager. These
+25 Python/OpenSSL checks are not that adapter. Whether to accept the subset for
+C is a question for the user; no such scope decision is inferred from a pass. CTL-011/012 remain Open.
+R17 evidence ledger: coordinator subset runs are recorded below. Full managed
+Rust-suite coverage and CTL-011/012 closure remain pending.
+
+C implementation/run contract: `scripts/systemd_tls_admin.py` enumerates 25
+mandatory operation IDs; matrix accounting rejects missing/duplicate/failed
+operations, skipped cases and missing production/qualification artifacts.
+`acceptance_suite=tls-admin` is explicit while `suite=notify` retains the existing
+owned-fixture cleanup boundary. The ordinary notify suite is unchanged and still
+lists its gap: these reports do not silently re-label historical evidence.
+Per-case and top-level coverage observations use the separate subset ID only.
+Four passing subset runs cannot close or qualify SD-GAP-TLS-ADMIN-SUITES;
+review them as supplemental evidence while R02 remains open.
+The command intentionally returns nonzero PARTIAL status even when the subset
+passes, since full manager/watchdog qualification is not claimed.
+
+No Rust, unit template, image or dependency changes. Matching existing gates
+remain reusable (full Rust inventory equality is still checked). Source hashes
+include the new client harness. The TLS-client version, protocol/ALPN, per-check
+status/elapsed time, MainPID lifecycle and safe coverage IDs are retained;
+private HTTP bodies/headers, keys/password/cookies/CSRF are withheld. Certificate
+refusal uses a nonzero OpenSSL exit, no application bytes and an explicit received
+fatal alert 40/42/116, paired with a successful certificate-bearing handshake using
+the same settings. A client timeout always fails and cannot count as rejection.
+
+PowerShell, one fixture at a time, using matching passing gates:
+
+```powershell
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite tls-admin --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager 228 --suite tls-admin --allow-host-cgroup-bootstrap --vm-read wsl --exclude-watchdog-abort --profiles release
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite tls-admin --vm-read wsl --exclude-watchdog-abort --profiles debug
+python scripts/check-systemd-boundaries.py "$ProductionGate" --qualification-gate "$QualificationGate" --manager modern --suite tls-admin --vm-read wsl --exclude-watchdog-abort --profiles release
+```
+
+Expected each: two passing cases, each with 25 passing integration operations,
+PARTIAL lab-subset status.
+
+### Current subset evidence: merged head cca9d62
+
+Coordinator-reported results at **cca9d62** (b3ddad9a plus merged main, including
+#151), using fresh passing production gate `20261213T191007Z-dc698ec8` and
+qualification gate `20261213T193941Z-515b3e91-nfs-qualification`:
+
+| Manager/profile | Run under `rust/validation/` | Result | Cases | Checks per case | cleanup_errors |
+| --- | --- | --- | --- | --- | --- |
+| 228 debug | `systemd-20261213T202643Z-42c05129` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| 228 release | `systemd-20261213T203032Z-a05977be` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| Modern debug | `systemd-20261213T203410Z-255d6a48` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+| Modern release | `systemd-20261213T203910Z-b4b8334f` | PARTIAL; `subset-observed` | 2/2 | 25/25 | `[]` |
+
+Each run covers production and qualification artifacts: 50 operation rows, 25 per
+case. These runs use the post-#143 shared install path. Modern includes the
+`99-file-mover-stop-timeout.conf` drop-in and effective-terminate verification;
+228 retains the directive-absent path. All owned fixture cleanup completed without
+reported errors. This is the current pinned-manager/profile **subset** evidence;
+it does not qualify the full Rust-suite adapter, watchdog aborts, target policy or
+deployment. `SD-GAP-TLS-ADMIN-SUITES` and R02 remain open.
+
+### Superseded subset evidence: pre-#143-harness integration
+
+The following **0dadbd4f** batch is retained as superseded pre-#143-harness
+integration evidence. It does not test the merged shared installer and is not
+counted as execution of cca9d62:
+
+
+| Manager/profile | Run under `rust/validation/` | Result | Cases | Checks per case |
+| --- | --- | --- | --- | --- |
+| 228 debug | `systemd-20261213T175245Z-e96d12b4` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| 228 release | `systemd-20261213T175625Z-60534134` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| Modern debug | `systemd-20261213T175954Z-02d3148b` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+| Modern release | `systemd-20261213T180340Z-a48ec5d8` | PARTIAL; `subset-observed` | 2/2 | 25/25 |
+
+Each run covers production and qualification artifacts, with 50 operation rows
+(25 per artifact). The passing SLES gates were production
+`20261213T161801Z-d1b81e00` and qualification
+`20261213T164927Z-0c6cc246-nfs-qualification`, built at **27baa5e**. Rust build
+inputs were unchanged through **0dadbd4f**, so those artifacts were reused.
+These are observations for the pinned lab profiles only; no full-suite, target,
+watchdog-abort or deployment qualification follows from the subset results.
+
+The first batch at **eb603e3f** is retained separately:
+
+| Manager/profile | Run under `rust/validation/` | Outcome |
+| --- | --- | --- |
+| 228 debug | `systemd-20261213T174107Z-ec64018e` | FAILED at `tls-admin-certificate-refusal` in both artifact cases |
+| 228 release | `systemd-20261213T174314Z-0afe8647` | FAILED at `tls-admin-certificate-refusal` in both artifact cases |
+| Modern debug | `systemd-20261213T174513Z-84902472` | PARTIAL; subset checks passed |
+| Modern release | `systemd-20261213T174904Z-0765ac32` | PARTIAL; subset checks passed |
+
+The inferred cause of the 228 failures is the legacy OpenSSL 1.0.2j numeric
+received-alert form, which the original name-only matcher rejected. This is an
+inference from the client version and classifier, **not a captured diagnosis**:
+client output was withheld in that first batch. **0dadbd4f** added numeric-alert
+recognition and bounded alert-only diagnostics; the replacement batch above
+passed. Failed runs do not count as acceptance evidence.
+
+R02 remains **Open**: `SD-TLS-ADMIN-SUBSET` is `subset-observed` on both managers
+and profiles, while `SD-GAP-TLS-ADMIN-SUITES` still requires the adapter executing
+the existing Rust TLS/admin suites against manager-owned fixtures. No user waiver
+or reduction of that requirement is inferred.
+
+Ordinary SLES Rust TLS/admin suites remain required in both modes. This harness
+has no manual deletion, real credential/state, sysctl or deployment boundary;
+only the already-approved temporary 228 cgroup bootstrap is reused. Unexpected
+core signals still retain the owned fixture and fail closed. Production core
+privacy and deliberate watchdog-abort qualification are unaffected.
+
+
+### #146 review correction: subset is not the C/R02 adapter (2026-12-13)
+
+Both per-case and matrix observations now name `SD-TLS-ADMIN-SUBSET` with status
+`subset-observed`. Matrix headlines explicitly retain SD-GAP-TLS-ADMIN-SUITES;
+that gap remains in `unapproved_coverage_gaps` even for a successful subset.
+No status says qualified-in-lab. R02 still requires the existing Rust suites to
+run under manager ownership. Changing that acceptance requires the user's answer,
+which the coordinator is seeking. The current subset's tests, four commands,
+secret boundaries and operation assertions are unchanged. Coordinator execution
+is pending; no R17/trace disposition or release gate is promoted.
+
+
+### TLS/admin subset: OpenSSL 1.0.2 received-alert diagnostics
+
+The 228 debug subset run `systemd-20261213T174107Z-ec64018e` failed at the first
+certificate-refusal check for both artifacts; it is not passing subset evidence.
+The SLES client was `OpenSSL 1.0.2j-fips 26 Sep 2016`. Its unknown alert-name form
+can report `reason(1116)` plus `SSL alert number 116` instead of the modern name.
+
+The classifier now requires a read-side OpenSSL error for received alert 116, 40
+or 42, or the corresponding certificate-required, handshake-failure or
+bad-certificate name. It still requires a nonzero client exit and zero application
+output; timeout, EOF, connection refusal and sent alerts cannot count as rejection.
+`tls_admin_certificate_refusal` records bounded, control-character-stripped
+alert-only lines and nonsecret exit/output-presence metadata even when refusal
+proof fails. It never includes full client output, requests, cookies or passwords.
+Portable tests cover 1.0.2 numeric/legacy named forms, modern named errors and
+negative/diagnostic controls. The replacement subset runs at 0dadbd4f passed and
+are retained as superseded pre-#143-harness evidence; the current merged-head
+batch is cca9d62 above. The first-batch cause remains inferred because its alert
+text was not captured. The observation stays `SD-TLS-ADMIN-SUBSET`;
+`SD-GAP-TLS-ADMIN-SUITES` remains open.
+
+### #146 main integration and subsequent subset reruns
+
+Normal merge of main `b13ed630` brings the reviewed #143 stop-timeout provisioner
+and the intervening release/configuration changes into this older subset branch.
+Main's RELEASE-ROADMAP.md is retained with only the R02 observation added; both
+sets of lifecycle notes/evidence are preserved. Driver hashes include the TLS
+subset module and the stop-timeout module, shell helpers and 99- drop-in.
+
+TLS/admin cases intentionally use the common installer: 228 verifies the new
+directive is absent; modern installs `99-file-mover-stop-timeout.conf`, checks
+`TimeoutStopFailureMode=terminate`, and refuses/removes its own output if effective
+policy remains abort. The existing type-wide precedence checks also run. Mock
+regressions execute this actual nested installer for TLS/admin cases with 228,
+modern terminate and conflicting modern abort, and check the combined hash list.
+This is fixture integration, not real-host installation or new scope approval.
+
+The no-client-certificate assertion is a received fatal alert 40/42/116 paired
+with a successful certificate-bearing handshake using the same settings. Alert
+40 alone is generic handshake failure, not certificate-specific evidence. Other
+refusal guards and all 25 required subset operations remain mandatory.
+
+The four passing subset runs at 0dadbd4f above are superseded historical evidence
+for that head, not execution of the merged installer. Main's Rust input changes
+required matching rebuilt gates; the fresh gates and all four merged-head subset
+reruns at cca9d62 are now recorded as current evidence above. No status promotion
+follows: `SD-TLS-ADMIN-SUBSET` remains a subset observation and
+`SD-GAP-TLS-ADMIN-SUITES`/R02 remain open.
