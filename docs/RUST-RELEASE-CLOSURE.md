@@ -1,5 +1,11 @@
 # First Rust release: closure review
 
+> **Current status superseded (2026-12-12):** see the
+> [release-readiness audit and final-release roadmap](RELEASE-ROADMAP.md).
+> This page preserves the original RC-01–24/P01–P12/D01–D05 baseline and dated
+> updates; its old implementation/missing-feature statuses are not current.
+> No FR gate is closed by this note.
+
 2026-11-08 transport revision: the user requires native Rust HTTPS with no proxy.
 [The native HTTPS plan](NATIVE-HTTPS-PLAN.md) supersedes proxy-specific D02/P03
 mechanisms while preserving producer mutual TLS, route isolation, existing
