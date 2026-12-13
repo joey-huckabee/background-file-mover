@@ -33,8 +33,11 @@ jobs:
         run: node scripts/admin-ui/no-html-sinks.test.js
       - name: Private leftover warning text and attention classification
         run: node scripts/admin-ui/private-leftovers.test.js
-      - name: L2 traceability references
-        run: python3 scripts/check_trace.py
+      - name: L2 traceability references and original decision history
+        run: |
+          python3 scripts/check_trace.py
+          python3 scripts/check_trace_decisions.py
+          python3 -m unittest discover -s scripts -p test_trace_decisions.py
       - name: L1 roll-up matches L2 parents, evidence and coverage reviews
         run: |
           python3 -m unittest discover -s scripts -p test_trace_l1.py

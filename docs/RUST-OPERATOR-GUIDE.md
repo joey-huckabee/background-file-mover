@@ -1658,3 +1658,19 @@ SIGABRT; LimitCORE=0 does not settle piped-collector privacy. Target core-policy
 approval and non-WSL watchdog-crash qualification remain required. Manager
 acceptance of the add-on is pending the pinned lab runs; no real-host activation
 is authorized by these instructions.
+
+## Validate configuration without starting the service
+
+Run as the intended service account:
+
+```sh
+file-mover --check-config /absolute/path/config.json
+```
+
+Exit 0 means JSON and option validation passed; exit 1 reports a bounded
+`file:line: message` error. It reads only the named configuration: it does not
+open SQLite, acquire service ownership, load credentials, bind sockets, create
+logs or start transfers. Paths may be absent and a configured port may already
+be occupied. It does not certify paths, mounts, enrollment, credentials or state;
+normal guarded startup still performs those checks. Use `--check-state` for the
+separate existing-state inspection. See [scope and evidence](CONFIG-ONLY-PREFLIGHT.md).

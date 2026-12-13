@@ -1,3 +1,6 @@
+#[path = "support/config_preflight.rs"]
+mod config_preflight;
+
 #[path = "support/startup_preflight.rs"]
 mod startup_preflight;
 
