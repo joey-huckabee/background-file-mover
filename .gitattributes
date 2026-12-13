@@ -15,3 +15,6 @@ poetry.lock text eol=lf
 
 # Windows batch files need CRLF in the working tree; the index stays LF.
 *.cmd text eol=crlf
+
+# JSON adversarial fixtures include invalid UTF-8/UTF-16 byte sequences.
+rust/crates/file-mover/tests/corpus/json/*.bin binary

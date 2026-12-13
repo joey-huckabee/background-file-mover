@@ -1,5 +1,9 @@
 #[path = "support/cleanup_leftovers.rs"]
 mod cleanup_leftovers;
+
+#[path = "support/json_corpus.rs"]
+mod json_corpus;
+
 #[path = "support/config_preflight.rs"]
 mod config_preflight;
 

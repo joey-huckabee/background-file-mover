@@ -94,3 +94,14 @@ retain explicit compound safety validators. The coordinator ran fmt/clippy, the 
 API suite (161/161) locally; CI ran both SLES gates. Current mapped counts: **199/199** — Tested 34, Partly
 tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Prior counts above
 are dated implementation checkpoints; L1 coverage review and all FR gates remain open.
+
+## R17: R11a authored JSON corpus
+
+JSON-005 advances Open -> **Inspection** for the checked-in adversarial corpus and
+real producer/config boundary controls in [JSON-CORPUS-TIER.md](JSON-CORPUS-TIER.md).
+Runtime execution and both SLES gates are pending. Third-party conformance, fuzzing
+and ARC-008 TSan remain open. Current mapped counts: **199/199** — Tested 34,
+Partly tested 96, Inspection 44, Deviation 6, Out of scope 11, Open 8. Earlier
+counts are prior checkpoints, not final-candidate closure. The generated L1 roll-up
+is Traced 0 / Partly traced 29 / Backlog 30; full parent coverage is not reviewed.
+No FR gate changes.
