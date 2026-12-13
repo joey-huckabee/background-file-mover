@@ -68,3 +68,7 @@ authorized by this page.
   [consumer guide](CONSUMER-GUIDE.md) (DOC-02),
   [operator guide](RUST-OPERATOR-GUIDE.md) (DOC-03),
   [restart runbook](RUST-RESTART-RUNBOOK.md) (DOC-04).
+
+| Candidate extension | 228 | Modern >=246 | Evidence / limits |
+| --- | --- | --- | --- |
+| Stop-timeout add-on | Common unit unchanged; no new directive | Per-unit 99-file-mover-stop-timeout.conf, effective terminate required after reload | User-approved 2026-12-08; Podman implementation submitted 2026-12-10, real-manager results pending. Portable tests do not qualify managers. No vendor masking, real-host activation or watchdog-crash/core-policy qualification. |

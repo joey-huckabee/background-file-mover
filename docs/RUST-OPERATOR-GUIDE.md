@@ -1633,3 +1633,28 @@ Back-pressure does not promise a successful place across retries. Operator
 actions remain serialized on the writer; display reads use ReadStore and never
 authorize effects. Native HTTPS retains separate producer/admin TLS budgets and
 the private operator connection reservation.
+
+### Candidate stop-timeout add-on (modern systemd)
+
+The reviewed >=246 add-on selects `TimeoutStopFailureMode=terminate` in
+`file-mover.service.d/99-file-mover-stop-timeout.conf`. The 228 common unit stays
+unchanged. Use the bundle's target-manager staging and post-provision verifier
+(OFFLINE-INSTALL.md); a later vendor/site assignment must cause refusal, not a
+silent policy change. Installing that directive manually on 228 only produces
+an unknown-setting warning and cannot provide the modern policy.
+
+With KillMode=control-group and SendSIGKILL=no, a stop surviving the first
+TimeoutStopSec enters FINAL_SIGTERM and another TimeoutStopSec interval. This
+sends a second SIGTERM after a manager stop, or the first manager SIGTERM after
+a notify-only stop. The app's original shutdown deadline never resets. If the
+process survives both intervals, Result=timeout/failed does not schedule an
+automatic restart; inspect the original process/worker epoch even if MainPID=0.
+A manual start on modern is refused while leftovers remain; 228 may execute a
+contender, which must be refused by InstanceGuard before effects. Never delete
+state, kill workers or adopt the surviving epoch to force recovery.
+
+This changes stop-timeout escalation only. Genuine watchdog expiry still uses
+SIGABRT; LimitCORE=0 does not settle piped-collector privacy. Target core-policy
+approval and non-WSL watchdog-crash qualification remain required. Manager
+acceptance of the add-on is pending the pinned lab runs; no real-host activation
+is authorized by these instructions.

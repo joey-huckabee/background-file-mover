@@ -1,3 +1,5 @@
+#[cfg(feature = "nfs-qualification")]
+mod qualification_signals;
 use std::sync::{Arc, atomic::AtomicBool};
 /// User-facing commands print readable errors. Internal worker invocations keep
 /// their previous stderr bytes, since some workers' stderr is an IPC channel.
@@ -470,18 +472,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let notifications = lifecycle.notifications_from_environment();
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        #[cfg(feature = "nfs-qualification")]
+        let qualification_receiver = qualification_signals::Receiver::start(lifecycle.clone())?;
+        #[cfg(feature = "nfs-qualification")]
+        let supervise_terminate = qualification_receiver.is_none();
+        #[cfg(not(feature = "nfs-qualification"))]
+        let supervise_terminate = true;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
-                let mut terminate =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                let terminate_stop = lifecycle.clone();
-                tokio::spawn(async move {
-                    while terminate.recv().await.is_some() {
-                        terminate_stop.request_shutdown();
-                    }
-                });
+                if supervise_terminate {
+                    let mut terminate =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                    let terminate_stop = lifecycle.clone();
+                    tokio::spawn(async move {
+                        while terminate.recv().await.is_some() {
+                            terminate_stop.request_shutdown();
+                        }
+                    });
+                }
                 let signal_stop = lifecycle.clone();
                 tokio::spawn(async move {
                     while tokio::signal::ctrl_c().await.is_ok() {
