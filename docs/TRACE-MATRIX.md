@@ -74,3 +74,14 @@ Deviation 6, Out of scope 11, Open 10. L1 remains Traced 0 / Partly traced 28 /
 Backlog 31. The dated original 79-ID decision cohort is preserved independently
 of current implementation disposition; checker regressions cover that history.
 This is an R17 ledger update, not RC-23 or FR gate closure.
+
+
+## R17: shared configuration reference (R10)
+
+CFG-011 moves from Open to **Inspection**: typed numeric defaults/bounds and the
+Serde inventory generate [CONFIGURATION-REFERENCE.md](CONFIGURATION-REFERENCE.md),
+with portable drift/parser checks. [Scope and pending runtime controls](SHARED-CONFIG-DEFINITIONS.md)
+retain explicit compound safety validators. Coordinator Rust execution and both
+SLES gates are pending. Current mapped counts: **199/199** — Tested 34, Partly
+tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Prior counts above
+are dated implementation checkpoints; L1 coverage review and all FR gates remain open.
