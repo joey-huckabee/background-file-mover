@@ -88,10 +88,10 @@ CREATE TABLE allocation_intents (
     relative_path TEXT NOT NULL,
     authorization TEXT NOT NULL,
     observation TEXT NOT NULL,
-    phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 2),
+    phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),
     receipt TEXT,
     UNIQUE(job_id, kind, file_index, attempt, relative_path),
-    CHECK((phase = 0 AND receipt IS NULL) OR (phase IN (1, 2) AND receipt IS NOT NULL))
+    CHECK((phase = 0 AND receipt IS NULL) OR (phase IN (1, 2, 3) AND receipt IS NOT NULL))
 );
 CREATE INDEX allocation_pending ON allocation_intents(phase, allocation_id);
 ```
@@ -113,10 +113,17 @@ Reuse current typed identity encodings; reject unknown descriptor versions/field
 Do not overload `ClaimIntent.area` or change legacy claim/manifest wire encodings.
 All SQLite schema/row validators must verify descriptors and cross-table linkage.
 
-Phase 0 = Prepared, 1 = Receipted, 2 = Attached. A positive create/sync receipt is
+Phase 0 = Prepared, 1 = Receipted, 2 = Attached, 3 = Retiring. A positive create/sync receipt is
 committed as Receipted before effects can use the inode. Attachment atomically writes
 (or checks identical) the normal `claims`/transfer/manifest fact and marks Attached.
-Attached rows remain linked until safe history clear; no automatic journal expiry.
+Attached rows are historical allocation evidence linked until safe history clear,
+not a requirement that every allocated object exist forever. Normal source cleanup
+can legitimately remove the claim folder (`mover-fs/src/lib.rs`), and manual
+destination discard (`mover-fs/src/destination_discard.rs`) can remove staging.
+Startup must interpret Attached through the existing job/effect/removal receipts
+and recovery rules: legitimate, durably recorded removal is not corruption and
+must not recreate an object. Unexpected absence before required custody/removal
+facts still refuses. No automatic journal expiry is introduced.
 Allocation IDs advance in the preparation transaction and are never reused after
 commit, even after history clear. A retry of the same logical allocation returns
 its existing row, not another attempt or another path. Conflicting input refuses.
@@ -131,7 +138,14 @@ Writer operations:
 3. `attach_allocation`: revalidate current policy/admission, atomically install the
    normal custody intent and mark Attached. A timer deadline or cancellation does
    not erase an already-existing allocation or permit subsequent source removal.
-4. Read-only paged inspection exposes pending/uncertain allocations. Clear/cancel
+4. `begin_allocation_retirement`: for the one allowed Release path (a Receipted,
+   identity-proven empty claim area refused at attach), commit Retiring with its
+   unchanged receipt before dispatching identity-checked `rmdir`. Cancellation,
+   capacity accounting and worker exclusion retain the row until removal settles.
+   `finish_allocation_retirement` removes the row only after verified durable
+   absence and actual worker exit; sequence IDs remain consumed. Unknown commit
+   outcomes require authoritative re-read, never a guessed rollback.
+5. Read-only paged inspection exposes pending/uncertain allocations. Clear/cancel
    settlement, capacity accounting and retry discovery include unresolved allocations;
    a cancelled job cannot be declared safely clearable while allocation effects may
    still run. Keep the reservation ledger invariant from #142/#144.
@@ -165,16 +179,29 @@ children never releases custody early. No new protocol deadline is proposed.
 | Prepared, name present, no receipt | Uncertain ownership: report and refuse that allocation before any link/copy/remove/publication. Intent, UID, name and apparent emptiness do not prove identity. |
 | Receipted, matching object | Revalidate complete root/parent/object/source authority; attach idempotently if current admission permits, then use existing recovery. |
 | Receipted, object absent/changed/extra content | Refuse and preserve; do not manufacture a replacement under an old receipt. |
-| Attached, matching normal intent | Existing claim/transfer/manifest recovery and replay, without re-opening completed producer paths. |
+| Attached, matching normal intent | Existing claim/transfer/manifest recovery and replay, without re-opening completed producer paths. Consult current phase and durable removal facts; later legitimate claim-folder cleanup or destination discard is not startup corruption. |
+| Retiring, object absent | Re-establish guarded, durable absence and old-worker exit, then retire the row idempotently. The same remote-visibility caveat applies; an untrustworthy negative lookup does not suffice. |
+| Retiring, identical empty claim area | Revalidate receipt, root/parent/object identity and exclusion; repeat only identity-checked `rmdir` and required sync, then retire. |
+| Retiring, changed/nonempty/uncertain object | Refuse and preserve; never recursively remove, adopt or replace. |
 | Invalid/cross-linked/unsupported row or conflicting receipt | Corrupt/unsupported-state refusal before READY and effects; no repair-by-deletion. |
 
 A receipt is durable ownership evidence only within the existing protected local
 state, provisioned roots, identity and NFS authority assumptions. It does not solve
 stale/copied database fencing or reboot inode reuse; R03/R05/R07 remain prerequisites.
-If an attachment is rejected after a Receipted empty claim area, only the existing
-identity-checked empty `Release` policy may be proposed for safe retirement. Removal
-and its durability must settle before retiring its journal row. Never recursively
-remove content, remove an unreceipted object or erase uncertain evidence on cancel.
+The only permitted automatic allocation retirement is that Receipted, identity-
+proven empty claim area. Commit **Retiring before rmdir**; a crash between removal
+and row retirement must recover through Retiring, not the Receipted+absent refusal.
+Sync/visibility uncertainty preserves Retiring and its capacity fence. A timeout
+never proves removal or actual child exit. Never remove unreceipted objects or
+unknown/nonempty content; cancellation cannot erase uncertain evidence.
+
+If exclusive create succeeds but an object/parent/root fsync returns EIO (or a
+sync result is lost), no positive allocation receipt may be recorded: stay Prepared,
+preserve the object and fence the allocation. Report create/sync uncertainty;
+neither apparent existence nor apparent emptiness authorizes retry/adoption/Release.
+The same rule applies to each allocation class and intermediate mkdir. If later
+retirement rmdir succeeds but its sync fails, stay Retiring until durable absence
+can be established under the target guarantees; otherwise continue refusing.
 
 Proof obligations before claiming the design implemented:
 
@@ -201,10 +228,16 @@ qualified artifact when approved. Record which cells are unavailable, not passed
 | Commit applied / acknowledgement withheld | Resolve on writer, never double-allocate; a blind retry cannot bypass the journal. |
 | After Prepared, before create | Same descriptor; no second writer/worker; safe absent recovery or explicit target-visibility refusal. |
 | Create syscall pending/applied, reply withheld; death after mkdir/open but before any sync | Prepared remains; present/uncertain object fenced; producer originals unchanged. |
+| Create succeeds, any object/parent/root fsync fails EIO or its result is lost | Prepared remains fenced; no positive receipt, attach, Release or custody effect; object/source preserved. |
 | After object/parent sync, before receipt; reply corrupt/lost | Unreceipted existing object preserved/refused, never guessed ownership. |
 | Receipt transaction interrupted/applied-withheld | Either Prepared refusal or identical Receipted recovery; no mixed cross-table permission. |
 | After receipt, before/during attach commit | Reconcile identical receipt and intent; no effect until attach durability known. |
 | After attach, each existing LINK/copy/verify/publication/receipt cut | Existing custody/replay and no-clobber tests still hold; 202 only after full custody validation. |
+| Release: before/during Retiring commit; commit applied/ack lost | No rmdir before known Retiring commit; authoritative re-read chooses Receipted or Retiring, never guesses. |
+| Release: rmdir pending/applied-withheld; after rmdir before sync/row retirement | Retiring survives; matching empty area may repeat rmdir, reliable durable absence may retire; uncertain visibility/sync stays fenced. |
+| Release: retirement transaction rollback/applied-withheld; restart/replay | Idempotent completion after actual child exit; IDs never reused; no permanently fenced normal absent-object path solely from a lost retirement acknowledgement. |
+| Attached object legitimately removed by source cleanup/manual discard | Startup honors existing durable removal facts and job phase, does not flag historical allocation as corruption or reconstruct removed data. |
+| History clear of eligible Attached rows; forced rollback after child deletes | Journal/normal linkage clears in the same transaction, rollback restores all facts and consumed sequence persists; Prepared/Receipted/Retiring uncertainty blocks clear. |
 | Cancel/deadline/size-policy change at every boundary | Writer ordering, safe pending settlement, no new source removal; same UUID/paths preserved. |
 | Foreign directory/file/symlink, wrong modes, replacement inode, extra content | Refusal before effect, all foreign bytes and metadata preserved; bounded secret-safe report. |
 | Last-row corruption, stale backup, unsupported schema/descriptor, migration kill | Startup refusal before READY/effects, no file-based automatic repair; backup untouched. |
@@ -217,6 +250,16 @@ Preserve failed runs; RC-06 cannot close from a diagram, unit tests alone or one
 allocation class. A finite four-class/cut ledger is the implementation acceptance.
 
 ## Scope and decisions
+
+**OPEN user decision — how an unresolved fence ends (no default selected):**
+
+| Choice | Consequence |
+| --- | --- |
+| (a) Operator-acknowledged retirement | A separately approved operator workflow handles the object outside mover deletion. Under guards and actual worker exclusion, the writer verifies the exact fenced allocation/current scope before recording an acknowledgement and retiring the row. The mover deletes nothing and does not infer absence/ownership from acknowledgement alone; remote visibility and unfinished normal custody must still be resolved. Preserve an auditable retirement fact. Requires command/audit/recovery design and tests before implementation. |
+| (b) Permanent fencing | No acknowledgement/retirement feature. The unresolved job/scope remains blocked and consumes retained capacity/history indefinitely; cancellation or clear cannot bypass it. Document operational replacement/recovery limits and the resulting availability/capacity cost. |
+
+Neither option authorizes automatic deletion or name-based adoption. The user must
+choose; this design does not silently settle the operational recovery tradeoff.
 
 Recommended user decision: approve the intent/receipt journal and conservative
 refusal for unreceipted existing objects; approve the guarded schema-18-to-19
