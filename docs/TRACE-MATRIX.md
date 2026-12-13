@@ -74,3 +74,15 @@ Deviation 6, Out of scope 11, Open 10. L1 remains Traced 0 / Partly traced 28 /
 Backlog 31. The dated original 79-ID decision cohort is preserved independently
 of current implementation disposition; checker regressions cover that history.
 This is an R17 ledger update, not RC-23 or FR gate closure.
+
+
+## R17: R11a authored JSON corpus
+
+JSON-005 advances Open -> **Inspection** for the checked-in adversarial corpus and
+real producer/config boundary controls in [JSON-CORPUS-TIER.md](JSON-CORPUS-TIER.md).
+Runtime execution and both SLES gates are pending. Third-party conformance, fuzzing
+and ARC-008 TSan remain open. Current mapped counts: **199/199** — Tested 34,
+Partly tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Earlier
+counts are prior checkpoints, not final-candidate closure. The generated L1 roll-up
+is Traced 0 / Partly traced 29 / Backlog 30; full parent coverage is not reviewed.
+No FR gate changes.

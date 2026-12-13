@@ -208,7 +208,7 @@ this audit does not silently relabel them optional or reopen the old ballot.
 | Config-only preflight | CTL-019, CFG-007 | `--check-state` opens the Store; no standalone no-store config-only command was found in [main](../rust/crates/file-mover/src/main.rs). R09. |
 | Preserved leftovers reporting | CLN-004 | Existing refusal/cleanup is not complete operator reporting of unexpected files. R09; never adopt/delete foreign bytes. |
 | Shared option definitions/generated docs | CFG-011 | Manual config/docs and validation exist, not generated shared definitions with drift proof. R10. |
-| Independent JSON/fuzz and race-detector tiers | JSON-005, ARC-008 | Structural fixtures and Rust tests exist; no completed corpus/fuzz/TSan release tier was found in CI. R11. |
+| Independent JSON/fuzz and race-detector tiers | JSON-005, ARC-008 | R11a adds an [authored adversarial corpus tier](JSON-CORPUS-TIER.md) with real producer/config refusal controls; coordinator execution is pending. Third-party conformance, fuzz and TSan tiers remain open. R11. |
 | Manager notifications/liveness | CTL-011, CTL-012 | Notify/progress code on main; #143 combined matrix is branch-only, PARTIAL. C and non-WSL abort/target evidence remain. R01/R02/R13. |
 | MAC, shipping hardening, security-tool observation | SEC-013, SEC-014, SEC-016 | Candidate unit/permissions exist, not complete qualified labeling/path policy or exclusion freshness coverage. R12/R14. |
 

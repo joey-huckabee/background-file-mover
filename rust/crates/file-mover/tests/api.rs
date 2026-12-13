@@ -1,3 +1,6 @@
+#[path = "support/json_corpus.rs"]
+mod json_corpus;
+
 #[path = "support/config_preflight.rs"]
 mod config_preflight;
 

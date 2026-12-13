@@ -53,7 +53,7 @@ remains disabled and all release gates remain open.
 | L1-SYS-019 | None — missing L2 derivation | Backlog | Missing L2 derivation. |
 | L1-SYS-020 | None — missing L2 derivation | Backlog | Missing L2 derivation. |
 | L1-ROB-001 | L2-CTL-015, L2-ENV-003, L2-JSON-002, L2-JSON-003, L2-SEC-006 | Backlog | Full parent coverage not reviewed. |
-| L1-ROB-002 | L2-JSON-004, L2-JSON-005 | Backlog | Full parent coverage not reviewed. |
+| L1-ROB-002 | L2-JSON-004, L2-JSON-005 | Partly traced | Full parent coverage not reviewed. |
 | L1-SEC-001 | L2-NFS-002 | Partly traced | Full parent coverage not reviewed. |
 | L1-SEC-002 | L2-JOB-014, L2-NFS-006, L2-NFS-008, L2-SEC-001, L2-SEC-002 | Backlog | Full parent coverage not reviewed. |
 | L1-SEC-003 | L2-JOB-013, L2-JOB-015, L2-NFS-003, L2-SEC-012 | Partly traced | Full parent coverage not reviewed. |
@@ -80,4 +80,4 @@ remains disabled and all release gates remain open.
 | L1-SYS-034 | None — missing L2 derivation | Backlog | Missing L2 derivation. |
 | L1-SYS-035 | None — missing L2 derivation | Backlog | Missing L2 derivation. |
 
-Totals: **59 L1 requirements; Traced 0; Partly traced 28; Backlog 31.**
+Totals: **59 L1 requirements; Traced 0; Partly traced 29; Backlog 30.**
