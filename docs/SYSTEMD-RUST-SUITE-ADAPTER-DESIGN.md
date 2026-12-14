@@ -103,6 +103,10 @@ account-stdin commands unchanged. No committed operational credentials.
 ## service.log / refusal.log capture on both managers
 
 Use `StandardOutput=journal` and `StandardError=journal` on **both 228 and modern**.
+Set `SyslogLevelPrefix=no` in the owned per-test drop-in on both managers and
+verify that effective setting/profile. This disables `<N>` priority-prefix removal;
+it does not disable 228's whitespace normalization described below. The shipped
+candidate unit is unchanged.
 Do not use StandardOutput=file: on 228 (added in 236), a shell redirection wrapper,
 `journalctl -n`, `tail`, redacted excerpts or a previous run's log as a substitute
 for the actual fixture files read by Rust. MainPID remains the mover.
@@ -112,8 +116,9 @@ separate capture ledger. Record boot ID and a pre-start journal cursor. Obtain
 MainPID from the owned unit/fork evidence, including failed fast starts before GC.
 Continuously export JSON journal records after that cursor, selected by **unit,
 MainPID and invocation window**; never PID alone, never all records since boot.
-Preserve cursor order, full MESSAGE bytes and stdout/stderr records without
-pretty-print prefixes, ellipsization or redaction. Handle JSON binary byte arrays;
+Preserve cursor order, complete stored MESSAGE bytes and stdout/stderr records
+without exporter trimming, pretty-print prefixes, ellipsization or redaction.
+Stored MESSAGE is not a byte-identical copy of pre-normalization stdout on 228. Handle JSON binary byte arrays;
 invalid/unsupported encodings fail capture. Actual cursor seek is done by the
 journal API/CLI, not lexical comparison of opaque cursor strings.
 
@@ -141,16 +146,31 @@ parts or permit a split secret to disappear from a substring check. 228's stream
 scanner can split at its compiled line limit **without that metadata**. Record
 and validate the pinned profile's actual threshold/normalization behavior with a
 synthetic service-output probe, and conservatively reject possible split records.
-If splitting, trimming or unreported rate-limit loss cannot be ruled out for a
-capture, mark it incomplete and fail. Never infer completeness just because a
-suppression field is absent on 228. A source audit or planted-canary probe alone
-does not prove every later byte was captured; unresolved fidelity needs a reviewed
-capture solution before the adapter can qualify that profile, not a silent waiver.
+**Known 228 normalization:** its stream handler always applies `strstrip` to
+stdout lines. Treat leading/trailing whitespace removal as a fixed profile
+behavior, not uncertain capture loss that would reject every 228 invocation.
+Accept this normalization **only for contains-style checks** whose secret/canary
+needles are single-line, nonempty and have no leading/trailing whitespace. Register
+and validate those needles before crediting an absence check; do not trim a test's
+secret/value to make it eligible. Multiline, binary, byte-exact and whitespace-
+sensitive assertions require a separately reviewed capture solution and fail as
+unsupported here. The exporter still preserves MESSAGE exactly as stored, and
+the planted-secret positive control must fail safely on both profiles.
 
-Sources: [228 stream scan/normalization](https://github.com/systemd/systemd/blob/v228/src/journal/journald-stream.c#L357-L401),
-[228 suppression](https://github.com/systemd/systemd/blob/v228/src/journal/journald-server.c#L857-L865)
-and [modern line-break metadata](https://github.com/systemd/systemd/blob/v262/src/journal/journald-stream.c#L262-L280).
-These justify loss guards; they are not evidence that the adapter has run.
+Possible line splitting and rate-limit loss remain hard failures, including
+unreported loss that cannot be ruled out. This normalization allowance does not
+waive those guards. Never infer completeness just because a suppression field is
+absent on 228. A source audit or planted-canary probe alone does not prove that
+all later records were captured; unresolved fidelity needs a reviewed solution
+before the adapter can qualify that profile.
+
+Sources: [228 fixed trim](https://github.com/systemd/systemd/blob/v228/src/journal/journald-stream.c#L287-L295),
+[228 line splitting](https://github.com/systemd/systemd/blob/v228/src/journal/journald-stream.c#L401-L408),
+[228 priority-prefix parsing](https://github.com/systemd/systemd/blob/v228/src/journal/journald-stream.c#L247-L248),
+[228 suppression message](https://github.com/systemd/systemd/blob/v228/src/journal/journald-server.c#L943),
+[modern line-break enum](https://github.com/systemd/systemd/blob/v262/src/journal/journald-stream.c#L53-L58)
+and [modern field table](https://github.com/systemd/systemd/blob/v262/src/journal/journald-stream.c#L286-L297).
+These justify profile behavior/loss guards; they are not adapter execution evidence.
 
 **Positive log witness before absence credit:** Running service.log must contain
 the **current MainPID's real readiness line in that same file**, before any
@@ -212,8 +232,8 @@ exit nonzero; Restart=on-failure would launch unrequested competitors after thos
 expected failures. This is the narrow approved reason, not a claim that the
 existing suite contains crash/restart faults. The coordinator relayed the user
 approval on 2026-12-14; it applies only to owned lab test fixtures. Install a separate owned per-test drop-in
-with `Restart=no`, read it back and record this profile for these cases. Preserve
-all other candidate settings, including notify/stop-timeout/exclusion. This does
+with `Restart=no` and the capture-only `SyslogLevelPrefix=no` setting above;
+read them back and record this profile for these cases. Preserve all other candidate settings, including notify/stop-timeout/exclusion. This does
 not mask a vendor drop-in or alter the shipped candidate. The existing notify
 matrix separately proves Restart=on-failure/RestartSec/rate limits. This suite
 would qualify managed functional fixtures **with that documented override**, not
