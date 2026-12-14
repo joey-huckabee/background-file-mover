@@ -285,13 +285,11 @@ Sustained alone passed **5/5**, roughly **59–62 s**, previously about 70 s. At
 `1ce31068`, sustained passed **4/4 full-suite runs**; one of those full suites
 still had the separate baseline background-commit failure.
 
-The coordinator's **reported comparison tally** is sustained failures **2/2
-pre-fix**, **1/5 post-fix (only the first)**, and **0/6 baseline main/#157/#158**.
-Keep that cohort distinct from the per-head ledger: the supplied valid per-head
-list enumerates seven post-fix runs with one sustained failure, so membership of
-the reported five-run post-fix comparison cohort is unspecified. Do not silently
-pool the lists, subtract the two invalid attempts again, or replace the reported
-tally with a newly inferred acceptance total.
+The coordinator-confirmed sustained failure tally is **2/2 pre-fix**, **1/7
+post-fix (only the first)**, and **0/6 baseline main/#157/#158**. The seven valid
+post-fix full runs are `5b1be2d1` A/B/C (one failure, two passes) plus all four
+`1ce31068` runs (four passes), matching the per-head ledger. Both shared-target
+attempts remain excluded.
 
 Same-host main `8fe7435a` had the background multi-file commit failure in **2/4
 main full runs on 2026-12-14**, while that test passed alone. It is a pre-existing

@@ -519,13 +519,11 @@ Two further attempts were **invalidated by a shared Cargo target directory
 between #159 and main**. Exclude them entirely: they are neither passes nor
 failures. Do not count them as additional attempts supporting a comparison.
 
-The supplied comparison-cohort tally is sustained failures **pre-fix 2/2;
-post-fix 1/5 (only the first); baseline main/#157/#158 0/6**. Preserve it as
-reported, separately from the per-head list. That list contains seven valid
-post-fix full runs with one sustained failure; the membership of the reported
-five-run post-fix comparison cohort has not been specified. No pooled acceptance
-total is inferred from these unspecified comparison cohorts, and invalid runs
-are not subtracted from the valid list a second time.
+The coordinator-confirmed sustained failure tally is **pre-fix 2/2; post-fix
+1/7 (only the first); baseline main/#157/#158 0/6**. The seven valid post-fix
+full runs are `5b1be2d1` A/B/C (one failure, two passes) and the four `1ce31068`
+runs (four passes). This agrees with the per-head list; both invalid shared-target
+attempts remain excluded.
 
 At `5b1be2d1`, mover-store was **160/160**, mover-fs **81/81**; release startup
 **17.03 s**, retry discovery **584 ms**, queued scope **1.72 ms**, accept **80 ms**.
