@@ -240,3 +240,25 @@ behavior is acceptable only on unreleased main. No release or deployment may be
 cut from main between R04-2 and R04-4; the standing separate release/deployment
 authorization requirement also remains in force. R04-4 is not delivered here,
 and RC-06 and all FR gates remain open.
+
+
+## Current coordinator validation (2026-12-14)
+
+At reviewer-approved `0c22b3d7`, WSL validation passed fmt/clippy, mover-store
+148/148, mover-fs 81/81 and full API 172/172. These results cover the review
+corrections above. The timer-cancellation follow-up below still needs execution.
+
+Release READ_STARTUP writer validation was **17.65 s**, versus same-host main
+16.73 s (about +5.5%) and #157's 16.96 s. Retry discovery was **640 ms**, queued
+scope **1.94 ms**, and accept **123 ms**. Discovery increased from the earlier
+547–570 ms observations; the cause is **not attributed**. These measured latencies
+remain within the applicable 2 s / 10 s budgets; this is not evidence that there
+is no performance regression or that live claim throughput has been measured.
+
+The timer wrapper now normalizes a racing Store Cancelled result to Ok(None)
+before problem recording and before returning to the retry loop's warning arm.
+Producer claims still return recording_cancelled. Capacity, allocation recovery
+and uncertain effects remain errors. A unit regression checks the silent
+cancellation result and the retained error cases; the prior API checks continue
+to protect producer error codes and uncertain Release fencing. No custody,
+allocation-retirement, protocol deadline or shutdown exclusion is changed.

@@ -471,6 +471,7 @@ pub(crate) fn claim_stable(
     if refused {
         return Ok(None);
     }
+    let result = stable_claim_result(result);
     if let Err(error) = &result
         && filesystem_failure(error, diagnostic.as_deref())
         && !stop.load(std::sync::atomic::Ordering::Relaxed)
@@ -493,7 +494,18 @@ pub(crate) fn claim_stable(
             );
         }
     }
-    result.map(Some)
+    result
+}
+// Cancellation can race the timer's precheck/prepare/attach. It remains a
+// lifecycle refusal, not a missing_retry_failed warning. Allocation uncertainty
+// still returns its own error; only an actual Cancelled result is normalized.
+fn stable_claim_result(
+    result: Result<Accepted, ClaimError>,
+) -> Result<Option<Accepted>, ClaimError> {
+    match result {
+        Err(ClaimError::Store(mover_store::StoreError::Cancelled)) => Ok(None),
+        other => other.map(Some),
+    }
 }
 #[allow(clippy::too_many_arguments)]
 fn claim_file(
@@ -901,6 +913,30 @@ pub(crate) fn validate_handoff(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancelled_timer_claim_is_silent_but_capacity_and_uncertainty_still_fail() {
+        use mover_store::StoreError;
+        // The caller's Ok(None) arm is silent; Err invokes missing_retry_failed.
+        assert!(
+            stable_claim_result(Err(ClaimError::Store(StoreError::Cancelled)))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            stable_claim_result(Err(ClaimError::Store(StoreError::AdmissionFull))),
+            Err(ClaimError::Store(StoreError::AdmissionFull))
+        ));
+        assert!(matches!(
+            stable_claim_result(Err(ClaimError::Store(
+                StoreError::AllocationRecoveryRequired
+            ))),
+            Err(ClaimError::Store(StoreError::AllocationRecoveryRequired))
+        ));
+        assert!(matches!(
+            stable_claim_result(Err(ClaimError::OutcomeUncertain)),
+            Err(ClaimError::OutcomeUncertain)
+        ));
+    }
     #[test]
     fn only_storage_failures_become_job_problems() {
         use super::filesystem_failure as f;
