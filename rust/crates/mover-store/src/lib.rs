@@ -49,6 +49,8 @@ mod operators;
 pub mod read;
 mod retention;
 mod source_ownership;
+mod writer_queue;
+pub use writer_queue::ClaimTurn;
 pub use missing_resets::{MissingResetAudit, MissingResetReceipt, MissingResetRequest};
 pub use operators::{ResumeAudit, ResumeReceipt, ResumeRequest};
 pub use retention::RetentionSnapshot;
@@ -323,7 +325,7 @@ fn status_in(tx: &rusqlite::Transaction<'_>, job_id: i64) -> Result<Option<JobSt
 /// Dedicated connection owner. Queue capacity bounds admitted commands, not
 /// external request allocation. Never call blocking methods on Tokio's executor.
 pub struct Store {
-    commands: mpsc::SyncSender<Command>,
+    commands: writer_queue::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
     listener: ChangeListener,
     hints: Arc<std::sync::atomic::AtomicUsize>,
@@ -493,8 +495,14 @@ impl Store {
     pub fn set_change_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(listener));
     }
+    /// Reserve fair SQLite-owner access for the serialized runtime claim loop.
+    /// All calls on this thread use the claim lane until the guard is dropped.
+    /// Do not use from delivery, discovery workers or external request threads.
+    pub fn claim_turn(&self) -> ClaimTurn {
+        ClaimTurn::enter()
+    }
     fn start(path: PathBuf, read_only: bool, history_clear: bool) -> Result<Self> {
-        let (commands, receiver) = mpsc::sync_channel(32);
+        let (commands, mut receiver) = writer_queue::channel();
         let listener: ChangeListener = Arc::new(std::sync::Mutex::new(None));
         let worker_listener = listener.clone();
         let (startup, ready) = mpsc::sync_channel(1);
@@ -518,7 +526,7 @@ impl Store {
                         return;
                     }
                 };
-                while let Ok(command) = liveness::receive(&receiver) {
+                while let Ok(command) = receiver.receive() {
                     liveness::pulse();
                     match command {
                         Command::Run(operation) => {
@@ -834,7 +842,7 @@ impl Store {
 }
 impl Drop for Store {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Stop);
+        let _ = self.commands.send_in(Command::Stop, false);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

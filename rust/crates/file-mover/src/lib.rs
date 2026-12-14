@@ -973,6 +973,10 @@ impl Worker {
                 // producer claims (serialized); a due pass also runs after every
                 // request, so steady traffic cannot starve it.
                 let _exit = receiver.exit_guard();
+                // Source claim/timer steps must not queue behind a wave of
+                // destination allocation commits. The writer alternates lanes;
+                // no claim pass owns the writer across filesystem work.
+                let _writer_turn = store.claim_turn();
                 mover_store::liveness::install(claim_progress);
                 mover_store::liveness::install_secondary(timer_progress);
                 let mut retry = missing_retry::Retry::new(settle);

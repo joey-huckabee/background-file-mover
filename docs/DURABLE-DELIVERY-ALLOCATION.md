@@ -159,6 +159,8 @@ Run production and qualification builds separately (and debug/release as needed)
 ```sh
 cargo test --manifest-path rust/Cargo.toml -p mover-store --lib tests::destination_allocations -- --nocapture
 cargo test --manifest-path rust/Cargo.toml -p file-mover --lib delivery_worker::allocation -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib writer_scheduling -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib writer_queue -- --nocapture
 cargo build --manifest-path rust/Cargo.toml -p file-mover
 FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api destination_allocations -- --nocapture
 cargo build --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification
@@ -190,9 +192,56 @@ the writer before the next command. This rules out direct exclusion by that
 mutex, but does not prove acceptable throughput: a single-file flat recording
 adds six allocation commits before its normal transfer fact and two before its
 manifest fact, with filesystem syncs between them. Those writes compete with
-producer/timer claims and can delay commitment. No scheduler or deadline change
-is justified by the two failures alone; their cause remains unassigned pending
-repeat/load evidence. The new capacity changes do not claim to fix either timeout.
+producer/timer claims and can delay commitment. The capacity corrections alone
+do not claim to fix either timeout.
+
+### Writer contention correction (execution pending)
+
+Coordinator follow-up at `b471812e`: sustained load failed in **both** full API
+runs with four test threads, while passing 6/6 alone (about 70 s each). The other
+full-run timeout was current-size commitment in one run and nested empty delivery
+with source-space sampling in the other. #157/#158 full suites passed, including
+172/172 twice on #158. This is a load regression, not accepted flaky evidence.
+
+The old single 32-command FIFO gave no source-claim reservation. Each Store call
+from the serialized claim thread rejoined the queue behind already admitted
+ordinary work; its multi-call Observe/Prepare/Receipt/Attach/Apply sequence paid
+that delay repeatedly. Destination journal commands added durable commits to
+that competing stream. The per-job mutex was not the writer lock, but removing
+it alone would not remove those repeated FIFO waits (and would reintroduce shared
+mkdir races). No individual SQLite/fsync stall can be preempted by scheduling.
+
+The correction preserves all prepare/receipt/normal-attachment transactions and
+the per-job layout mutex. The same SQLite owner now has two bounded lanes:
+31 ordinary commands plus one reserved source-claim command, still **32 queued
+commands total**. Only the actual `mover-local-claim` dispatcher enters a scoped,
+thread-local claim turn, covering both producer claims and timer passes (including
+paged discovery). Delivery/admin/read/advisory replay work stays ordinary. No
+external producer can select a lane. Both lanes remain FIFO internally; when
+both have work the owner alternates commands, never drains a lane first. Thus
+an admitted claim waits for the current operation plus at most one ordinary
+operation, and a waiting ordinary command gets service between claim commands.
+The ordinary lane still has its own queued predecessors. The existing claim-loop
+producer/timer alternation, child budget and pass-end idle discovery stay intact.
+
+A coalesced wake channel retains the real owner's liveness-aware idle receive;
+it carries no commands and adds no polling when the watchdog is off. Closure
+still disconnects pending callers. Advisory replay hints retain nonblocking
+queue-full refusal and their five-permit limit, using only the ordinary lane.
+The claim scope cannot move to another thread and restores its predecessor on
+nested exit or unwind. It conveys no SQL/effect authority and owns no writer
+lock during child or filesystem waits.
+
+The new deterministic regression drives the **actual Store owner**: hold one
+owner command, fill all 31 ordinary slots with real autocommit SQLite writes,
+then enqueue a real scoped Store::call from a claim thread. It requires the
+claim to run before that backlog, replenishes waiting claim work, and checks
+alternation plus the exact persisted row order. The old FIFO drain ordering
+fails that assertion. Additional controls cover scope restoration, nonblocking
+hint refusal with a full ordinary lane, reserved admission, wakeup and receiver
+closure. These controls are authored; execution and the required full-suite
+2x / logging-OFF sustained 5x remain pending. No deadline/assertion is relaxed,
+and no wall-time acceptance is claimed from a deterministic queue-order test.
 
 [R04-2's last measurements](DURABLE-CLAIM-ALLOCATION.md) were startup 17.65 s
 versus same-host main 16.73 s; discovery 640 ms, scope 1.94 ms, accept 123 ms,

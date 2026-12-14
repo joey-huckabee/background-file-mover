@@ -162,3 +162,11 @@ pending; these are not qualified cells or an RC-06 closure. R04-4 reconciliation
 R04-5 operator acknowledgement and R04-6 exact-artifact/target evidence remain.
 Pending rows still fence startup, and the no-release/deployment interim rule
 remains. No L2 disposition/count or FR gate is changed by this ledger entry.
+
+R04-3 writer-contention correction (PR #159, execution pending): the serialized
+claim dispatcher now uses reserved, alternating SQLite-owner access alongside
+ordinary delivery/admin commands. The authored actual-owner regression fills the
+ordinary lane, verifies claim admission/order and ordinary progress with real
+commits. See [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending).
+No requirement disposition or release gate changes; full-suite/load repeats,
+SLES modes and review remain required.
