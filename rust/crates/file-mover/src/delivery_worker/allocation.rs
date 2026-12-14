@@ -226,9 +226,16 @@ impl Session {
                     return Err("allocation scope mismatch".into());
                 }
                 let _timing = span("allocation_prepare_owner", obs.job_id, obs.file_index, 0);
-                let record = store
-                    .prepare_destination_allocation(auth, obs, mover_fs::allocation::checkpoint)
-                    .map_err(store_error)?;
+                let record = if self.recovery {
+                    store.resume_destination_allocation(auth, obs, mover_fs::allocation::checkpoint)
+                } else {
+                    store.prepare_destination_allocation(
+                        auth,
+                        obs,
+                        mover_fs::allocation::checkpoint,
+                    )
+                }
+                .map_err(store_error)?;
                 self.allocations.push(record.clone());
                 Some(record)
             }
@@ -240,7 +247,12 @@ impl Session {
                     .iter()
                     .position(|r| *r == record)
                     .ok_or("allocation receipt has no current preparation")?;
-                if record.authorization != auth || !scope.allows(&record.observation) {
+                let authorized = record.authorization == auth
+                    || self.recovery
+                        && record.authorization.instance_id == auth.instance_id
+                        && record.authorization.binding == auth.binding
+                        && record.authorization.scope_pin == auth.scope_pin;
+                if !authorized || !scope.allows(&record.observation) {
                     return Err("allocation receipt scope mismatch".into());
                 }
                 let _timing = span(
@@ -331,6 +343,7 @@ impl From<mover_store::KnownAllocationDirectory> for KnownDirectory {
 pub(super) struct ChildSink<'a> {
     pub(super) channel: &'a mut UnixStream,
     pub(super) sequence: u64,
+    pub(super) recovery: bool,
     pub(super) authorization: AllocationAuthorization,
     pub(super) known_directories: Vec<KnownDirectory>,
     pub(super) chain: Option<chain::ChildChain>,
@@ -372,6 +385,12 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
     fn receipts_deferred(&self) -> bool {
         self.chain.is_some()
     }
+    fn resuming(&self) -> bool {
+        self.recovery
+    }
+    fn replaying(&self, record: &AllocationRecord) -> bool {
+        self.recovery && record.authorization.worker_epoch != self.authorization.worker_epoch
+    }
     fn prepare(&mut self, obs: &AllocationObservation) -> Result<AllocationRecord> {
         if let Some(chain) = &self.chain {
             return chain.prepare(obs);
@@ -382,12 +401,21 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
                 observation: obs.encode()?,
             })?
             .ok_or("missing prepared allocation")?;
-        if record.authorization != self.authorization
-            || record.observation != *obs
-            || record.phase != AllocationPhase::Prepared
-            || record.receipt.is_some()
-            || record.id <= 0
-        {
+        let authorized = record.authorization == self.authorization
+            || self.recovery
+                && record.authorization.instance_id == self.authorization.instance_id
+                && record.authorization.binding == self.authorization.binding
+                && record.authorization.scope_pin == self.authorization.scope_pin;
+        let observation = if self.recovery {
+            mover_store::allocations::same_allocation_scope(&record.observation, obs)
+        } else {
+            record.observation == *obs
+        };
+        let phase = record.phase == AllocationPhase::Prepared && record.receipt.is_none()
+            || self.recovery
+                && record.phase == AllocationPhase::Receipted
+                && record.receipt.is_some();
+        if !authorized || !observation || !phase || record.id <= 0 {
             return Err("allocation acknowledgement authority mismatch".into());
         }
         Ok(record)

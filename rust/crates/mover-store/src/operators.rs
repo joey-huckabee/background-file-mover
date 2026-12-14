@@ -54,6 +54,9 @@ impl Store {
             }
             let job = load(&tx,id)?.ok_or(StoreError::NotFound)?;
             if super::cancellations::requested(&tx,id)? {return Err(StoreError::Cancelled);}
+            if allocations::unresolved(&tx,id)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
             if job.recording.handoff()!=mover_core::Handoff::Ready202 || job.recording.is_committed() {return Err(StoreError::ReviewConflict);}
             let current_epoch = epoch(&tx,id)?;
             if current_epoch>=64 {return Err(StoreError::AuditFull);}

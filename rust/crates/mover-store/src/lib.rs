@@ -111,8 +111,9 @@ impl fmt::Display for StoreError {
             Self::AllocationRecoveryRequired => write!(
                 f,
                 concat!(
-                    "AllocationRecoveryRequired: allocation journal is fenced pending recovery ",
-                    "integration; preserve all state and objects; no automatic adoption or deletion"
+                    "AllocationRecoveryRequired: this job has a fenced allocation; ",
+                    "inspect pending allocations and preserve all state and objects; ",
+                    "no automatic adoption or deletion"
                 )
             ),
             Self::Cancelled => write!(
@@ -608,6 +609,16 @@ impl Store {
         let context = context.clone();
         self.call(move |db| db.accept_guarded(&submission, &context, admission))
     }
+    /// Current job plus its allocation effect gate in the same owner command.
+    /// Read/replay/status use get(); actors use this before starting new effects.
+    pub fn get_for_effect(&self, job_id: i64) -> Result<Option<Accepted>> {
+        self.call(move |db| {
+            if allocations::unresolved(&db.connection, job_id)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
+            load(&db.connection, job_id)
+        })
+    }
     pub fn get(&self, job_id: i64) -> Result<Option<Accepted>> {
         self.call(move |db| load(&db.connection, job_id))
     }
@@ -812,6 +823,18 @@ impl Store {
         self.call(move |db| {
             if now < 0 {
                 return Err(StoreError::InvalidContext);
+            }
+            if allocations::unresolved(&db.connection, id)? {
+                // A failed create/attachment is now fenced, not a timer retry.
+                // Preserve its existing detailed problem; do not hide it in an
+                // indefinitely Retrying view after candidate filtering stops it.
+                db.connection.execute(
+                    "INSERT INTO delivery_failures VALUES(?1,3,?2,'delivery_requires_review') \
+                     ON CONFLICT(job_id) DO UPDATE SET failures=3, \
+                     retry_after=excluded.retry_after,code=excluded.code",
+                    params![id, now],
+                )?;
+                return Ok(());
             }
             let [first, second, third] = kind.delays().map(|delay| now.saturating_add(delay));
             // One atomic statement persists count, classification and absolute deadline.
@@ -1127,6 +1150,10 @@ struct Database {
     connection: Connection,
     limits: Option<(u64, u64)>,
     history_clear: bool,
+    /// Allocation IDs already present on this owner startup. Normal create
+    /// callers cannot bypass those unresolved rows; only startup reconciliation
+    /// can continue their exact guarded descriptors.
+    allocation_cutoff: i64,
     /// Destination reservations for attempts in flight, by (job, file):
     /// checked and taken in one store step, cleared when the attempt is saved
     /// or released. In memory only.
@@ -1140,6 +1167,17 @@ impl Database {
             .filter(|(k, _)| Some(**k) != except)
             .map(|(_, (size, _))| u128::from(*size))
             .sum()
+    }
+    fn boot_allocation_fenced(&self, job: i64) -> Result<bool> {
+        if self.allocation_cutoff == 0 {
+            return Ok(false);
+        }
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM allocation_intents \
+             WHERE job_id=?1 AND allocation_id<=?2 AND phase IN (0,1,3))",
+            params![job, self.allocation_cutoff],
+            |r| r.get(0),
+        )?)
     }
     fn open(path: &Path, read_only: bool) -> Result<Self> {
         Self::open_mode(path, read_only, false)
@@ -1185,7 +1223,6 @@ impl Database {
             // load_records validates identities AND all typed file state in one
             // pass. Keep it before writable settings, as identity refusal was.
             validate_contents(&connection, SCHEMA_VERSION)?;
-            allocations::require_inactive(&connection)?;
         }
         if !read_only {
             connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -1220,9 +1257,16 @@ impl Database {
         if fresh {
             validate_contents(&connection, SCHEMA_VERSION)?;
         }
+        let allocation_cutoff = connection.query_row(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM allocation_intents WHERE phase IN (0,1,3)) \
+             THEN next_id-1 ELSE 0 END FROM allocation_sequence WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(Self {
             path: path.to_owned(),
             connection,
+            allocation_cutoff,
             limits: None,
             pending: Default::default(),
             next_reservation: 0,
@@ -1931,7 +1975,15 @@ fn load_manifest(c: &Connection, id: i64) -> Result<Option<ManifestRecord>> {
 }
 /// Jobs ready for delivery at `?1`: fully claimed, not cancelled or being
 /// cancelled, not committed, under the failure budget and past any retry time.
-const DELIVERY_CANDIDATES: &str = "FROM jobs j LEFT JOIN manifests m ON m.job_id=j.job_id LEFT JOIN delivery_failures d ON d.job_id=j.job_id WHERE NOT EXISTS(SELECT 1 FROM cancellations x WHERE x.job_id=j.job_id) AND j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) AND coalesce(m.phase,0)<4 AND coalesce(d.failures,0)<3 AND coalesce(d.retry_after,0)<=?1";
+const DELIVERY_CANDIDATES: &str = concat!(
+    "FROM jobs j LEFT JOIN manifests m ON m.job_id=j.job_id ",
+    "LEFT JOIN delivery_failures d ON d.job_id=j.job_id ",
+    "WHERE NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=j.job_id ",
+    "AND a.phase IN (0,1,3)) ",
+    "AND NOT EXISTS(SELECT 1 FROM cancellations x WHERE x.job_id=j.job_id) ",
+    "AND j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) ",
+    "AND coalesce(m.phase,0)<4 AND coalesce(d.failures,0)<3 AND coalesce(d.retry_after,0)<=?1"
+);
 /// A destination capacity reservation for one attempt (see
 /// `Store::transfer_capacity`). Dropping it releases the reservation unless the
 /// attempt was saved; a newer reservation of the same file is never released

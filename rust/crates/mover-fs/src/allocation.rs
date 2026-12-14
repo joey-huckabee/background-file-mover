@@ -1,4 +1,5 @@
 //! One-object destination creates. The journal lives in the coordinator, not here.
+pub mod recovery;
 use super::*;
 use mover_store::allocations::{
     AllocationBoundary, AllocationKind, AllocationObservation, AllocationPhase, AllocationReceipt,
@@ -15,6 +16,14 @@ pub trait AllocationSink {
         Ok(())
     }
     fn receipts_deferred(&self) -> bool {
+        false
+    }
+    /// Only the pre-READY reconciliation session may reuse a positive receipt.
+    fn resuming(&self) -> bool {
+        false
+    }
+    /// Repeating an old Prepared descriptor requires reliable local absence.
+    fn replaying(&self, _: &AllocationRecord) -> bool {
         false
     }
     fn prepare(
@@ -222,13 +231,62 @@ pub(super) fn create(
     let observed_path = path_snapshot(t, root, parent, &namespace, &observation)?;
     sink.begin_chain(t, &observation)?;
     let prepared = sink.prepare(&observation)?;
-    if prepared.observation != observation
-        || prepared.phase != AllocationPhase::Prepared
-        || prepared.receipt.is_some()
-        || prepared.id <= 0
-    {
+    let same_scope = if sink.resuming() {
+        mover_store::allocations::same_allocation_scope(&prepared.observation, &observation)
+    } else {
+        prepared.observation == observation
+    };
+    if !same_scope || prepared.id <= 0 {
         return Err("invalid allocation permission".into());
     }
+    if sink.resuming() && prepared.phase == AllocationPhase::Receipted {
+        let receipt = prepared
+            .receipt
+            .as_ref()
+            .ok_or("missing recovery receipt")?;
+        if receipt.allocation_id != prepared.id
+            || !receipt.synced
+            || receipt.descriptor_sha256
+                != allocation_digest(&prepared.authorization, &prepared.observation)?
+        {
+            return Err("invalid recovery receipt".into());
+        }
+        let fd = fs::openat(
+            parent,
+            name,
+            if directory { DIRECTORY } else { FILE },
+            Mode::empty(),
+        )?;
+        let actual = if directory {
+            owned_directory(&fd, true)?
+        } else {
+            source(&fd)?
+        };
+        if (actual.device, actual.inode, actual.uid)
+            != (
+                receipt.object.device,
+                receipt.object.inode,
+                receipt.object.uid,
+            )
+            || !directory && actual != receipt.object
+            || fs::fstat(&fd)?.st_mode & 0o7777 != receipt.mode
+        {
+            return Err("recovery object changed".into());
+        }
+        if path_snapshot(t, root, parent, &namespace, &prepared.observation)? != observed_path {
+            return Err(ClaimError::ObservationChanged.into());
+        }
+        return Ok(fd);
+    }
+    if prepared.phase != AllocationPhase::Prepared || prepared.receipt.is_some() {
+        return Err("invalid allocation permission".into());
+    }
+    if sink.replaying(&prepared) && fs::fstatfs(root)?.f_type == 0x6969 {
+        return Err("remote exclusive absence is not established".into());
+    }
+    // The original committed descriptor remains the digest authority after
+    // restart; mutable directory metadata must not rewrite that descriptor.
+    let observation = prepared.observation.clone();
     let before_create = (|| -> AllocationResult<()> {
         qualification_pause(allocation_checkpoint(
             kind,

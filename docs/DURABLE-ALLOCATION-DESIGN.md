@@ -308,3 +308,17 @@ full-group validation; old O1-only binaries refuse them. SQL schema stays 19.
 The existing per-object protocol remains the bounded fallback and guarded CLI
 path. #160 must incorporate this group refusal on rebase; this amendment does
 not authorize replay, automatic orphan cleanup or release of the interim hold.
+
+## R04-4 implementation scope (2026-12-14)
+
+[DURABLE-ALLOCATION-RECOVERY.md](DURABLE-ALLOCATION-RECOVERY.md) records the
+new authored startup/per-job-fence and paged-inspection implementation and its
+pending validation. The recovery table above remains the safety envelope, not
+proof that every permitted operation is implemented/qualified. Following the
+coordinator's explicit “never delete/adopt” boundary, this slice does **not**
+repeat rmdir for a present Retiring area, even when its empty identity matches;
+it preserves/fences it for operator resolution (R04-5). Local durable absence
+may retire metadata after fresh exclusion/rechecks/sync; an NFS negative lookup
+cannot. Positive receipted objects may resume normal attachment; this is not
+name-based adoption. Invalid metadata still refuses startup globally. No user
+release gate, target qualification or production enablement is closed here.

@@ -626,7 +626,7 @@ pub fn transfer_one_with_guard(
     id: i64,
     source_lock: &LocalClaimLock,
 ) -> TransferResult<Transfer> {
-    let job = store.get(id)?.ok_or("unknown job")?;
+    let job = store.get_for_effect(id)?.ok_or("unknown job")?;
     if job.recording.submission().files().len() != 1 {
         return Err("use recording delivery for multi-file jobs".into());
     }

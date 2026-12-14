@@ -1,5 +1,11 @@
 # R04-2: durable claim allocation
 
+**Successor:** [R04-4 allocation recovery](DURABLE-ALLOCATION-RECOVERY.md) authors
+per-job fencing/reconciliation and guarded inspection. Pending validation/review;
+on its validated merge it supersedes this increment's temporary whole-daemon
+pending-journal refusal. The historical cells/results below remain predecessor
+evidence, not execution of the new recovery path.
+
 Implements the claim-private class from the user-approved
 [allocation design](DURABLE-ALLOCATION-DESIGN.md), following
 [schema foundation R04-1](DURABLE-ALLOCATION-SCHEMA.md). No schema change, new

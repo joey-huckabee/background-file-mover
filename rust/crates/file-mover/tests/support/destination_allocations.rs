@@ -55,7 +55,7 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
         if let Ok(guard) = mover_fs::InstanceGuard::for_database(
             f.root.join("state/jobs.sqlite").to_str().unwrap(),
         ) {
-            // Read-only inspection permits pending rows; current startup does not.
+            // Read-only inspection preserves pending rows before cold reconciliation.
             let state =
                 mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
             assert_eq!(state.summary().retained_jobs, 1);
@@ -185,20 +185,22 @@ fn destination_allocation_crash_cells_preserve_custody_and_fence_unattached_obje
                     "payload used before normal receipt: {point}"
                 );
             }
-            let recoverable = boundary == "attached"
-                || (boundary == "prepare_before_commit"
-                    && matches!(class, "directory" | "manifest" | "layout_file_staging"));
+            let recoverable = !matches!(boundary, "created" | "receipt_before_commit");
             if recoverable {
                 f.start();
                 wait_manifest(&f, "1");
                 assert_eq!(f.post(&input).0, 202);
                 f.stop();
             } else {
-                assert!(
-                    refused_start(&f.root.join("config.json"))
-                        .contains("AllocationRecoveryRequired"),
-                    "{point}"
+                claim_allocations::start_fenced(&mut f);
+                f.start();
+                assert_eq!(
+                    f.post(&input).0,
+                    202,
+                    "established source handoff replays: {point}"
                 );
+                assert!(!f.destination("1", "COMMITTED.json").exists());
+                f.stop();
                 let stage = if multi {
                     ".staging/1/1.part"
                 } else {
@@ -271,9 +273,7 @@ fn destination_sync_failure_fences_without_copy_and_production_ignores_selectors
                 v["details"]["condition"] == "ReviewRequired"
             });
             f.stop();
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
-            );
+            claim_allocations::start_fenced(&mut f);
             assert!(!f.destination("1", "COMMITTED.json").exists());
             if class == "manifest" {
                 assert_eq!(
