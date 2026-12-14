@@ -517,14 +517,20 @@ mod tests {
         let backup = StateInspection::open(f.path("snapshot/state.sqlite")).unwrap();
         assert_eq!(backup.summary().schema_version, 18);
         assert_eq!(state.summary().instance_id, backup.summary().instance_id);
-        assert_eq!(state.summary().retained_jobs, backup.summary().retained_jobs);
+        assert_eq!(
+            state.summary().retained_jobs,
+            backup.summary().retained_jobs
+        );
     }
     #[test]
     #[ignore = "requires an audited schema-18 predecessor executable"]
     fn schema_eighteen_executable_refuses_nineteen_without_state_changes() {
         if !prerequisites::ready(
             "backup::tests::schema_eighteen_executable_refuses_nineteen_without_state_changes",
-            &["FILE_MOVER_TEST_EXECUTABLE", "FILE_MOVER_SCHEMA18_EXECUTABLE"],
+            &[
+                "FILE_MOVER_TEST_EXECUTABLE",
+                "FILE_MOVER_SCHEMA18_EXECUTABLE",
+            ],
         ) {
             return;
         }
@@ -534,16 +540,22 @@ mod tests {
         assert!(migrated.status.success(), "{migrated:?}");
         let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
         assert_eq!(state.summary().schema_version, 19);
-        state.snapshot_into(&f.path("schema-nineteen.sqlite")).unwrap();
-        let old = std::process::Command::new(
-            std::env::var("FILE_MOVER_SCHEMA18_EXECUTABLE").unwrap(),
-        )
-        .args(["--check-state", &f.path("config.json")])
-        .output()
-        .unwrap();
-        assert!(!old.status.success(), "schema-18 artifact accepted schema 19");
+        state
+            .snapshot_into(&f.path("schema-nineteen.sqlite"))
+            .unwrap();
+        let old =
+            std::process::Command::new(std::env::var("FILE_MOVER_SCHEMA18_EXECUTABLE").unwrap())
+                .args(["--check-state", &f.path("config.json")])
+                .output()
+                .unwrap();
+        assert!(
+            !old.status.success(),
+            "schema-18 artifact accepted schema 19"
+        );
         assert!(String::from_utf8_lossy(&old.stderr).contains("UnsupportedSchema"));
-        state.verify_snapshot(f.path("schema-nineteen.sqlite")).unwrap();
+        state
+            .verify_snapshot(f.path("schema-nineteen.sqlite"))
+            .unwrap();
     }
     #[test]
     fn migration_cli_requires_fresh_verified_backup_and_ignores_fault_controls_in_production() {

@@ -182,6 +182,9 @@ impl Detail {
                 }
                 mover_store::StoreError::InvalidContext => ("store_invalid_context", None),
                 mover_store::StoreError::CorruptState => ("store_corrupt_state", None),
+                mover_store::StoreError::AllocationRecoveryRequired => {
+                    ("store_allocation_recovery_required", None)
+                }
                 mover_store::StoreError::SourceReserved => ("store_source_reserved", None),
                 mover_store::StoreError::SourceRootChanged => ("store_source_root_changed", None),
                 mover_store::StoreError::SourceEnrollmentRequired => {

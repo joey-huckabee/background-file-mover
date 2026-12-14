@@ -3435,21 +3435,19 @@ fn schema_twelve_requires_the_guarded_receipt_upgrade() {
     drop(s);
     // Reconstruct a schema-12 database: same rows, no receipt tables.
     let c = Connection::open(f.db()).unwrap();
-    c.execute_batch(
-        concat!(
-            "DROP TABLE allocation_intents;",
-            "DROP TABLE allocation_sequence;",
-            "DROP TABLE source_cleanups;",
-            "DROP TABLE destination_deletion_targets;",
-            "DROP TABLE deletion_targets;",
-            "DROP TABLE deletion_passes;",
-            "DROP TABLE cancellations;",
-            "DROP TABLE job_problems;",
-            "DROP TABLE retry_outcomes;",
-            "DROP TABLE retry_contexts;",
-            "PRAGMA user_version=12;",
-        ),
-    )
+    c.execute_batch(concat!(
+        "DROP TABLE allocation_intents;",
+        "DROP TABLE allocation_sequence;",
+        "DROP TABLE source_cleanups;",
+        "DROP TABLE destination_deletion_targets;",
+        "DROP TABLE deletion_targets;",
+        "DROP TABLE deletion_passes;",
+        "DROP TABLE cancellations;",
+        "DROP TABLE job_problems;",
+        "DROP TABLE retry_outcomes;",
+        "DROP TABLE retry_contexts;",
+        "PRAGMA user_version=12;",
+    ))
     .unwrap();
     drop(c);
     assert!(matches!(
@@ -3511,21 +3509,19 @@ fn schema_twelve_requires_the_guarded_receipt_upgrade() {
     // A fault before commit leaves schema 12 intact.
     drop(s);
     let c = Connection::open(f.db()).unwrap();
-    c.execute_batch(
-        concat!(
-            "DROP TABLE allocation_intents;",
-            "DROP TABLE allocation_sequence;",
-            "DROP TABLE source_cleanups;",
-            "DROP TABLE destination_deletion_targets;",
-            "DROP TABLE deletion_targets;",
-            "DROP TABLE deletion_passes;",
-            "DROP TABLE cancellations;",
-            "DROP TABLE job_problems;",
-            "DROP TABLE retry_outcomes;",
-            "DROP TABLE retry_contexts;",
-            "PRAGMA user_version=12;",
-        ),
-    )
+    c.execute_batch(concat!(
+        "DROP TABLE allocation_intents;",
+        "DROP TABLE allocation_sequence;",
+        "DROP TABLE source_cleanups;",
+        "DROP TABLE destination_deletion_targets;",
+        "DROP TABLE deletion_targets;",
+        "DROP TABLE deletion_passes;",
+        "DROP TABLE cancellations;",
+        "DROP TABLE job_problems;",
+        "DROP TABLE retry_outcomes;",
+        "DROP TABLE retry_contexts;",
+        "PRAGMA user_version=12;",
+    ))
     .unwrap();
     drop(c);
     let state = StateInspection::open(f.db()).unwrap();
@@ -4582,17 +4578,15 @@ fn schema_fifteen_requires_the_guarded_deletion_upgrade_and_snapshots_cover_it()
     assert!(state.verify_snapshot(&backup).is_err());
     drop(state);
     let c = Connection::open(f.db()).unwrap();
-    c.execute_batch(
-        concat!(
-            "DROP TABLE allocation_intents;",
-            "DROP TABLE allocation_sequence;",
-            "DROP TABLE source_cleanups;",
-            "DROP TABLE destination_deletion_targets;",
-            "DROP TABLE deletion_targets;",
-            "DROP TABLE deletion_passes;",
-            "PRAGMA user_version=15;",
-        ),
-    )
+    c.execute_batch(concat!(
+        "DROP TABLE allocation_intents;",
+        "DROP TABLE allocation_sequence;",
+        "DROP TABLE source_cleanups;",
+        "DROP TABLE destination_deletion_targets;",
+        "DROP TABLE deletion_targets;",
+        "DROP TABLE deletion_passes;",
+        "PRAGMA user_version=15;",
+    ))
     .unwrap();
     drop(c);
     assert!(matches!(

@@ -1,8 +1,8 @@
 //! R04-1 uses SQL only to construct journal fixtures: no product allocation API yet.
 use super::*;
 use crate::allocations::{
-    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
-    AllocationReceipt,
+    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationReceipt,
+    allocation_digest,
 };
 
 fn object(inode: u64) -> ObjectIdentity {
