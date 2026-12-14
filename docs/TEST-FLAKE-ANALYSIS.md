@@ -206,6 +206,73 @@ availability issue solved. Gate-only timing/performance/isolation assertions
 must retain their intended bounds; a configurable local **functional harness**
 wait scale should never alter service protocol deadlines or release criteria.
 
+### 2026-12-14 local observation: stop command fails after load
+
+Coordinator WSL-namespace debug repetitions of the mixed-load test: **14 passed,
+1 failed out of 15**. The failure was at `Fixture::stop`'s `--stop` command-success
+assertion (`tls_listener/mod.rs:307` in that run), after the load waves. No client
+load diagnostic was reported with this failure. The failing stop command's exit
+status/output and service liveness were not captured then; its cause is open.
+The coordinator's fmt fix is 23bfa921; no new runtime passing result is credited
+for the additional stop diagnostics below.
+
+This is distinct from the **2026-12-13 CI admitted-client ECONNRESET** observation
+above. Neither symptom explains the other, and the local 14/15 result is not a
+reproduction or fix of that CI reset. Do not combine them into one failure rate
+or relax the load/stop assertions to obtain a pass.
+
+### Mixed TLS load: failure-only client instrumentation (2026-12-14)
+
+The mixed-load test now keeps at most 26 scalar rows: four waves of six clients,
+plus wave 4 indices 0/1 for the full/oversize body checks. On a parent test failure,
+`MIXED_TLS_FAILURE` records wave/index, TLS version, phase reached
+(setup/connect/handshake/write/read), elapsed milliseconds, outcome, I/O error kind
+and optional HTTP status. Completed-client elapsed time stops at completion;
+pending clients show their elapsed time at the failure snapshot. It prints nothing
+on a successful run, avoiding always-on logging that can mask timing failures.
+
+The helper preserves the original implicit handshake in `write_all`; it adds no
+separate handshake round trip. A failure there is classified from rustls's
+handshake state. Existing timeout errors still panic via the same client helper,
+and expected refusal clients still use the same assertions. Error text, request/
+response bodies, keys/certificates, cookies, tokens and credential paths are never
+stored in the rows. Mutex guards do not span socket I/O; poisoned records and
+failed diagnostic writes are handled without panicking in Drop.
+
+No existing operator endpoint exposes server-side TLS admission counters, so the
+failure record says `server_admission_counters=not_exposed_by_existing_operator_api`
+rather than adding product metrics or another timed network operation. This is
+instrumentation, not a reset-cause diagnosis or product fix. The two-second health
+bound, client timeouts, four/six load shape, exact TLS/HTTP outcomes, 64 KiB limits,
+commit and measured payload assertions remain unchanged. The initial local
+repetitions above are retained as observations, not a fix. Four deterministic
+helper tests cover client redaction/kind/phase, implicit-handshake classification
+and the stop-excerpt redaction/bounds. New stop-diagnostic execution and both SLES
+modes remain pending; no passing run is claimed for this revision.
+
+### Fixture stop failure diagnostics (2026-12-14)
+
+`Fixture::stop` now keeps its existing command/service-exit/deadline assertions,
+with a `TLS_STOP_FAILURE` record embedded directly in their panic message. This
+does not depend on the client recorder's Drop output being present in a captured
+failure excerpt. The client recorder writes raw stderr; the supplied local
+excerpt is insufficient to establish why its rows were absent. No logging or
+capture cause is assumed from that absence.
+
+On failure only, record the --stop command exit status/code, stdout/stderr byte
+counts, bounded sanitized excerpts and a nonblocking service-process liveness
+probe. An unsuccessful probe or missing tracked child is unknown, not proof of
+exit. A later service-exit failure also includes that exit status. There is no
+retry, extra status request, changed deadline or activity on successful stops.
+
+Each excerpt inspects at most 4,096 bytes and emits at most 512 ASCII bytes.
+Control JSON is projected onto known phase/numeric shutdown fields and worker
+count; messages, IDs, paths and unknown values are withheld. Unstructured text
+uses a fixed diagnostic vocabulary, replacing arbitrary values with redaction
+markers; fixture-root tokens become `<fixture>`, and external paths are never
+copied. This intentionally loses detail to avoid credential/error-value leakage.
+It does not dump raw output, error strings, environment or service log contents.
+
 ## `storage_unavailable`: product path versus observed attribution
 
 **Decision from source: this cannot be classified as merely a test artifact.**
