@@ -206,10 +206,12 @@ fn claim_allocation_sync_failure_keeps_prepared_and_production_ignores_the_fault
             b"original"
         );
         assert!(f.root.join("source/.file-mover/1-0").is_dir());
-        assert!(std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
-            .unwrap()
-            .next()
-            .is_none());
+        assert!(
+            std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
         assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
     }
 }

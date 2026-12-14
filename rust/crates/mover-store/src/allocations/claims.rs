@@ -44,7 +44,9 @@ fn read(c: &Connection, job: i64, index: usize) -> Result<Option<ClaimAllocation
         "FROM allocation_intents WHERE job_id=?1 AND kind=0 AND file_index=?2"
     ))?;
     let mut rows = q.query(params![job, index as i64])?;
-    let Some(r) = rows.next()? else { return Ok(None); };
+    let Some(r) = rows.next()? else {
+        return Ok(None);
+    };
     let result = ClaimAllocation {
         id: r.get(0)?,
         authorization: AllocationAuthorization::decode(&r.get::<_, String>(1)?)?,

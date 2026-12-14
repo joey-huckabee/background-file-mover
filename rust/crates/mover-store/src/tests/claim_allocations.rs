@@ -1,7 +1,7 @@
 use super::*;
 use crate::allocations::{
-    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
-    AllocationPhase, AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement,
+    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
+    AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement, allocation_digest,
 };
 fn setup() -> (
     Fixture,
@@ -125,9 +125,11 @@ fn claim_allocation_attachment_and_history_are_transactional() {
         })
         .unwrap();
     store.configure_limits(10, 7).unwrap();
-    assert!(store
-        .attach_claim_allocation(&r, false, || 0, checkpoint)
-        .unwrap());
+    assert!(
+        store
+            .attach_claim_allocation(&r, false, || 0, checkpoint)
+            .unwrap()
+    );
     assert_eq!(
         store
             .retention(Some(id))
@@ -138,9 +140,11 @@ fn claim_allocation_attachment_and_history_are_transactional() {
     );
     let attached = store.claim_allocation(id, 0).unwrap().unwrap();
     assert_eq!(attached.phase, AllocationPhase::Attached);
-    assert!(store
-        .retire_claim_allocation(&attached, checkpoint)
-        .is_err());
+    assert!(
+        store
+            .retire_claim_allocation(&attached, checkpoint)
+            .is_err()
+    );
     store.finish_claim(&attached.intent().unwrap()).unwrap();
     drop(store);
     let store = Store::open(f.db()).unwrap(); // Attached is ordinary recoverable custody.
@@ -206,9 +210,11 @@ fn claim_allocation_admission_rechecks_and_retiring_fences_settlement() {
         if cancel {
             store.admin_cancel(id, "operator", 2).unwrap();
         }
-        assert!(!store
-            .attach_claim_allocation(&r, true, move || if cancel { 2 } else { 300 }, checkpoint)
-            .unwrap());
+        assert!(
+            !store
+                .attach_claim_allocation(&r, true, move || if cancel { 2 } else { 300 }, checkpoint)
+                .unwrap()
+        );
         assert!(store.claim_intent(id, 0).unwrap().is_none());
         assert_eq!(store.claim_allocation(id, 0).unwrap(), Some(r.clone()));
         let retiring = store.retire_claim_allocation(&r, checkpoint).unwrap();
@@ -295,10 +301,12 @@ fn claim_allocation_pre_effect_refusal_consumes_id_without_claim_or_deletion() {
         .unwrap();
     let next = prepared(&store, auth, obs);
     assert!(next.id > p.id);
-    assert!(store
-        .claim_intent(next.observation.job_id, 0)
-        .unwrap()
-        .is_none());
+    assert!(
+        store
+            .claim_intent(next.observation.job_id, 0)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -361,10 +369,12 @@ fn claim_allocation_receipt_commit_failure_keeps_prepared_and_cancel_pending() {
         store.claim_allocation(p.observation.job_id, 0).unwrap(),
         Some(p.clone())
     );
-    assert!(store
-        .claim_intent(p.observation.job_id, 0)
-        .unwrap()
-        .is_none());
+    assert!(
+        store
+            .claim_intent(p.observation.job_id, 0)
+            .unwrap()
+            .is_none()
+    );
     store
         .admin_cancel(p.observation.job_id, "operator", 1)
         .unwrap();
@@ -390,13 +400,15 @@ fn claim_allocation_retirement_rollback_keeps_the_fence_and_capacity() {
     let (_f, store, auth, obs) = setup();
     let p = prepared(&store, auth, obs);
     let r = receipted(&store, &p);
-    assert!(store
-        .finish_claim_allocation_retirement(
-            &p,
-            ClaimAllocationRetirement::RemovedAndSynced,
-            checkpoint
-        )
-        .is_err());
+    assert!(
+        store
+            .finish_claim_allocation_retirement(
+                &p,
+                ClaimAllocationRetirement::RemovedAndSynced,
+                checkpoint
+            )
+            .is_err()
+    );
     store
         .call(|db| {
             db.connection.execute_batch(concat!(
@@ -421,13 +433,15 @@ fn claim_allocation_retirement_rollback_keeps_the_fence_and_capacity() {
         })
         .unwrap();
     let retiring = store.retire_claim_allocation(&r, checkpoint).unwrap();
-    assert!(store
-        .finish_claim_allocation_retirement(
-            &retiring,
-            ClaimAllocationRetirement::NoCreate,
-            checkpoint
-        )
-        .is_err());
+    assert!(
+        store
+            .finish_claim_allocation_retirement(
+                &retiring,
+                ClaimAllocationRetirement::NoCreate,
+                checkpoint
+            )
+            .is_err()
+    );
     store
         .call(|db| {
             db.connection.execute_batch(concat!(

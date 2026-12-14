@@ -1,8 +1,8 @@
 //! Parent journal ordering and the guarded child allocation capsule.
 use super::*;
 use mover_store::allocations::{
-    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
-    AllocationPhase, AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement,
+    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
+    AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement, allocation_digest,
 };
 
 fn authorization(
