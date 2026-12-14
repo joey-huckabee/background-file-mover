@@ -157,3 +157,54 @@ The startup increase is observed, not explained. Host variance is possible;
 the coordinator is rerunning main on the same host before attributing any
 regression. Empty-journal query shape alone is not proof of unchanged timing.
 Sustained-load and final SLES evidence remain pending.
+
+## Same-host startup gap and phase investigation
+
+Coordinator same-host release baseline (10K×256, readers=1): main `91f01da`
+writer validation **16.73 s**, versus #157 **18.56 s**: **+1.83 s / +10.9%**.
+This supersedes host variance as an explanation; the gap remains an unresolved
+performance finding until the added measurements attribute it or a rerun proves
+it removed. The earlier #140 comparison above is retained as historical context.
+
+Code comparison finds no new per-job validation in the empty-journal path:
+`load_records` and the typed loop are unchanged. Added work is one allocation
+validation call before that loop, one inactive-journal check after it, and the
+extra empty table in the existing global FK check. The initial allocation check
+unnecessarily prepared the nine-table linkage statement even when empty.
+It now uses one singleton/high-water query and returns on **NULL** max-ID before
+preparing any linkage. Nonpositive corrupt IDs are distinct from NULL and still
+refuse. A regression deliberately omits jobs/files tables, proving that empty
+validation does not prepare linkage; it also injects ID zero and requires refusal.
+
+Worker SQL-only experiment, ARM64 Python / SQLite 3.40.1 (not the qualified
+rusqlite 3.53.2 build): with the full empty schema and statement cache disabled,
+median over three batches of 1,000 calls was **73.795 µs/call** for the initial
+three probes plus empty linkage, versus **10.480 µs/call** for the new combined
+probe. This verifies removable constant work but **does not explain 1.83 seconds**
+on WSL. No claim that this optimization resolves the whole regression is made.
+
+The ordinary READ_STARTUP test now prints `READ_STARTUP_PHASES` once, splitting
+aggregate invariant SQL, global FK checking, ID/instance collection, allocation
+validation and typed job reconstruction. Clocks and storage are `cfg(test)` only;
+production adds no timing calls or logging. Successful validation/refusal behavior
+and the one-pass/last-row corruption controls are unchanged.
+
+Run the ordinary release measurement above, then this additional ignored control:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib read_startup_allocation_abba_at_ten_thousand_jobs -- --ignored --nocapture --test-threads=1
+```
+
+Keep the same gate SQLite flags and logging off. It builds one synthetic 10K×256
+fixture, then validates **19, 18, 18, 19** in the same binary/connection, printing
+`READ_ALLOCATION_ABBA` with the same phases. The 18 cases remove only the empty
+allocation tables/indexes and use the unchanged schema-18 typed-validation path;
+the 19 cases recreate the empty foundation. Each pass asserts exactly one content
+validation, 10,000 typed job loads and zero per-file claim lookups. No payload
+files or real state are involved. Four validation passes make this a few-minute
+release measurement, not an ordinary unit test.
+
+This separates added SQL/schema work from total typed reconstruction. It does
+not emulate the old binary's compiler/code layout or qualify an old artifact.
+Coordinator phase/ABBA results are pending; retain the same-host main measurement
+when comparing them. Full reruns at `d98def7d` are also pending at this checkpoint.

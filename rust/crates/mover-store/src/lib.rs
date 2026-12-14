@@ -1017,6 +1017,9 @@ std::thread_local! {
     static JOB_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLAIM_POINT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONTENT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Test-side phase attribution only: no production clocks or logging.
+    static VALIDATION_TIMES: std::cell::Cell<[Duration; 5]> =
+        const { std::cell::Cell::new([Duration::ZERO; 5]) };
 }
 fn validate_contents(connection: &Connection, version: i64) -> Result<String> {
     validate_contents_with(connection, version, |_, _, _, _| Ok(()))
@@ -1028,11 +1031,17 @@ fn validate_contents_with(
 ) -> Result<String> {
     #[cfg(test)]
     CONTENT_VALIDATIONS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let damaged: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.file_count != (SELECT count(*) FROM files f WHERE f.job_id=j.job_id) OR (SELECT count(*) FROM reservations r WHERE r.job_id=j.job_id) != CASE WHEN j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) THEN 0 ELSE j.file_count END) OR EXISTS(SELECT 1 FROM reservations r JOIN jobs j ON j.job_id=r.job_id JOIN files f ON f.job_id=r.job_id AND f.file_index=r.file_index WHERE r.source_root_id != j.source_root_id OR r.source_relative_path != CASE WHEN j.source_relative_directory='' THEN f.relative_path ELSE j.source_relative_directory || '/' || f.relative_path END)", [], |r| r.get(0))?;
+    #[cfg(test)]
+    let aggregates = started.elapsed();
     let foreign_key_errors: i64 =
         connection.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
         })?;
+    #[cfg(test)]
+    let foreign_keys = started.elapsed();
     if damaged || foreign_key_errors != 0 {
         return Err(StoreError::CorruptState);
     }
@@ -1052,9 +1061,13 @@ fn validate_contents_with(
     {
         return Err(StoreError::CorruptState);
     }
+    #[cfg(test)]
+    let identities = started.elapsed();
     if version >= 19 {
         allocations::validate(connection, &instance)?;
     }
+    #[cfg(test)]
+    let allocations = started.elapsed();
     for id in ids {
         let loaded =
             load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
@@ -1065,6 +1078,16 @@ fn validate_contents_with(
             &instance,
         )?;
     }
+    #[cfg(test)]
+    VALIDATION_TIMES.with(|times| {
+        times.set([
+            aggregates,
+            foreign_keys - aggregates,
+            identities - foreign_keys,
+            allocations - identities,
+            started.elapsed() - allocations,
+        ]);
+    });
     Ok(instance)
 }
 

@@ -5492,6 +5492,14 @@ fn read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation() {
     let started = Instant::now();
     let writer = Store::open(f.db()).unwrap();
     let validation = started.elapsed();
+    let phases = writer
+        .call(|_| Ok(VALIDATION_TIMES.with(std::cell::Cell::get)))
+        .unwrap();
+    eprintln!(
+        "READ_STARTUP_PHASES aggregates={:?} foreign_keys={:?} identities={:?} \
+         allocations={:?} typed_jobs={:?}",
+        phases[0], phases[1], phases[2], phases[3], phases[4]
+    );
     assert_eq!(
         writer
             .call(|_| Ok(JOB_LOADS.with(std::cell::Cell::get)))

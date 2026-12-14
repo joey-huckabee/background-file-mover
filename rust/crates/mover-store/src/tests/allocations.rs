@@ -580,3 +580,67 @@ fn allocation_migration_refuses_corrupt_predecessor_before_creating_tables() {
         0
     );
 }
+
+#[test]
+fn allocation_empty_fast_path_needs_no_job_linkage_and_rejects_nonpositive_ids() {
+    let c = Connection::open_in_memory().unwrap();
+    // Deliberately no jobs/files/claims tables: an empty journal must not even
+    // prepare linkage against them. Complete schema validation is separate.
+    create_allocation_tables(&c).unwrap();
+    crate::allocations::validate(&c, &"a".repeat(32)).unwrap();
+    c.execute_batch(concat!(
+        "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;",
+        "INSERT INTO allocation_intents ",
+        "VALUES(0,1,0,0,0,'/root','name','A','O',0,NULL);"
+    ))
+    .unwrap();
+    assert!(matches!(
+        crate::allocations::validate(&c, &"a".repeat(32)),
+        Err(StoreError::CorruptState)
+    ));
+}
+
+#[test]
+#[ignore = "startup phase attribution: 10,000 jobs / 2,560,000 files; run explicitly"]
+fn read_startup_allocation_abba_at_ten_thousand_jobs() {
+    use std::time::Instant;
+    let f = Fixture::new();
+    populate_settled_claim_history(&f, 10_000, 256);
+    let c = Connection::open(f.db()).unwrap();
+    c.pragma_update(None, "trusted_schema", "OFF").unwrap();
+    let mut current = 19;
+    // Same binary and rows, ABBA order. The schema-18 cases remove only the
+    // empty new tables/indexes, isolating schema effects as well as the hook.
+    for (run, version) in [19, 18, 18, 19].into_iter().enumerate() {
+        if version != current {
+            if version == 18 {
+                c.execute_batch("DROP TABLE allocation_intents; DROP TABLE allocation_sequence;")
+                    .unwrap();
+            } else {
+                create_allocation_tables(&c).unwrap();
+            }
+            c.pragma_update(None, "user_version", version).unwrap();
+            current = version;
+        }
+        JOB_LOADS.with(|count| count.set(0));
+        CLAIM_POINT_LOADS.with(|count| count.set(0));
+        CONTENT_VALIDATIONS.with(|count| count.set(0));
+        let started = Instant::now();
+        validate_job_sequence(&c).unwrap();
+        validate_contents(&c, version).unwrap();
+        if version == 19 {
+            crate::allocations::require_inactive(&c).unwrap();
+        }
+        let elapsed = started.elapsed();
+        let phases = VALIDATION_TIMES.with(std::cell::Cell::get);
+        assert_eq!(JOB_LOADS.with(std::cell::Cell::get), 10_000);
+        assert_eq!(CLAIM_POINT_LOADS.with(std::cell::Cell::get), 0);
+        assert_eq!(CONTENT_VALIDATIONS.with(std::cell::Cell::get), 1);
+        eprintln!(
+            "READ_ALLOCATION_ABBA run={run} schema={version} jobs=10000 files=2560000 \
+             total={elapsed:?} aggregates={:?} foreign_keys={:?} identities={:?} \
+             allocations={:?} typed_jobs={:?}",
+            phases[0], phases[1], phases[2], phases[3], phases[4]
+        );
+    }
+}

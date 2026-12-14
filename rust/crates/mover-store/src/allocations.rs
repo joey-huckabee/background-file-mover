@@ -319,24 +319,23 @@ pub(super) fn require_inactive(c: &Connection) -> Result<()> {
 }
 
 pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
-    let next: i64 = c
-        .query_row(
-            "SELECT next_id FROM allocation_sequence WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(StoreError::CorruptState)?;
-    let count: i64 = c.query_row("SELECT count(*) FROM allocation_sequence", [], |r| r.get(0))?;
-    let maximum: i64 = c.query_row(
-        "SELECT coalesce(max(allocation_id),0) FROM allocation_intents",
+    let (count, next, maximum): (i64, Option<i64>, Option<i64>) = c.query_row(
+        concat!(
+            "SELECT count(*),max(CASE WHEN singleton=1 THEN next_id END),",
+            "(SELECT max(allocation_id) FROM allocation_intents) FROM allocation_sequence"
+        ),
         [],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if count != 1 || next <= maximum || next <= 0 {
+    let next = next.ok_or(StoreError::CorruptState)?;
+    if count != 1 || next <= 0 || maximum.is_some_and(|id| id <= 0 || next <= id) {
         return corrupt();
     }
-    // Empty history pays only indexed/constant-size queries, never job/file loads.
+    // NULL max means no rows, unlike coalescing to zero (which can conceal a
+    // corrupt nonpositive ID). Avoid even preparing job/file linkage when empty.
+    if maximum.is_none() {
+        return Ok(());
+    }
     let mut statement = c.prepare(concat!(
         "SELECT a.*,j.source_root_path,j.destination_path,j.file_count,",
         "j.source_relative_directory,f.relative_path,j.identity_kind,j.recording_uuid,",
