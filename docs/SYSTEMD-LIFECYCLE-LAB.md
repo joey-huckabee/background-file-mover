@@ -2333,3 +2333,14 @@ required matching rebuilt gates; the fresh gates and all four merged-head subset
 reruns at cca9d62 are now recorded as current evidence above. No status promotion
 follows: `SD-TLS-ADMIN-SUBSET` remains a subset observation and
 `SD-GAP-TLS-ADMIN-SUITES`/R02 remain open.
+
+### R02 full Rust-suite adapter design (2026-12-14)
+
+The [fixture lifecycle adapter design](SYSTEMD-RUST-SUITE-ADAPTER-DESIGN.md)
+retains C's original full-suite scope. It proposes env-selected test-only lifecycle
+handles and an owned controller so existing native/admin Rust assertions operate
+on manager-owned MainPIDs. Normal cargo fixture behavior stays Direct. The exact
+suite manifest, lifecycle/error/worker exclusion, secret-safe evidence and the
+proposed explicit-test `Restart=no` profile need review before implementation.
+No adapter code or new tool/dependency is introduced by this design; the full-suite
+gap stays open and #146's subset observations are not relabelled.
