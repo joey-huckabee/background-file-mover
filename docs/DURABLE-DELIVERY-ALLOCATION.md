@@ -263,6 +263,43 @@ for this change. Expect extra writer/fsync traffic: each new object has separate
 prepare/receipt commits, then one normal-fact/attachment commit. Preparation
 serialization can also affect small-file throughput and needs measurement.
 
+### Failure-only sustained timeline (test-only; execution pending)
+
+Coordinator results at `5b1be2d1` (fair claim lane plus pinned fmt): store 160/160,
+filesystem 81/81, release startup 17.03 s, retry discovery 584 ms. Full API run 1
+failed sustained load and the baseline-sensitive background multi-file commit
+control; run 2 passed 177/177. Sustained alone passed 5/5, about 60 s versus the
+previous roughly 70 s. Improvement is not concurrent-suite acceptance. Three
+alternating #159/main full-suite comparisons were still running when reported.
+
+The sustained test now pins its monotonic load start/planned end/actual exit,
+sender release, per-file write completion, first observed claim and handoff,
+and visible missing-file probe-state changes. These reuse the existing file
+lookups and status replies. First-write/claim milestones survive the bounded
+recent-event ring; failure output includes omission counts and a paired wall/
+monotonic clock sample. No extra request, sleep, service log setting or runtime
+probe is introduced; assertions and deadlines are unchanged.
+
+On failure, `SUSTAINED_FAILURE load_timeline` / `load_event` prints that test-side
+history. Existing stderr, when already enabled, can additionally supply up to
+128 sanitized `service_event` entries: fixed retry/discovery codes and numeric
+time/job/file/count only. Logs are lossy; absent events never prove no pass.
+The new parser controls plant secret-like text and verify it is not echoed.
+Run them with the existing test environment:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p file-mover --test api load_diagnostics::timeline::tests -- --nocapture
+```
+
+**Test-only visibility limit:** logging-OFF production exposes missing-file
+`last_seen_at` through job status, but not private `JobState.due`, each discovery
+pass, writer queue depths or claim-lane waits. The failure header explicitly
+marks these unavailable. Probe-state changes are not relabelled as discovery
+passes, and a file's first absent-name probe is an upper bound on the claim
+rename, not its exact time. Exact private due/pass/wait records with logging OFF
+would require separately authorized runtime instrumentation; this commit adds
+none and does not claim that part of the requested timeline is observable.
+
 The historical 10K×256 fixture has an empty journal. It checks preservation of
 #140/#142 performance, not full retained-journal startup cost. Full journal scale,
 worst-case deep layouts, queued command latency under new live allocation load,

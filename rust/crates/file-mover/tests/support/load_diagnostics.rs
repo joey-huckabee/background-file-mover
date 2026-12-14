@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "load_timeline.rs"]
+mod timeline;
+pub(super) use timeline::Phase as LoadPhase;
+
 const STDERR_LIMIT: usize = 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 1024 * 1024;
 #[derive(Default)]
@@ -143,6 +147,7 @@ pub(super) struct Diagnostics {
     reported: Mutex<BTreeSet<String>>,
     attempts: Mutex<Attempts>,
     progress: Mutex<Progress>,
+    timeline: Mutex<timeline::Timeline>,
     began: Instant,
 }
 impl Diagnostics {
@@ -157,9 +162,67 @@ impl Diagnostics {
             reported: Mutex::new(BTreeSet::new()),
             attempts: Mutex::new(Attempts::default()),
             progress: Mutex::new(Progress::default()),
+            timeline: Mutex::new(timeline::Timeline::default()),
             began: Instant::now(),
         })
     }
+    pub(super) fn load_window(
+        &self,
+        start: Instant,
+        end: Instant,
+        first_missing: Instant,
+        settle: Duration,
+        logging_off: bool,
+    ) -> LoadWindowEnd<'_> {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin(start, end, first_missing, settle, logging_off);
+        LoadWindowEnd(self)
+    }
+    pub(super) fn load_event(
+        &self,
+        phase: LoadPhase,
+        at: Instant,
+        job: Option<u64>,
+        file: Option<usize>,
+    ) {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(phase, at, job, file);
+    }
+    fn print_load_timeline(&self) {
+        let timeline = self
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(Instant::now());
+        let Some((summary, events)) = timeline else {
+            return;
+        };
+        eprintln!("SUSTAINED_FAILURE load_timeline {summary}");
+        for event in events {
+            eprintln!("SUSTAINED_FAILURE load_event {event}");
+        }
+        let tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        let (events, omitted) = timeline::service_events(&tail.text());
+        eprintln!(
+            concat!(
+                "SUSTAINED_FAILURE existing_service_events={} omitted_events={} ",
+                "stderr_omitted_bytes={} source=already_captured_logs_only; ",
+                "may include pre-load events, correlate unix timestamps; ",
+                "missing/lossy logs do not prove no pass"
+            ),
+            events.len(),
+            omitted,
+            tail.omitted
+        );
+        for event in events {
+            eprintln!("SUSTAINED_FAILURE service_event {event}");
+        }
+    }
+
     /// Test-side memory only. Callers reuse status responses already fetched by
     /// the load monitor; no extra service requests, logging or sleeps.
     pub(super) fn progress(&self, value: Value) {
@@ -431,6 +494,7 @@ impl Diagnostics {
         );
         // Attempts are always retained in memory, even with server logging OFF.
         self.print_attempts();
+        self.print_load_timeline();
         self.print_progress();
         // Print logs first, even if the service has exited or status is stuck.
         self.print_stderr();
@@ -489,6 +553,14 @@ impl Diagnostics {
 impl Drop for Diagnostics {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+/// Records an early window exit on unwind before Fixture prints diagnostics.
+pub(super) struct LoadWindowEnd<'a>(&'a Diagnostics);
+impl Drop for LoadWindowEnd<'_> {
+    fn drop(&mut self) {
+        self.0
+            .load_event(LoadPhase::WindowExit, Instant::now(), None, None);
     }
 }
 pub(super) struct PanicReport(Arc<Diagnostics>);
