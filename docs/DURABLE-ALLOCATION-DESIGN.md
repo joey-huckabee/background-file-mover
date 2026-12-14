@@ -68,8 +68,9 @@ objects, return for a stronger provenance design rather than count refusal as ad
 
 ## Proposed schema and writer operations
 
-Current schema is 18. Proposed next schema is 19, subject to rechecking the actual
-next version when implementation starts. Add these tables in an explicit guarded
+Implementation baseline is schema 18. R04-1 introduces schema 19; see the
+[foundation and validation record](DURABLE-ALLOCATION-SCHEMA.md). Later allocation
+writers/recovery remain separate increments. Add these tables in an explicit guarded
 offline 18-to-19 migration and fresh-state creation; normal startup must not silently
 migrate. Preserve existing claims, reservations, transfer/manifest receipts and bytes.
 
@@ -251,26 +252,40 @@ allocation class. A finite four-class/cut ledger is the implementation acceptanc
 
 ## Scope and decisions
 
-**OPEN user decision — how an unresolved fence ends (no default selected):**
+**User decision 2026-12-14: option (a), operator-acknowledged retirement, chosen.**
+Implementation of this reviewed design is authorized in the six increments below.
+The command/audit/recovery design precedes R04-5 implementation. This does not
+approve real-state migration, real-host operations, adoption or deletion.
+
+The alternatives and their consequences remain recorded:
 
 | Choice | Consequence |
 | --- | --- |
 | (a) Operator-acknowledged retirement | A separately approved operator workflow handles the object outside mover deletion. Under guards and actual worker exclusion, the writer verifies the exact fenced allocation/current scope before recording an acknowledgement and retiring the row. The mover deletes nothing and does not infer absence/ownership from acknowledgement alone; remote visibility and unfinished normal custody must still be resolved. Preserve an auditable retirement fact. Requires command/audit/recovery design and tests before implementation. |
 | (b) Permanent fencing | No acknowledgement/retirement feature. The unresolved job/scope remains blocked and consumes retained capacity/history indefinitely; cancellation or clear cannot bypass it. Document operational replacement/recovery limits and the resulting availability/capacity cost. |
 
-Neither option authorizes automatic deletion or name-based adoption. The user must
-choose; this design does not silently settle the operational recovery tradeoff.
+Neither option authorizes automatic deletion or name-based adoption. Option (b)
+is not selected. The mover still deletes/adopts nothing automatically outside the
+already specified receipt-proven empty Release path.
 
-Recommended user decision: approve the intent/receipt journal and conservative
-refusal for unreceipted existing objects; approve the guarded schema-18-to-19
-implementation plan, subject to migration review. No new crates are proposed.
+The user approved the intent/receipt journal and conservative refusal for
+unreceipted existing objects, including the guarded schema-18-to-19 implementation
+plan, on 2026-12-14. Migration implementation still receives independent review. No new crates are proposed.
 Automatic orphan adoption, orphan deletion/repair UI, broad filesystem scanning,
 new timeout contracts, revised NFS guarantees, operational conversion, production
 NFS/source-deletion enablement and real-host actions are out of scope. Any need
 for these is a separate user question, not an implementation shortcut.
 
-Suggested small implementation sequence after sign-off: (1) schema/typed journal
-and corruption/migration controls, (2) claim allocation integration and crash cells,
-(3) recording/payload/manifest allocations with their per-object cells, (4) reviewed
-exact-artifact fault/evidence ledger and operator recovery instructions. Keep each
-PR auditable; no RC/FR closure until the entire approved scope has evidence.
+Approved implementation sequence (2026-12-14), separate small PRs from main:
+
+1. **R04-1:** schema/typed journal, fresh state, guarded offline 18→19 upgrade,
+   validators and corruption/migration controls. No claim integration.
+2. **R04-2:** claim allocation prepare/create/receipt/attach, Retiring before rmdir,
+   and claim-class crash cells.
+3. **R04-3:** recording/layout, payload and manifest staging classes and their cells.
+4. **R04-4:** startup reconciliation/fencing and read-only pending inspection.
+5. **R04-5:** short command/audit/recovery design for option (a), then serialized
+   operator acknowledgement with an auditable retirement fact.
+6. **R04-6:** exact-artifact crash/evidence ledger and operator recovery evidence.
+
+Keep each PR auditable; no RC/FR closure until the entire approved scope has evidence.

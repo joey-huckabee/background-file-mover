@@ -27,8 +27,9 @@ restore a database. Use a production build; qualification builds are lab-only.
    ```
 
    Success reports schema, instance, job count and stored pairing state. Schema
-   11 and legacy-only schema 12 are supported here. Missing/empty/foreign/older/
-   newer/changed/corrupt state and UUID-bearing state refuse. `RecordedActive`
+   11–19 are supported here; current schema 19 includes allocation journal/sequence.
+   Missing/empty/foreign/unsupported/changed/corrupt state refuses. Valid mixed
+   UUID/legacy state is supported from schema 12 onward. `RecordedActive`
    describes stored enrollment evidence, not a filesystem health check. `Prepared`,
    `OwnershipMissing` or `Unenrolled` are not repaired by inspection/backup.
 4. Prepare an existing private backup parent on protected local storage, owned
@@ -54,7 +55,7 @@ restore a database. Use a production build; qualification builds are lab-only.
    occurs. Even if VERIFIED.json exists after a sync error, the failed command
    did not establish successful durable publication. Apply uses the separate migration command and creates its own new backup under continuous exclusion; it never adopts an earlier receipt.
 7. Restart only with software compatible with the unchanged original schema.
-   This foundation build still refuses normal schema-11 service startup; keep
+   Normal service startup refuses 11–18 pending guarded offline migration; keep
    its original compatible binary until a qualified migration is available.
 
 Source/destination roots may be unavailable: these commands do not inspect files,

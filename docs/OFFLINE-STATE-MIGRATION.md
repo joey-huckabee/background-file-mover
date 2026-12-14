@@ -1,4 +1,15 @@
-# Offline state migration (schema 11-17 to schema 18)
+# Offline state migration (schema 11–18 to schema 19)
+
+**R04-1 update:** schema 19 adds an empty durable-allocation journal and sequence
+initialized to 1. The existing guarded command chains 11 → … → 18 → 19; preview
+reports `target_schema: 19`. The new checkpoints are `allocations_before_create`,
+`allocations_after_create`, `allocations_before_commit`, `allocations_after_commit`.
+Normal startup refuses 11–18 with `MigrationRequired`; incompatible old binaries
+must refuse 19. Existing custody and original wire bytes are unchanged; migration
+assigns no ownership to old unjournaled objects. This foundation does not integrate
+allocation effects. See [R04-1](DURABLE-ALLOCATION-SCHEMA.md) for controls and limits.
+Earlier increment updates below are historical target versions.
+
 
 **Update, [increment 162](RUST-INCREMENT-162.md):** the current schema is 18. The
 same `--migrate-state` command converts 17 -> 18 (it adds the empty
@@ -74,7 +85,7 @@ See [increment 115](RUST-INCREMENT-115.md) for actual qualification and limits.
 
    No backup directory or job-data changes are made. Local guard/lifetime
    metadata may be written. Schemas 11 and 12 report conversion_required:true;
-   current schema 18 reports false (13-17 report true). Preview does not prove free capacity,
+   current schema 19 reports false (13–18 report true). Preview does not prove free capacity,
    output-parent permissions or successful writes; apply checks these again.
 5. Apply explicitly, using that same unused directory:
 

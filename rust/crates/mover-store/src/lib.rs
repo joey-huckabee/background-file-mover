@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 mod admin_retry;
+pub mod allocations;
 mod cancellations;
 mod deletions;
 pub mod liveness;
@@ -54,7 +55,7 @@ pub use retention::RetentionSnapshot;
 pub use source_ownership::SourceOwnership;
 
 const APPLICATION_ID: i64 = 0x42464d52;
-const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -67,6 +68,7 @@ pub enum StoreError {
     UnsupportedSqliteConfiguration,
     InvalidContext,
     CorruptState,
+    AllocationRecoveryRequired,
     SourceReserved,
     SourceRootChanged,
     SourceEnrollmentRequired,
@@ -94,7 +96,18 @@ impl fmt::Display for StoreError {
             Self::Io(error) => write!(f, "I/O: {error}"),
             Self::UnsupportedSchema => write!(
                 f,
-                "UnsupportedSchema: schema 18 mover state required; automatic upgrades are disabled. Preserve original state and use compatible software; do not reinitialize or restore a stale database."
+                concat!(
+                    "UnsupportedSchema: schema 19 mover state required; automatic upgrades are ",
+                    "disabled. Preserve original state and use compatible software; do not ",
+                    "reinitialize or restore a stale database."
+                )
+            ),
+            Self::AllocationRecoveryRequired => write!(
+                f,
+                concat!(
+                    "AllocationRecoveryRequired: allocation journal is fenced pending recovery ",
+                    "integration; preserve all state and objects; no automatic adoption or deletion"
+                )
             ),
             Self::Cancelled => write!(
                 f,
@@ -102,7 +115,11 @@ impl fmt::Display for StoreError {
             ),
             Self::MigrationRequired => write!(
                 f,
-                "MigrationRequired: older state is preserved; explicit offline migration to schema 18 is required (file-mover --migrate-state); normal startup never applies it. Do not reinitialize or replace original state."
+                concat!(
+                    "MigrationRequired: older state is preserved; explicit offline migration to ",
+                    "schema 19 is required (file-mover --migrate-state); normal startup never ",
+                    "applies it. Do not reinitialize or replace original state."
+                )
             ),
             Self::UnsupportedIdentity => write!(
                 f,
@@ -824,10 +841,17 @@ impl Drop for Store {
     }
 }
 
-/// Current schema (18): schema 17 plus move-mode source cleanups.
+/// Current schema (19): inactive durable allocation journal foundation.
 fn create_tables(connection: &Connection) -> Result<()> {
+    create_tables_v18(connection)?;
+    create_allocation_tables(connection)
+}
+fn create_tables_v18(connection: &Connection) -> Result<()> {
     create_tables_v17(connection)?;
     create_source_cleanup_tables(connection)
+}
+fn create_allocation_tables(connection: &Connection) -> Result<()> {
+    Ok(connection.execute_batch(include_str!("allocations.sql"))?)
 }
 /// Schema 17: schema 16 plus unfinished destination deletion targets.
 fn create_tables_v17(connection: &Connection) -> Result<()> {
@@ -932,7 +956,8 @@ fn validate_schema_for(connection: &Connection, version: i64) -> Result<()> {
         15 => create_tables_v15(&reference)?,
         16 => create_tables_v16(&reference)?,
         17 => create_tables_v17(&reference)?,
-        18 => create_tables(&reference)?,
+        18 => create_tables_v18(&reference)?,
+        19 => create_tables(&reference)?,
         _ => return Err(StoreError::UnsupportedSchema),
     }
     if schema_definitions(connection)? != schema_definitions(&reference)? {
@@ -1027,6 +1052,9 @@ fn validate_contents_with(
     {
         return Err(StoreError::CorruptState);
     }
+    if version >= 19 {
+        allocations::validate(connection, &instance)?;
+    }
     for id in ids {
         let loaded =
             load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
@@ -1097,7 +1125,7 @@ impl Database {
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let application: i64 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if (11..=17).contains(&version) && application == APPLICATION_ID {
+        if (11..SCHEMA_VERSION).contains(&version) && application == APPLICATION_ID {
             return Err(StoreError::MigrationRequired);
         }
         if history_clear && (version != SCHEMA_VERSION || application != APPLICATION_ID) {
@@ -1122,6 +1150,7 @@ impl Database {
             // load_records validates identities AND all typed file state in one
             // pass. Keep it before writable settings, as identity refusal was.
             validate_contents(&connection, SCHEMA_VERSION)?;
+            allocations::require_inactive(&connection)?;
         }
         if !read_only {
             connection.pragma_update(None, "journal_mode", "WAL")?;

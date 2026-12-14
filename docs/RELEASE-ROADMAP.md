@@ -15,10 +15,11 @@ current scheduling/status, not their history or safety requirements.
   retain the existing-Rust-suite manager adapter. #146 is subset-observed only;
   SD-GAP-TLS-ADMIN-SUITES stays open until a reviewed, explicit scope decision or
   its original acceptance is met.
-- **R04 fences:** choose operator-acknowledged retirement (mover deletes nothing)
-  or permanent fencing with indefinite retention/capacity cost. The merged
-  [allocation design](DURABLE-ALLOCATION-DESIGN.md#scope-and-decisions) leaves this
-  OPEN; implementation is blocked, not implicitly authorized by design merge.
+- **R04 fences settled 2026-12-14:** the user selected operator-acknowledged
+  retirement (option (a), mover deletes/adopts nothing automatically) and authorized
+  the six-step [implementation sequence](DURABLE-ALLOCATION-DESIGN.md#scope-and-decisions).
+  R04-1 is the schema foundation only; the acknowledgement command/audit/recovery
+  design remains R04-5 work, not a permission to act on real state.
 - **CLN-004 reporting scope:** decide treatment of orphan allocation directories
   (RC-06) and destination staging leftovers. They remain outside the implemented
   warning coverage, not approved requirement exclusions; #148 does not settle this.
@@ -50,10 +51,11 @@ It is not simply another UI feature or one final cargo run.
 | RC families Missing | **2** | RC-06's required allocation-boundary deliverable and RC-24's whole-candidate rehearsal. |
 | RC families Blocked | **5** | Required target input, fault capability or safety decision prevents completion. |
 
-The roadmap still has **18 packages: 2 Done, 4 Partial, 1 design merged with
-implementation blocked, and 11 Pending** (see the table). R01 and the bounded
+The roadmap still has **18 packages: 2 Done, 4 Partial, 1 implementation in
+progress, and 11 Pending** (see the table). R01 and the bounded
 R10 engineering package are delivered; that is not closure of CTL/CFG parents or
-an FR gate. R02/R09/R11/R17 are Partial; R04 implementation awaits the fence answer.
+an FR gate. R02/R09/R11/R17 are Partial; R04 implementation is authorized;
+the schema foundation is R04-1.
 Sixteen packages remain not closed. The RC counts above are unchanged: #152 adds
 a design, not RC-06's implementation/crash proof, and #153 adds one verification
 tier, not RC-23's full-parent/final ledger.
@@ -161,8 +163,9 @@ is not permanent closure evidence.
   This is local evidence, not fuzzing/third-party conformance/TSan qualification.
   Its CI qualification failure/rerun is retained in the flake note below.
 - **R04 design merged — #152:** [durable intent/receipt/Retiring design](DURABLE-ALLOCATION-DESIGN.md)
-  and four-class crash matrix are reviewed/merged. Fence termination is OPEN;
-  implementation/migration/crash evidence is absent. RC-06 stays Missing.
+  and four-class crash matrix are reviewed/merged. Option (a) and implementation
+  were approved 2026-12-14. [R04-1](DURABLE-ALLOCATION-SCHEMA.md) introduces the
+  schema foundation; integration/crash evidence remains absent. RC-06 stays Missing.
 
 ## FR-01–08: whole-gate audit
 
@@ -192,7 +195,7 @@ fix is followed by the affected evidence rerun, not a blanket reset of all histo
 | **RC-03 Partial** | [Reload](RUST-INCREMENT-124.md), [TLS isolation](RUST-INCREMENT-125.md), [client rotations/lost reply](NATIVE-TLS-CLIENT-EVIDENCE.json); [admission results](PRODUCER-ADMISSION-INVESTIGATION.md) and strict resource tests. | RA-09–16 complete native-profile disposition; exact shipping credentials/revocation/death/framing/flood/availability and secret-safe operations. [Client limitations](NATIVE-HTTPS-CLIENTS.md) are not automatically supported variants. Full suites under manager still missing (C). R02/R03/R14/R17/R18. |
 | **RC-04 Partial** | [Local instance/state tests](RUST-NFS-LOCAL-INSTANCE-EVIDENCE.json), [state layout](RUST-NFS-STATE-LAYOUT-EVIDENCE.json), [bindings](RUST-INCREMENT-25.md), [startup preflight corruption control](STARTUP-PREFLIGHT-COST.md). | Finish declared stale/copied state, owner/sidecar/foreign allocation/scope-alias cells after allocation and shipping-profile changes; evidence must prove before-effects refusal. R04/R07/R14/R15. |
 | **RC-05 Blocked** | [Worker/guard fix](RUST-INCREMENT-47.md), [parallel worker authority](RUST-INCREMENT-153.md), [isolated startup](RUST-INCREMENT-157.md). Six worker modes and assignment phases have scoped tests, not one interchangeable success. | Required SC-092 terminating-D worker **after kernel guard closure** not observed on current WSL kernel. User resource deferral in increment 157 is not coverage closure. Need suitable kernel/host or a separately reviewed, explicitly authorized equivalent test with honest limits, plus six-mode final ledger. R03/R07/R13. |
-| **RC-06 Missing** | [Claim code](../rust/crates/file-mover/src/claim_worker.rs) sends `Assignment::Allocate` before `begin_claim`; [prepare](../rust/crates/mover-fs/src/lib.rs) documents orphan-on-crash refusal. Conservative refusal is real, not adoption. | Required durable allocation-intent/receipt package and four-class crash-cell proof (claim-private, recording, payload staging, manifest staging). Do not treat an unowned name as recoverable; distinguish permitted conservative legacy/foreign refusal from the unfinished new-allocation workflow. R04; [design #152](DURABLE-ALLOCATION-DESIGN.md) is merged, but its fence-ending choice is OPEN and implementation is blocked. No four-class execution evidence exists. |
+| **RC-06 Missing** | [Claim code](../rust/crates/file-mover/src/claim_worker.rs) sends `Assignment::Allocate` before `begin_claim`; [prepare](../rust/crates/mover-fs/src/lib.rs) documents orphan-on-crash refusal. Conservative refusal is real, not adoption. | Required durable allocation-intent/receipt package and four-class crash-cell proof (claim-private, recording, payload staging, manifest staging). Do not treat an unowned name as recoverable; distinguish permitted conservative legacy/foreign refusal from the unfinished new-allocation workflow. R04; [design #152](DURABLE-ALLOCATION-DESIGN.md) is merged, but option (a) was approved 2026-12-14 and R04-1 begins the schema foundation. No four-class execution evidence exists. |
 | **RC-07 Blocked** | [Mount-profile checker](../scripts/check-nfs-mount-profile.py), [mount authority evidence](RUST-NFS-MOUNT-AUTH-EVIDENCE.json), source/destination binding checks. | D01 real source/destination mount/export/account inventory and complete MP positive/refusal vectors bound to that profile. NMP-41B is a candidate, not the user's NAS. R03/R07. |
 | **RC-08 Partial** | [Claim LINK/death](RUST-NFS-CLAIM-LINK-DEATH-RECOVERY-EVIDENCE.json), [REMOVE/death](RUST-NFS-CLAIM-REMOVE-DEATH-RECOVERY-EVIDENCE.json), [partial handoff](RUST-NFS-PARTIAL-HANDOFF-EVIDENCE.json); increments 66/97/98/102–104 retain exact cells. | Reconcile exact both-layout one/partial-two-file pending/applied-withheld/death/replay coverage on final profile, including retained source-change refusal. No blanket fresh-NAS conclusion. R04/R05/R07. |
 | **RC-09 Partial** | [Payload LINK/death](RUST-NFS-PAYLOAD-LINK-DEATH-RECOVERY-EVIDENCE.json), [manifest LINK/death](RUST-NFS-MANIFEST-LINK-DEATH-RECOVERY-EVIDENCE.json), [publication recovery](RUST-NFS-PUBLICATION-RECOVERY-EVIDENCE.json). | Exact payload/manifest LINK and staging REMOVE withheld-reply/death cells for both layouts and candidate artifact; independent inode/attempt/no-clobber/consumer proof. Reuse only matching cells. R04/R07. |
@@ -290,7 +293,7 @@ their existing authorizations; other packages need their scoped work order.
 | **R01** | **Done** — Merge reviewed #143 and reconcile current-profile docs — **S, CP** | Existing #143 review; main #141/#144 | Worker/reviewer/coordinator (repo/lab) | **Review findings resolved, or explicitly accepted by the user**, plus retained combined 17/17×4 record, modern effective terminate and 228 directive absence; no claim that PARTIAL qualifies aborts. #143 merged at 7a94bc30; recorded non-crash acceptance and final review corrections are delivered. CTL-011/012 and full manager qualification remain open. |
 | **R02** | **Partial** — C: manager-owned TLS/admin suite adapter — **M, CP** | R01 | Worker + local pinned 228/modern lab (repo/lab) | Existing TLS/admin suites genuinely execute against manager-owned fixtures on required profiles; lifecycle/startup failures propagate; full report closes SD-GAP-TLS-ADMIN-SUITES after review, or explicit reviewed user acceptance of a changed scope. The latter is pending, not assumed. **Open:** #146 records `SD-TLS-ADMIN-SUBSET` as `subset-observed` on pinned 228/modern, debug/release (merged head cca9d62 with fresh gates; 2/2 artifact cases and 25/25 checks per case in each run; [run table](SYSTEMD-LIFECYCLE-LAB.md#current-subset-evidence-merged-head-cca9d62)). `SD-GAP-TLS-ADMIN-SUITES` remains open: Python/OpenSSL subset checks and HTTPS history polling are not the existing Rust suites. |
 | **R03** | **Pending** — Freeze target inventory, D01–D05 inputs and retained-safety designs — **M, CP** | This audit review | User + worker + NAS/platform owner (external) | Versioned target/credential/mount/security/predecessor inventory; reviewed per-cell fault capability plan and D10–D12 implementation/disposition ledger. No silent scope reduction. |
-| **R04** | **Design merged; implementation blocked** — Durable allocation ordering and four-object crash controls — **L, CP** | R03 safety design; original P04 | Worker + local fault lab (repo/lab) | Pre-effect intent/receipt/recovery at each boundary; four-class tests for before creation/after creation-before receipt/after receipt; conservative legacy/foreign refusal, no name-based adoption; both SLES modes and independent review. RC-06 remains Missing. #152 design is merged; fence-ending choice must be answered before implementation. |
+| **R04** | **Design merged; implementation in progress** — Durable allocation ordering and four-object crash controls — **L, CP** | R03 safety design; original P04 | Worker + local fault lab (repo/lab) | Pre-effect intent/receipt/recovery at each boundary; four-class tests for before creation/after creation-before receipt/after receipt; conservative legacy/foreign refusal, no name-based adoption; both SLES modes and independent review. RC-06 remains Missing. #152 design is merged; option (a) and the six-step implementation sequence were approved 2026-12-14; [R04-1](DURABLE-ALLOCATION-SCHEMA.md) is foundation only. |
 | **R05** | **Pending** — Implement retained identity/progress/external-loss and NFS-classification obligations — **L, CP** | R03; R04 where effects change | Worker + user-reviewed safety model + target observations (external) | SEC-002/006/009/010/011 and NFS-004/POSIX-012 behavior/threat claims backed by finite adversarial tests; uncertainty remains fenced. If impossible on target, return a focused decision, not an optimistic pass. |
 | **R06** | **Pending** — Finish move cleanup interruption/recovery — **L, CP** | R04/R05, usable R07 fault prerequisites | Worker + local and real-export fault lab (external) | RC-18/19 policy cross, live unlink-to-persistence faults, independent retry, changed-custody refusals, producer reuse and both layouts with independent retained-source/destination checks. Seeded state alone cannot close it. |
 | **R07** | **Pending** — Close finite NFS/guard/durability cells — **L, CP** | R03/R04/R05; supplies prerequisites to R06 | Coordinator + suitable kernel/EC2 + target NAS/fault owner (external) | Reviewed RC-04/05/07–12 exact-cell ledger; SH/MP crosswalk, SC-092 required condition, attributed sync RPCs, adequate abrupt-loss/durability/visibility proof. One bounded discovery per capability; report blockage if unavailable. |
@@ -315,7 +318,7 @@ and adequate fault capability are the first external scheduling risks.
 
 The six remaining primarily repo/lab packages are R02/R04/R09/R11/R16/R17;
 R01/R10 are delivered. Of the 16 packages not closed, four are Partial, R04
-implementation is blocked on the fence answer, and eleven remain Pending.
+implementation is in progress with the chosen fence resolution, and eleven remain Pending.
 
 The ten with external/user prerequisites are R03/R05/R06/R07/R08/R12/R13/R14/
 R15/R18. This separation is about what can start independently, not permission
@@ -335,7 +338,7 @@ because an unrelated historical document lists them.
 The original 28–55 estimate counted R01's outstanding merge and R10's work;
 those are now delivered. The large-package residual allowance is deliberately
 not reduced just because a design or one corpus tier merged: implementation,
-external fault evidence and final closure remain. R02's scope, R04's fence choice,
+external fault evidence and final closure remain. R02's scope, R04's remaining implementation/evidence,
 CLN-004 expansion and new fuzz/TSan tooling can change size/dependencies. This is
 a provisional planning allowance, not a measured upper completion bound. Reruns
 alone do not each need a PR. R17 maintenance remains a separate whole-ledger task

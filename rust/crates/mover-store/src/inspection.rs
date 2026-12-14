@@ -52,10 +52,10 @@ impl StateInspection {
         c.pragma_update(None, "trusted_schema", "OFF")?;
         let application: i64 = c.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let version: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if application != APPLICATION_ID || !(11..=18).contains(&version) {
+        if application != APPLICATION_ID || !(11..=SCHEMA_VERSION).contains(&version) {
             return Err(StoreError::UnsupportedSchema);
         }
-        if current && (11..=17).contains(&version) {
+        if current && (11..SCHEMA_VERSION).contains(&version) {
             return Err(StoreError::MigrationRequired);
         }
         validate_schema_for(&c, version)?;
@@ -72,6 +72,9 @@ impl StateInspection {
         }
         validate_job_sequence(&c)?;
         let instance_id = validate_contents_with(&c, version, visit)?;
+        if current {
+            allocations::require_inactive(&c)?;
+        }
         let retained_jobs = c.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
         Ok(Self {
             connection: c,
@@ -229,12 +232,22 @@ pub(super) fn compare_rows(
         source,
         snapshot,
         &[("source_cleanups", "job_id,file_index")],
+    )?;
+    compare_added_tables(
+        source,
+        snapshot,
+        &[
+            ("allocation_sequence", "singleton"),
+            ("allocation_intents", "allocation_id"),
+        ],
     )
 }
 
 // When both sides have the tables, every typed row must match (backup
 // verification protects exact replay and recorded problems). A side without
-// them is an older database, only equivalent when the other side holds none.
+// them is an older database, equivalent only to empty new tables (and the
+// untouched allocation singleton). Consumed allocation IDs are never equivalent
+// to an older database with no sequence.
 fn compare_added_tables(
     source: &Connection,
     snapshot: &Connection,
@@ -253,6 +266,20 @@ fn compare_added_tables(
     };
     let empty = |c: &Connection| -> Result<bool> {
         for (table, _) in tables {
+            if *table == "allocation_sequence" {
+                let initial: bool = c.query_row(
+                    concat!(
+                        "SELECT count(*)=1 AND coalesce(min(singleton)=1 AND min(next_id)=1,0) ",
+                        "FROM allocation_sequence"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !initial {
+                    return Ok(false);
+                }
+                continue;
+            }
             let n: i64 = c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
             if n != 0 {
                 return Ok(false);

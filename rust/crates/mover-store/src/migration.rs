@@ -155,6 +155,15 @@ impl StateInspection {
     ) -> Result<InspectionSummary> {
         self.additive_upgrade(path, 17, create_source_cleanup_tables, checkpoint)
     }
+    /// 18 -> 19: empty allocation journal and initialized non-reusing sequence.
+    /// Same caller-held instance/lifetime exclusion and verified-backup contract.
+    pub fn upgrade_allocations(
+        self,
+        path: impl AsRef<Path>,
+        checkpoint: impl FnMut(&'static str) -> std::io::Result<()>,
+    ) -> Result<InspectionSummary> {
+        self.additive_upgrade(path, 18, create_allocation_tables, checkpoint)
+    }
     /// One guarded additive step `from` -> `from + 1` that only creates new,
     /// empty tables, validating schema, identities, sequence and contents on
     /// both sides in one immediate transaction.

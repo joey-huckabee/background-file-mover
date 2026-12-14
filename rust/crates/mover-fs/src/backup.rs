@@ -464,7 +464,7 @@ mod tests {
         assert!(result.status.success(), "{result:?}");
         let body: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(body["converted"], true);
-        assert_eq!(body["schema_version"], 18);
+        assert_eq!(body["schema_version"], 19);
         assert!(Path::new(&f.path("snapshot/VERIFIED.json")).exists());
         let s = Store::open(f.path("state/jobs.sqlite")).unwrap();
         let job = s.get(7).unwrap().unwrap();
@@ -494,6 +494,56 @@ mod tests {
             .unwrap(),
             11
         );
+        // Reconstruct the immediate predecessor, retaining the populated rows.
+        // The real CLI must also guard and back up this additive-only entry point.
+        std::fs::rename(f.path("snapshot"), f.path("schema-eleven-backup")).unwrap();
+        let c = rusqlite::Connection::open(f.path("state/jobs.sqlite")).unwrap();
+        c.execute_batch(concat!(
+            "DROP TABLE allocation_intents; DROP TABLE allocation_sequence;",
+            "PRAGMA user_version=18;"
+        ))
+        .unwrap();
+        drop(c);
+        let preview = migrate_command(&f, false).output().unwrap();
+        assert!(preview.status.success(), "{preview:?}");
+        let body: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(body["schema_version"], 18);
+        assert_eq!(body["target_schema"], 19);
+        assert!(!Path::new(&f.path("snapshot")).exists());
+        let result = migrate_command(&f, true).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
+        assert_eq!(state.summary().schema_version, 19);
+        let backup = StateInspection::open(f.path("snapshot/state.sqlite")).unwrap();
+        assert_eq!(backup.summary().schema_version, 18);
+        assert_eq!(state.summary().instance_id, backup.summary().instance_id);
+        assert_eq!(state.summary().retained_jobs, backup.summary().retained_jobs);
+    }
+    #[test]
+    #[ignore = "requires an audited schema-18 predecessor executable"]
+    fn schema_eighteen_executable_refuses_nineteen_without_state_changes() {
+        if !prerequisites::ready(
+            "backup::tests::schema_eighteen_executable_refuses_nineteen_without_state_changes",
+            &["FILE_MOVER_TEST_EXECUTABLE", "FILE_MOVER_SCHEMA18_EXECUTABLE"],
+        ) {
+            return;
+        }
+        let f = Fixture::new();
+        migration_fixture(&f);
+        let migrated = migrate_command(&f, true).output().unwrap();
+        assert!(migrated.status.success(), "{migrated:?}");
+        let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
+        assert_eq!(state.summary().schema_version, 19);
+        state.snapshot_into(&f.path("schema-nineteen.sqlite")).unwrap();
+        let old = std::process::Command::new(
+            std::env::var("FILE_MOVER_SCHEMA18_EXECUTABLE").unwrap(),
+        )
+        .args(["--check-state", &f.path("config.json")])
+        .output()
+        .unwrap();
+        assert!(!old.status.success(), "schema-18 artifact accepted schema 19");
+        assert!(String::from_utf8_lossy(&old.stderr).contains("UnsupportedSchema"));
+        state.verify_snapshot(f.path("schema-nineteen.sqlite")).unwrap();
     }
     #[test]
     fn migration_cli_requires_fresh_verified_backup_and_ignores_fault_controls_in_production() {
@@ -527,7 +577,7 @@ mod tests {
                     .unwrap()
                     .summary()
                     .schema_version,
-                if nfs_qualification_enabled() { 11 } else { 18 }
+                if nfs_qualification_enabled() { 11 } else { 19 }
             );
             if nfs_qualification_enabled() {
                 assert!(!migrate_command(&f, true).output().unwrap().status.success());

@@ -124,3 +124,14 @@ Backlog 30. RC counts remain Done 1 / Partial 16 / Missing 2 / Blocked 5;
 FR Closed 0 / Ready-to-close 0 / Open 8. Bounded package delivery does not close
 its full parent requirement or release gate. CI's unchanged TLS-test reset and
 successful attempt-2 rerun are preserved in TEST-FLAKE-ANALYSIS.md, not excused.
+
+
+## R17: R04-1 allocation foundation (2026-12-14)
+
+The user approved R04 implementation and fence resolution option (a),
+operator-acknowledged retirement, on 2026-12-14. The earlier blocked checkpoint
+above is historical. [R04-1](DURABLE-ALLOCATION-SCHEMA.md) introduces schema 19 and
+typed validation/guarded migration only. Claim allocation is unchanged. R04-2…6,
+the acknowledgement command/audit/recovery, four-class crash evidence and both
+SLES modes remain required. RC-06 stays Missing; all eight FR gates stay Open.
+No L2 disposition or coverage count changes in this foundation.
