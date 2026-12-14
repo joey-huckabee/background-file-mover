@@ -38,11 +38,13 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
             .parse::<u32>()
             .unwrap();
         assert_eq!(parent, coordinator);
-        assert!(Command::new("kill")
-            .args(["-KILL", &worker.to_string()])
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("kill")
+                .args(["-KILL", &worker.to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     let mut child = isolation::OwnedChild::new(f.child.take().unwrap());
     child.kill().unwrap();
@@ -198,9 +200,10 @@ fn destination_allocation_crash_cells_preserve_custody_and_fence_unattached_obje
                     f.destination("1", stage),
                     f.destination("1", ".staging/COMMITTED.part"),
                 ] {
-                    if let Ok(meta)=std::fs::metadata(&file)
-                        && (class!="manifest" || file.ends_with("COMMITTED.part")) {
-                        assert_eq!(meta.len(),0,"{point}");
+                    if let Ok(meta) = std::fs::metadata(&file)
+                        && (class != "manifest" || file.ends_with("COMMITTED.part"))
+                    {
+                        assert_eq!(meta.len(), 0, "{point}");
                     }
                 }
             }

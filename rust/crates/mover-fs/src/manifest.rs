@@ -342,11 +342,21 @@ fn manifest_step_effect_inner(
         return Err("invalid manifest assignment".into());
     }
     let (root, area, staging, _, _) = super::transfer::directories(t)?;
-    if m.phase==0 && let Some(sink)=sink {
-        let fd = crate::allocation::create(t,&root,&staging,
-            &format!("{}/.staging/COMMITTED.part",t.recording_directory),
-            mover_store::allocations::AllocationKind::Manifest,false,sink)?;
-        let mut next = m.clone(); next.phase=1; next.object=Some(source(&fd)?);
+    if m.phase == 0
+        && let Some(sink) = sink
+    {
+        let fd = crate::allocation::create(
+            t,
+            &root,
+            &staging,
+            &format!("{}/.staging/COMMITTED.part", t.recording_directory),
+            mover_store::allocations::AllocationKind::Manifest,
+            false,
+            sink,
+        )?;
+        let mut next = m.clone();
+        next.phase = 1;
+        next.object = Some(source(&fd)?);
         return Ok(next);
     }
     manifest_step_in_directories(&area, &staging, m, &mut |_| {})

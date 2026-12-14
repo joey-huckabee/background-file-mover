@@ -184,8 +184,10 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             if !recoverable {
                 // R04-3 journals every exclusive destination create. Until R04-4,
                 // an uncertain allocation now fences startup, not just retry.
-                assert!(refused_start(&f.root.join("config.json"))
-                    .contains("AllocationRecoveryRequired"));
+                assert!(
+                    refused_start(&f.root.join("config.json"))
+                        .contains("AllocationRecoveryRequired")
+                );
                 assert_eq!(committed.exists(), committed_name);
                 assert_eq!(
                     std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),

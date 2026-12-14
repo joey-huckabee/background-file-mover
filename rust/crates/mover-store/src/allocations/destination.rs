@@ -136,10 +136,7 @@ impl Store {
                         None if observation.attempt == 1 => (),
                         Some(t)
                             if t.phase == TransferPhase::Intent
-                                && observation.attempt == t.attempt + 1 =>
-                        {
-                            ()
-                        }
+                                && observation.attempt == t.attempt + 1 => {}
                         _ => return Err(StoreError::InvalidContext),
                     }
                 }

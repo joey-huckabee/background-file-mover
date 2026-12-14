@@ -1,8 +1,8 @@
 //! SQL transition controls; actual filesystem crash cells are in the API suite.
 use super::*;
 use crate::allocations::{
-    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
-    AllocationReceipt, AllocationRecord,
+    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationReceipt,
+    AllocationRecord, allocation_digest,
 };
 fn checkpoint(_: &'static str) -> std::io::Result<()> {
     Ok(())
@@ -176,19 +176,25 @@ fn destination_prepared_never_authorizes_normal_facts_or_shared_children() {
         store.save_transfer(&transfer()),
         Err(StoreError::AllocationRecoveryRequired)
     ));
-    assert!(store
-        .save_allocated_transfer(&transfer(), &[p.clone()])
-        .is_err());
+    assert!(
+        store
+            .save_allocated_transfer(&transfer(), std::slice::from_ref(&p))
+            .is_err()
+    );
     assert_eq!(phase(&store, p.id), 0);
     assert!(store.transfer(1, 0).unwrap().is_none());
     let r = receipt(&store, &p, 20);
-    assert!(store
-        .validate_destination_directory(1, "1", &object(20))
-        .unwrap()
-        .is_some());
-    assert!(store
-        .validate_destination_directory(1, "1", &object(99))
-        .is_err());
+    assert!(
+        store
+            .validate_destination_directory(1, "1", &object(20))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .validate_destination_directory(1, "1", &object(99))
+            .is_err()
+    );
     assert_eq!(phase(&store, r.id), 1);
 }
 #[test]
@@ -298,7 +304,7 @@ fn destination_manifest_allocation_attaches_before_any_manifest_write() {
         })
         .unwrap();
     let error = store
-        .save_allocated_manifest(&m, &[r.clone()])
+        .save_allocated_manifest(&m, std::slice::from_ref(&r))
         .expect_err("rollback");
     assert!(error.to_string().contains("injected manifest attach"));
     assert_eq!(phase(&store, r.id), 1);
@@ -309,7 +315,9 @@ fn destination_manifest_allocation_attaches_before_any_manifest_write() {
             Ok(())
         })
         .unwrap();
-    store.save_allocated_manifest(&m, &[r.clone()]).unwrap();
+    store
+        .save_allocated_manifest(&m, std::slice::from_ref(&r))
+        .unwrap();
     assert_eq!(phase(&store, r.id), 2);
     drop(store);
     drop(Store::open(f.db()).unwrap());
