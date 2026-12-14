@@ -178,6 +178,27 @@ stop is 10 s, and common delivery polling is 15 s.
 | `admin_clear_history_forgets_delivered_and_cancelled_jobs_but_keeps_files` | Delivery/commit wait, confirmation/scope reads, serialized clear/cancel, 10 s cancellation completion, restart/replay checks. | Same Store/observer risk. Keep clear forgetting and untouched-file assertions; do not resubmit actions just to hide a 503. Isolate failing route and whether it started/finished its decision. |
 | `admin_file_name_search_matches_nested_paths_in_bounded_chunks` | Offline seeding of 34 jobs / 8,196 path rows; multiple authenticated searches across an 8,192-row / 1 MiB chunk boundary and query-bound cursors. | Concrete nontrivial Store read workload; a chunk is bounded in data, not guaranteed under two seconds on a busy host. Keep chunk/cursor assertions. Measure query duration versus queue wait; this is the strongest focused read-latency case, not evidence of shared UUIDs or mutable certificate fixtures. |
 
+### 2026-12-13 CI observation: mixed TLS load / full JSON budget
+
+Coordinator-reported recurrence in
+`native_listener::mixed_tls_load_and_full_json_budget_preserve_measured_payloads`:
+an admitted `i < 2` client received `Connection reset by peer (os error 104)`
+at `tls_listener/mod.rs:1465` in the failing artifact. The failure was in
+nfs-qualification, [run 49161615753, job 151231602767](https://github.com/joey-huckabee/background-file-mover/actions/runs/49161615753/job/151231602767);
+the production job passed.
+
+The PR under test was **#153**, whose executable test addition is the separate
+JSON corpus boundary tests; it does not modify this TLS load test or relax its
+admission/payload/resource assertions. This is a recurrence of the listed flake,
+not evidence that the corpus or a TLS product regression caused the reset. The
+precise reset cause remains unattributed; scheduler/resource pressure is still a
+hypothesis, not a demonstrated explanation.
+
+The failed job **passed on rerun, attempt 2**, with the test unchanged, as reported
+by the coordinator. Keep the failed attempt in the evidence history; the rerun is
+a reported successful repetition, not proof that the underlying flake is fixed.
+Do not relax the test or credit a new availability guarantee from this outcome.
+
 All these tests can compete for host CPU, disk, memory and child scheduling with other
 fixture processes. Password work consumes resources, but that alone does not
 identify a Store failure. Do not serialize all TLS tests and call the product

@@ -91,7 +91,9 @@ CFG-011 moves from Open to **Inspection**: typed numeric defaults/bounds and the
 Serde inventory generate [CONFIGURATION-REFERENCE.md](CONFIGURATION-REFERENCE.md),
 with portable drift/parser checks. [Scope and pending runtime controls](SHARED-CONFIG-DEFINITIONS.md)
 retain explicit compound safety validators. The coordinator ran fmt/clippy, the config tests and the full
-API suite (161/161) locally; CI ran both SLES gates. Current mapped counts: **199/199** — Tested 34, Partly
+API suite (161/161) locally; #151 CI ran both SLES gates in
+[49147577062](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147577062) /
+[49147581524](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147581524). Current mapped counts: **199/199** — Tested 34, Partly
 tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Prior counts above
 are dated implementation checkpoints; L1 coverage review and all FR gates remain open.
 
@@ -105,3 +107,20 @@ Partly tested 96, Inspection 44, Deviation 6, Out of scope 11, Open 8. Earlier
 counts are prior checkpoints, not final-candidate closure. The generated L1 roll-up
 is Traced 0 / Partly traced 29 / Backlog 30; full parent coverage is not reviewed.
 No FR gate changes.
+
+
+## R17 progress refresh after #146/#153 (2026-12-13)
+
+[RELEASE-ROADMAP.md](RELEASE-ROADMAP.md) now records R01 done (#143), R02's
+merged subset observations with the full-suite gap/user decision open, R09a/R09b
+and R10 delivered slices, R11a's local exact-fault corpus evidence, and the R04
+merged design with implementation blocked on its OPEN fence-ending choice.
+R09 remains Partial on CLN-004 scope/browser coverage; R11 remains Partial on
+third-party conformance/fuzz/TSan. No requirement disposition changes here.
+
+Current L2 counts remain **199/199** — Tested 34, Partly tested 96, Inspection 44,
+Deviation 6, Out of scope 11, Open 8. L1 remains Traced 0 / Partly traced 29 /
+Backlog 30. RC counts remain Done 1 / Partial 16 / Missing 2 / Blocked 5;
+FR Closed 0 / Ready-to-close 0 / Open 8. Bounded package delivery does not close
+its full parent requirement or release gate. CI's unchanged TLS-test reset and
+successful attempt-2 rerun are preserved in TEST-FLAKE-ANALYSIS.md, not excused.

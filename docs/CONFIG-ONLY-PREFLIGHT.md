@@ -42,9 +42,9 @@ New actual-executable controls in `tests/support/config_preflight.rs` prove:
   location diagnostics and no supplied private field/value echo.
 
 L2-CFG-007 remains Partly tested (existing state-check evidence plus new source
-and pending tests). L2-CTL-019 changes Deviation to **Inspection**, because the
-standalone implementation now exists; coordinator execution is pending, so it
-is not promoted to Tested. The approved D12 obligation is retained, not waived.
+and executed loader controls). L2-CTL-019 changes Deviation to **Inspection**, because the
+standalone implementation and local execution controls now exist; it is not
+promoted to Tested or whole-parent closure. The approved D12 obligation is retained, not waived.
 The L1 roll-up and RC-23/R17 remain open. No FR gate closes here.
 
 Coordinator commands, using the usual gate SQLite flags and audited executable:
@@ -55,7 +55,7 @@ cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
 Run fmt and both SLES gate modes as usual. Cargo/fmt/clippy could not run in the
-worker environment. Record actual results here before promoting trace evidence.
+worker environment. The result record below does not promote full-parent/trace closure.
 
 ## Shared-loader follow-up
 
@@ -65,4 +65,4 @@ startup's existing diagnostics while letting preflight render only safe category
 and location. Its control-character filename refusal and no-resource startup
 boundary are unchanged. A paired actual-CLI regression checks both entry points'
 size, malformed JSON and option failures and that no state files appear.
-Coordinator Cargo/fmt/clippy execution is pending; no trace promotion is made.
+Coordinator result: #150 head 31ae989 full API 161/161 (WSL namespace), including loader controls; #151 merged with main also passed full API 161/161, including those controls. No trace promotion is made.
