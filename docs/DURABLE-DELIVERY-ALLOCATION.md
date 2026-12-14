@@ -2,9 +2,9 @@
 
 Implementation candidate following [the approved design](DURABLE-ALLOCATION-DESIGN.md)
 and [R04-2](DURABLE-CLAIM-ALLOCATION.md), merged as #158 (`8fe7435a`). This
-adds recording/layout, payload staging and manifest staging. **Full API/load
-acceptance and the latest capacity controls remain pending.** No results from
-#158 qualify this change.
+adds recording/layout, payload staging and manifest staging. **Local results
+are recorded below; they do not establish fresh SLES qualification or release
+acceptance.** No results from #158 qualify this change.
 RC-06 stays Missing and every FR gate stays Open. No deployment, operational
 state conversion, source-deletion enablement or release is authorized.
 
@@ -183,8 +183,8 @@ mover-fs 81/81; release startup validation 17.55 s; retry discovery 581 ms,
 queued scope 1.89 ms and accept 82 ms. Full API was **175/177**: the current-size
 policy control hit its background-commit timeout and sustained load observed no
 timer-driven late handoff. Each passed alone; that does not establish a flake.
-Full-suite repetition and logging-OFF sustained load five times are pending.
-These numbers predate the prepare-capacity corrections and their new tests.
+These initial results predate the prepare-capacity corrections and their new
+tests. The valid subsequent repetitions are recorded in the rerun ledger below.
 
 The writer is one bounded shared command queue. The per-job layout mutex does
 not hold that writer or guard timer claims, and every prepare/receipt releases
@@ -195,7 +195,9 @@ manifest fact, with filesystem syncs between them. Those writes compete with
 producer/timer claims and can delay commitment. The capacity corrections alone
 do not claim to fix either timeout.
 
-### Writer contention correction (execution pending)
+<a id="writer-contention-correction-execution-pending"></a>
+
+### Writer contention correction
 
 Coordinator follow-up at `b471812e`: sustained load failed in **both** full API
 runs with four test threads, while passing 6/6 alone (about 70 s each). The other
@@ -214,7 +216,8 @@ full-suite runs (#157/#158/main)** versus failing **2/2 #159 full-suite runs** a
 `b471812e`. Test totals differ between heads; this comparison is about that same
 sustained assertion, not an assertion that every baseline suite was clean.
 See [the dated observation](TEST-FLAKE-ANALYSIS.md#2026-12-14-same-host-api-baseline-and-r04-3-sustained-regression).
-`5f905798` adds the fair-writer correction below; its runtime outcome is pending.
+`5f905798` adds the fair-writer correction below. These are the initial baseline
+observations; the cumulative comparison and later runtime results follow below.
 
 The old single 32-command FIFO gave no source-claim reservation. Each Store call
 from the serialized claim thread rejoined the queue behind already admitted
@@ -252,9 +255,55 @@ claim to run before that backlog, replenishes waiting claim work, and checks
 alternation plus the exact persisted row order. The old FIFO drain ordering
 fails that assertion. Additional controls cover scope restoration, nonblocking
 hint refusal with a full ordinary lane, reserved admission, wakeup and receiver
-closure. These controls are authored; execution and the required full-suite
-2x / logging-OFF sustained 5x remain pending. No deadline/assertion is relaxed,
-and no wall-time acceptance is claimed from a deterministic queue-order test.
+closure. Coordinator execution is now recorded below. No deadline/assertion is
+relaxed, and no wall-time acceptance is claimed from a deterministic queue-order
+test.
+
+### Local rerun ledger (2026-12-14)
+
+Coordinator WSL namespace results, four API test threads, with per-worktree Cargo
+target directories for the valid reruns. Local libtest results are not SLES gate
+evidence; no run/artifact IDs were supplied for this ledger.
+
+| Head / valid run | Full API result | Sustained result |
+| --- | --- | --- |
+| `5b1be2d1` A (fair claim lane plus fmt) | FAILED: sustained (api.rs:8252) and `background_multi_file_delivery_commits_after_202_without_more_requests`. | Failed. |
+| `5b1be2d1` B | **177/177**. | Passed. |
+| `5b1be2d1` C | **177/177**, one additional valid run. | Passed. |
+| `1ce31068` 1 (test-only timeline) | **179/180**; only the background multi-file commit test failed. | Passed. |
+| `1ce31068` 2 | **180/180**. | Passed. |
+| `1ce31068` 3 | **180/180**. | Passed. |
+| `1ce31068` 4 | **180/180**. | Passed. |
+
+**Excluded:** two further attempts were invalidated because #159 and main shared
+a Cargo target directory. They are not passes or failures and contribute to no
+comparison or acceptance tally.
+
+At `5b1be2d1`: mover-store **160/160**, mover-fs **81/81**, release READ_STARTUP
+**17.03 s**; retry discovery **584 ms**, queued scope **1.72 ms**, accept **80 ms**.
+Sustained alone passed **5/5**, roughly **59–62 s**, previously about 70 s. At
+`1ce31068`, sustained passed **4/4 full-suite runs**; one of those full suites
+still had the separate baseline background-commit failure.
+
+The coordinator's **reported comparison tally** is sustained failures **2/2
+pre-fix**, **1/5 post-fix (only the first)**, and **0/6 baseline main/#157/#158**.
+Keep that cohort distinct from the per-head ledger: the supplied valid per-head
+list enumerates seven post-fix runs with one sustained failure, so membership of
+the reported five-run post-fix comparison cohort is unspecified. Do not silently
+pool the lists, subtract the two invalid attempts again, or replace the reported
+tally with a newly inferred acceptance total.
+
+Same-host main `8fe7435a` had the background multi-file commit failure in **2/4
+main full runs on 2026-12-14**, while that test passed alone. It is a pre-existing
+main timing flake, tracked [under its own entry](TEST-FLAKE-ANALYSIS.md#2026-12-14-main-background-multi-file-commit-timing-flake).
+It does not turn the separate sustained regression into accepted noise. The
+fair-lane results improved, including the latest four full-run sustained passes;
+the first post-fix sustained failure remains part of the evidence.
+
+**Separate follow-up, not in #159:** runtime instrumentation for retry due times,
+discovery-pass times/outcomes and writer queue depths/waits, so a future sustained
+failure can be attributed with logging OFF. The test-only timeline does not
+provide those private runtime records. No acceptance assertion is relaxed here.
 
 [R04-2's last measurements](DURABLE-CLAIM-ALLOCATION.md) were startup 17.65 s
 versus same-host main 16.73 s; discovery 640 ms, scope 1.94 ms, accept 123 ms,
@@ -263,14 +312,11 @@ for this change. Expect extra writer/fsync traffic: each new object has separate
 prepare/receipt commits, then one normal-fact/attachment commit. Preparation
 serialization can also affect small-file throughput and needs measurement.
 
-### Failure-only sustained timeline (test-only; execution pending)
+### Failure-only sustained timeline (test-only)
 
-Coordinator results at `5b1be2d1` (fair claim lane plus pinned fmt): store 160/160,
-filesystem 81/81, release startup 17.03 s, retry discovery 584 ms. Full API run 1
-failed sustained load and the baseline-sensitive background multi-file commit
-control; run 2 passed 177/177. Sustained alone passed 5/5, about 60 s versus the
-previous roughly 70 s. Improvement is not concurrent-suite acceptance. Three
-alternating #159/main full-suite comparisons were still running when reported.
+The current `5b1be2d1` / `1ce31068` results are in the rerun ledger above.
+The three new diagnostics controls account for the API count increasing from
+177 to 180; this is test-only instrumentation, not another writer-policy change.
 
 The sustained test now pins its monotonic load start/planned end/actual exit,
 sender release, per-file write completion, first observed claim and handoff,
@@ -297,8 +343,8 @@ pass, writer queue depths or claim-lane waits. The failure header explicitly
 marks these unavailable. Probe-state changes are not relabelled as discovery
 passes, and a file's first absent-name probe is an upper bound on the claim
 rename, not its exact time. Exact private due/pass/wait records with logging OFF
-would require separately authorized runtime instrumentation; this commit adds
-none and does not claim that part of the requested timeline is observable.
+require runtime instrumentation, explicitly deferred to the follow-up outside
+#159. This commit adds none and does not claim those records are observable.
 
 The historical 10K×256 fixture has an empty journal. It checks preservation of
 #140/#142 performance, not full retained-journal startup cost. Full journal scale,

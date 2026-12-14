@@ -496,29 +496,67 @@ as an independent SQLITE_BUSY experiment, never against operational state.
 
 ## 2026-12-14 same-host API baseline and R04-3 sustained regression
 
-Coordinator-reported local WSL namespace results, four API test threads. These
-are local libtest observations, not new SLES qualification or a cause proven by
-per-phase timing measurements:
+Coordinator-reported local WSL namespace results, four API test threads. The
+valid reruns use per-worktree Cargo target directories. These are local libtest
+observations, not new SLES qualification or an attribution established by
+per-phase runtime timing measurements. No run/artifact IDs were supplied.
 
-| Head / scope | Observed result | What remains unresolved |
+| Head / scope | Observed result | Interpretation / remaining limit |
 | --- | --- | --- |
-| Main `8fe7435a`, same-host full API rerun | **171/172**; `background_multi_file_delivery_commits_after_202_without_more_requests` failed; sustained load passed. | A background-commit timing failure also occurs without R04-3. The exact host/Store/filesystem cause is unassigned. No full panic or artifact ID was supplied for this observation. |
-| #159 `b471812e`, full API twice | Sustained load failed in **2/2** with `no timer-driven late handoff during load` (api.rs:8252); each full run also had one other timing failure: current-size policy background commitment (api.rs:4228), or nested empty delivery with source-space sampling (api.rs:5079). | Likely writer-throughput regression under concurrent suite load; not accepted as a flake. |
-| #159 `b471812e`, sustained alone | **6/6** passed, about 70 s each. | Isolation passes do not establish concurrent-suite acceptance. |
-| Coordinator's baseline sustained comparison (#157/#158/main full runs) | **3/3** passed, compared with #159's **0/2** full-run sustained passes above. | Baseline suite totals differ from #159. Compare the sustained test directly; do not claim every baseline full suite passed. |
+| Main `8fe7435a`, initial same-host full rerun | **171/172**; background multi-file commit failed; sustained passed. | Preserve this first result; the cumulative background observation has its own entry below. |
+| #159 `b471812e`, full API twice (pre-fix) | Sustained failed **2/2** with `no timer-driven late handoff during load` (api.rs:8252); each full run also had one other timing failure: current-size background commitment (api.rs:4228), or nested empty delivery with source-space sampling (api.rs:5079). | Likely writer-throughput regression under concurrent suite load, not an accepted flake. |
+| #159 `b471812e`, sustained alone | **6/6** passed, about 70 s each. | Isolation did not establish concurrent-suite acceptance. |
+| #159 `5b1be2d1`, full run A (fair claim lane) | FAILED: sustained plus `background_multi_file_delivery_commits_after_202_without_more_requests`. | The first post-fix sustained failure remains valid evidence. |
+| #159 `5b1be2d1`, full run B | **177/177**; sustained passed. | Valid run. |
+| #159 `5b1be2d1`, full run C | **177/177**; sustained passed. | One additional valid run. |
+| #159 `5b1be2d1`, sustained alone | **5/5**, about **59–62 s** (previously roughly 70 s). | Improved isolated duration is not proof of full-suite reliability. |
+| #159 `1ce31068`, full run 1 (test-only timeline) | **179/180**; only background multi-file commit failed; sustained passed. | No writer-policy change from the diagnostic commit. |
+| #159 `1ce31068`, full run 2 | **180/180**; sustained passed. | Valid run. |
+| #159 `1ce31068`, full run 3 | **180/180**; sustained passed. | Valid run. |
+| #159 `1ce31068`, full run 4 | **180/180**; sustained passed. | Sustained **4/4** across this head's full runs. |
 
-Both facts must stay visible: the main background-commit failure shows baseline
-timing noise, while the repeated sustained difference remains evidence against
-#159. Main's unrelated failure is not grounds to relax the sustained assertion,
-its deadlines, or any custody check. No root cause is inferred for the baseline
-failure merely from its name.
+Two further attempts were **invalidated by a shared Cargo target directory
+between #159 and main**. Exclude them entirely: they are neither passes nor
+failures. Do not count them as additional attempts supporting a comparison.
 
-R04-3 adds per-object prepare/receipt commits to the single writer's competing
-command stream. The [R04-3 report](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending)
-describes the repeated FIFO-wait mechanism and the fair-writer correction
-`5f905798`. Its deterministic owner-loop controls are authored; full API **2x**
-and logging-OFF sustained **5x** after that correction remain pending. No run in
-this section establishes that the correction resolves the throughput regression.
+The supplied comparison-cohort tally is sustained failures **pre-fix 2/2;
+post-fix 1/5 (only the first); baseline main/#157/#158 0/6**. Preserve it as
+reported, separately from the per-head list. That list contains seven valid
+post-fix full runs with one sustained failure; the membership of the reported
+five-run post-fix comparison cohort has not been specified. No pooled acceptance
+total is inferred from these unspecified comparison cohorts, and invalid runs
+are not subtracted from the valid list a second time.
+
+At `5b1be2d1`, mover-store was **160/160**, mover-fs **81/81**; release startup
+**17.03 s**, retry discovery **584 ms**, queued scope **1.72 ms**, accept **80 ms**.
+See the [R04-3 report](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending)
+for the repeated FIFO-wait mechanism and fair-writer change. The later full-run
+passes are evidence of improvement; they do not erase the first post-fix failure
+or prove why that failure occurred. No sustained deadline or assertion changes.
+
+**Follow-up, outside #159:** add runtime instrumentation for retry due times,
+discovery-pass times/outcomes and writer queue depths/waits. With logging OFF,
+these values are not exposed by the current service; the diagnostic timeline
+marks them unavailable rather than inventing them. The follow-up is needed for
+attribution of any future sustained failure, not a reason to weaken the test.
+
+## 2026-12-14 main background multi-file commit timing flake
+
+Test: `background_multi_file_delivery_commits_after_202_without_more_requests`.
+Coordinator's same-host main `8fe7435a` full API runs (WSL namespace, four test
+threads, **2026-12-14**) failed this test in **2/4** runs; it **passed alone**.
+The initial reported full-run result was 171/172 with this as its only failure.
+This establishes a **pre-existing main timing flake**, independent of #159's
+new destination journal. Exact Store/fsync/scheduling attribution remains open;
+no additional per-phase trace or artifact ID was provided.
+
+The same test failed alongside sustained in #159 `5b1be2d1` run A and was the
+sole failure in `1ce31068` run 1 (179/180). Keep it separate from the sustained
+regression: baseline sustained had **0/6 failures** in the reported comparison,
+while #159 had repeated pre-fix sustained failures and one valid post-fix failure.
+A baseline background-commit flake does not explain those sustained failures.
+Preserve the test's 202/commit/custody checks and deadlines; no relaxation or
+new cause is approved by this observation.
 
 ## Validation limits
 
