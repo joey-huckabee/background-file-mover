@@ -207,18 +207,19 @@ assertion fails on both managers, without publishing the canary value.
   before deleting fixture data. Uncertain surviving processes/core outcomes retain
   owned resources and fail the report; never recursively delete live custody.
 
-**Proposed per-test override — PENDING OWNER APPROVAL:** negative startup attempts
+**Lab-only per-test override — USER APPROVED 2026-12-14:** negative startup attempts
 exit nonzero; Restart=on-failure would launch unrequested competitors after those
-expected failures. This is the narrow reason for the proposed override, not a
-claim that the existing suite contains crash/restart faults. The coordinator is
-asking the owner; no answer is assumed. Install a separate owned per-test drop-in
+expected failures. This is the narrow approved reason, not a claim that the
+existing suite contains crash/restart faults. The coordinator relayed the user
+approval on 2026-12-14; it applies only to owned lab test fixtures. Install a separate owned per-test drop-in
 with `Restart=no`, read it back and record this profile for these cases. Preserve
 all other candidate settings, including notify/stop-timeout/exclusion. This does
 not mask a vendor drop-in or alter the shipped candidate. The existing notify
 matrix separately proves Restart=on-failure/RestartSec/rate limits. This suite
 would qualify managed functional fixtures **with that documented override**, not
-reprove automatic-restart policy in every Rust case. Both review and explicit
-owner approval of this override are required before implementation; if exact candidate restart behavior is required
+reprove automatic-restart policy in every Rust case. Owner approval of this
+override is recorded; adapter design review still precedes implementation.
+If exact candidate restart behavior is required
 per test, revise the affected fixture protocol rather than weaken assertions or
 silently skip those cases. The override is not a production restart decision.
 
