@@ -124,3 +124,36 @@ above; record results before claiming #140/#142 performance preservation. Their
 previous results are baselines in [startup cost](STARTUP-PREFLIGHT-COST.md) and
 [retry discovery](RETRY-DISCOVERY.md), not results for this PR. Future allocation
 transactions must be measured separately during R04-2/R04-3 sustained load.
+
+
+## First coordinator run and test repairs
+
+Coordinator local WSL debug run after the compile/logging match and fmt fix
+(`fcedf6ce`): fmt/clippy clean; mover-store **137/139**, mover-fs **80/81**.
+The three failures were new test assumptions, not established product defects:
+
+- Dangling allocation job corruption was blocked by SQLite FK enforcement before
+  validation. The fixture now explicitly disables FKs while injecting corruption;
+  the persisted-state validator must still reject it via `foreign_key_check`.
+- Unsupported-version coverage still included current schema 19 and omitted 18.
+  The range now follows `SCHEMA_VERSION`, and failures name both call and version.
+- The direct 18→19 CLI control opened a backup snapshot as live WAL state.
+  `VACUUM INTO` snapshots are DELETE-mode; the test now reads their metadata
+  read-only after the migration command's full pre-publication verification.
+  The live-state WAL requirement and original snapshot bytes are unchanged.
+
+Reruns of these repairs and full suites remain pending; these first partial
+suite counts are not passing qualification evidence.
+
+| Measurement | Prior recorded result | R04-1 local result |
+| --- | --- | --- |
+| 10K×256 writer validation, release | #140: 16.1 s | 18.56 s (**+15.3%**) |
+| 10K×256 writer validation, debug | #140: 57.5 s | 61.0 s (**+6.1%**) |
+| Settled retry discovery, release | #142: 580 ms | 547 ms |
+| Scope queued behind discovery, release | #142: 1.6 ms | 1.66 ms |
+| Accept queued behind discovery, release | #142: 93 ms | 82.6 ms |
+
+The startup increase is observed, not explained. Host variance is possible;
+the coordinator is rerunning main on the same host before attributing any
+regression. Empty-journal query shape alone is not proof of unchanged timing.
+Sustained-load and final SLES evidence remain pending.

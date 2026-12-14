@@ -228,6 +228,9 @@ fn allocation_last_row_corruption_and_sequence_regression_refuse() {
     ] {
         let f = Fixture::new();
         let (c, _, _) = journal(&f);
+        // Deliberately bypass FK enforcement to exercise the persisted-state
+        // validator, including its foreign_key_check on the dangling-job case.
+        c.pragma_update(None, "foreign_keys", "OFF").unwrap();
         c.execute_batch(sql).unwrap();
         drop(c);
         corrupt(&f);

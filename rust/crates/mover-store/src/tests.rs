@@ -2233,19 +2233,29 @@ fn history_clear_admission_never_creates_initializes_or_migrates_state() {
 
 fn assert_unsupported_unchanged(path: &Path) {
     let before = std::fs::read(path).unwrap();
-    for error in [
-        Store::open(path).err(),
-        Store::open_read_only(path).err(),
-        Store::check_compatibility(path, false).err(),
+    let version = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|c| c.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)))
+        .ok();
+    for (call, error) in [
+        ("Store::open", Store::open(path).err()),
+        ("Store::open_read_only", Store::open_read_only(path).err()),
+        (
+            "Store::check_compatibility",
+            Store::check_compatibility(path, false).err(),
+        ),
     ] {
         assert!(
             matches!(
                 error,
                 Some(StoreError::UnsupportedSchema | StoreError::MigrationRequired)
             ),
-            "{error:?}"
+            "call={call} schema_version={version:?} error={error:?}"
         );
-        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            before,
+            "call={call} version={version:?}"
+        );
     }
 }
 
@@ -2269,7 +2279,7 @@ fn compatibility_checks_all_unsupported_versions_without_initializing() {
     );
     std::fs::remove_file(recovery).unwrap();
     drop(Store::open(f.db()).unwrap());
-    for version in (1..=17).chain([19, 99]) {
+    for version in (1..SCHEMA_VERSION).chain([SCHEMA_VERSION + 1, 99]) {
         let c = Connection::open(f.db()).unwrap();
         c.pragma_update(None, "user_version", version).unwrap();
         drop(c);

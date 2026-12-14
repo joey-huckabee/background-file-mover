@@ -514,13 +514,32 @@ mod tests {
         assert!(result.status.success(), "{result:?}");
         let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
         assert_eq!(state.summary().schema_version, 19);
-        let backup = StateInspection::open(f.path("snapshot/state.sqlite")).unwrap();
-        assert_eq!(backup.summary().schema_version, 18);
-        assert_eq!(state.summary().instance_id, backup.summary().instance_id);
+        // VACUUM INTO produces a DELETE-mode snapshot, not live WAL state.
+        // BackupOutput already verified every row before publishing VERIFIED.json.
+        // Inspect this evidence read-only; never change its journal mode.
+        let backup = rusqlite::Connection::open_with_flags(
+            f.path("snapshot/state.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         assert_eq!(
-            state.summary().retained_jobs,
-            backup.summary().retained_jobs
+            backup
+                .pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            18
         );
+        let instance: String = backup
+            .query_row(
+                "SELECT value FROM metadata WHERE key='instance_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let jobs: i64 = backup
+            .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(state.summary().instance_id, instance);
+        assert_eq!(state.summary().retained_jobs, jobs);
     }
     #[test]
     #[ignore = "requires an audited schema-18 predecessor executable"]
