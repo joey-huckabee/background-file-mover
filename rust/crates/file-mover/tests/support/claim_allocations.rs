@@ -62,6 +62,31 @@ fn crash(f: &mut Fixture, resume: &Resume) {
     std::fs::write(resume.0.join("go"), b"").unwrap();
     wait_exclusion(f);
 }
+// The old all-daemon refusal is replaced by an authoritative per-job fence.
+// Also prove that the rest of the service can still make a new handoff.
+pub(super) fn start_fenced(f: &mut Fixture) {
+    f.start();
+    let reviewed = wait_status(f, "1", 30, |v| {
+        v["details"]["condition"] == "ReviewRequired"
+    });
+    assert!(reviewed["details"]["last_problem"]["diagnostic"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("allocation ")));
+    f.write("independent", b"unrelated job must progress");
+    let reply = f.post(&f.input("independent-fence-control", json!(["independent"])));
+    assert_eq!(reply.0, 202);
+    assert_eq!(reply.1["job_id"], "2");
+    wait_status(f, "2", 30, |v| v["source_paths_released"] == true);
+    f.stop();
+    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    assert!(store.allocation_fenced(1).unwrap());
+    assert!(!store.allocation_fenced(2).unwrap());
+    assert!(matches!(
+        store.get_for_effect(1),
+        Err(mover_store::StoreError::AllocationRecoveryRequired)
+    ));
+    assert!(store.get_for_effect(2).unwrap().is_some());
+}
 #[test]
 fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
     if !cfg!(feature = "nfs-qualification") {
@@ -70,16 +95,16 @@ fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
     for (point, created, recoverable) in [
         ("claim_allocation_before_prepare", false, true),
         ("claim_allocation_prepare_before_commit", false, true),
-        ("claim_allocation_prepare_after_commit", false, false),
-        ("claim_allocation_prepared", false, false),
+        ("claim_allocation_prepare_after_commit", false, true),
+        ("claim_allocation_prepared", false, true),
         ("claim_allocation_created", true, false),
         ("claim_allocation_synced", true, false),
         ("claim_allocation_before_receipt", true, false),
         ("claim_allocation_receipt_before_commit", true, false),
-        ("claim_allocation_receipt_after_commit", true, false),
-        ("claim_allocation_attach_before_commit", true, false),
+        ("claim_allocation_receipt_after_commit", true, true),
+        ("claim_allocation_attach_before_commit", true, true),
         ("claim_allocation_attach_after_commit", true, true),
-        ("claim_allocation_receipted", true, false),
+        ("claim_allocation_receipted", true, true),
         ("claim_allocation_attached", true, true),
     ] {
         let mut f = Fixture::new(300);
@@ -130,11 +155,7 @@ fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
             );
             f.stop();
         } else {
-            let refusal = refused_start(&f.root.join("config.json"));
-            assert!(
-                refusal.contains("AllocationRecoveryRequired"),
-                "{point}: {refusal}"
-            );
+            start_fenced(&mut f);
             assert_eq!(
                 std::fs::read(f.root.join("source/current/data")).unwrap(),
                 b"original allocation payload"
@@ -171,12 +192,8 @@ fn retiring_claim_allocation_survives_crash_on_both_sides_of_rmdir() {
             present,
             "{point}"
         );
-        if pending {
-            let refusal = refused_start(&f.root.join("config.json"));
-            assert!(
-                refusal.contains("AllocationRecoveryRequired"),
-                "{point}: {refusal}"
-            );
+        if pending && present {
+            start_fenced(&mut f);
         } else {
             f.start();
             assert_eq!(status(&f, "1").1["details"]["missing"][0]["blocked"], true);
@@ -206,13 +223,11 @@ fn claim_allocation_sync_failure_keeps_prepared_and_production_ignores_the_fault
             b"original"
         );
         assert!(f.root.join("source/.file-mover/1-0").is_dir());
-        assert!(
-            std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
-        assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
+        assert!(std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
+            .unwrap()
+            .next()
+            .is_none());
+        start_fenced(&mut f);
     }
 }
 
@@ -238,7 +253,7 @@ fn foreign_allocation_content_is_never_adopted_or_removed() {
         std::fs::read(f.root.join("source/current/data")).unwrap(),
         b"unclaimed original"
     );
-    assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
+    start_fenced(&mut f);
 }
 
 #[test]
@@ -311,18 +326,27 @@ fn missing_retiring_allocation_is_uncertain_and_never_forgotten() {
         assert_eq!(reply.0, 409);
         assert_eq!(reply.1["error"], "recording_blocked");
         f.stop();
-        // The rendezvous was after the Retiring commit. Release can only
-        // retire that row; refusal to reopen proves it did not do so.
-        assert!(matches!(
-            mover_store::Store::open(f.root.join("state/jobs.sqlite")),
-            Err(mover_store::StoreError::AllocationRecoveryRequired)
-        ));
+        // Live negative lookup never retires the row. Reopening the metadata
+        // is safe; only the next guarded cold-start pass may prove local absence.
+        let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+        assert_eq!(
+            store.claim_allocation(1, 0).unwrap().unwrap().phase,
+            mover_store::allocations::AllocationPhase::Retiring
+        );
+        drop(store);
         assert_eq!(renamed.is_dir(), rename);
         assert_eq!(
             std::fs::read(f.root.join("source/current/data")).unwrap(),
             b"unclaimed original"
         );
-        assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
+        if rename {
+            start_fenced(&mut f);
+        } else {
+            f.start();
+            f.stop();
+            let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+            assert!(store.claim_allocation(1, 0).unwrap().is_none());
+        }
     }
 }
 
@@ -387,6 +411,13 @@ fn release_child_negative_lookup_keeps_the_exact_retiring_row() {
         drop(guard);
         drop(store);
         f.retire_test_epoch(); // All direct children have exited; test-only epoch.
-        assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
+        if rename {
+            start_fenced(&mut f);
+        } else {
+            f.start();
+            f.stop();
+            let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+            assert!(store.claim_allocation(1, 0).unwrap().is_none());
+        }
     }
 }

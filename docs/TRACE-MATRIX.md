@@ -170,3 +170,19 @@ ordinary lane, verifies claim admission/order and ordinary progress with real
 commits. See [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending).
 No requirement disposition or release gate changes; full-suite/load repeats,
 SLES modes and review remain required.
+
+
+## R17: R04-4 startup reconciliation / inspection (2026-12-14)
+
+[R04-4](DURABLE-ALLOCATION-RECOVERY.md) authors the pre-READY, supervised recovery
+pass, bounded metadata paging and authoritative per-job effect fences. Valid
+pending rows no longer imply a global startup refusal; invalid/cross-linked
+metadata still does. Local reliable absence and positive receipts are distinct
+proofs; remote negative lookups remain fenced. No filesystem deletion/adoption
+is added. Source/delivery/retry/cleanup/delete gates retain unresolved rows and
+reservations while reads, established replay and independent jobs can proceed.
+The authored rollback, last-row corruption, paged-read/exclusion, policy and
+crash-cell controls require coordinator execution, both fresh SLES modes and
+independent review. Only the validated merge supersedes the interim R04-2→4
+implementation hold. R04-5/6 remain; RC-06 is Missing and all eight FR gates are
+Open. No L2 disposition/count changes or target qualification are claimed.

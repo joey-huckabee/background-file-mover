@@ -519,7 +519,7 @@ fn claim_file(
     mut gate: Option<(&RetryGate, &mut bool)>,
 ) -> Result<Accepted, ClaimError> {
     let job = store
-        .get(job_id)?
+        .get_for_effect(job_id)?
         .ok_or(ClaimError::Blocked("unknown job"))?;
     if !guard.matches_path(&job.context.source_root_path) {
         return Err(ClaimError::Blocked("source scope changed"));

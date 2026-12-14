@@ -290,3 +290,17 @@ Approved implementation sequence (2026-12-14), separate small PRs from main:
 6. **R04-6:** exact-artifact crash/evidence ledger and operator recovery evidence.
 
 Keep each PR auditable; no RC/FR closure until the entire approved scope has evidence.
+
+## R04-4 implementation scope (2026-12-14)
+
+[DURABLE-ALLOCATION-RECOVERY.md](DURABLE-ALLOCATION-RECOVERY.md) records the
+new authored startup/per-job-fence and paged-inspection implementation and its
+pending validation. The recovery table above remains the safety envelope, not
+proof that every permitted operation is implemented/qualified. Following the
+coordinator's explicit “never delete/adopt” boundary, this slice does **not**
+repeat rmdir for a present Retiring area, even when its empty identity matches;
+it preserves/fences it for operator resolution (R04-5). Local durable absence
+may retire metadata after fresh exclusion/rechecks/sync; an NFS negative lookup
+cannot. Positive receipted objects may resume normal attachment; this is not
+name-based adoption. Invalid metadata still refuses startup globally. No user
+release gate, target qualification or production enablement is closed here.

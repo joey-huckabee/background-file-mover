@@ -94,6 +94,7 @@ fn job_eligible(c: &Connection, job_id: i64) -> Result<Option<Accepted>> {
         || !job.recording.is_committed()
         || load_manifest(c, job_id)?.is_none_or(|m| m.phase != 4)
         || deletions::active(c, job_id)?
+        || allocations::unresolved(c, job_id)?
     {
         return Ok(None);
     }

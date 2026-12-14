@@ -72,9 +72,6 @@ impl StateInspection {
         }
         validate_job_sequence(&c)?;
         let instance_id = validate_contents_with(&c, version, visit)?;
-        if current {
-            allocations::require_inactive(&c)?;
-        }
         let retained_jobs = c.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
         Ok(Self {
             connection: c,

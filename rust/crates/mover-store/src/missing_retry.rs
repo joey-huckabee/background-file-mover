@@ -2,8 +2,8 @@
 //! store side. Discovery of jobs to visit, fresh admission before a new claim
 //! is authorized, and clock-anomaly lookups. No new state: the `missing` and
 //! `claims` tables already record first absence, deadlines, blocks and
-//! intents. Unresolved allocation journals are also candidates, but never
-//! authorize another create or source effect without their own reconciliation.
+//! intents. Startup reconciliation handles unresolved allocation journals;
+//! a still-fenced job cannot dispatch timer filesystem effects.
 use super::*;
 
 /// Persist an expired deadline as a block and report whether the job may
@@ -102,7 +102,7 @@ fn discovery_page(db: &Database, after: i64, through: Option<i64>) -> Result<Dis
         let candidate: bool = db
             .connection
             .query_row(DISCOVERY_CANDIDATE, [id], |row| row.get(0))?;
-        if candidate
+        if candidate && !allocations::unresolved(&db.connection, id)?
             && let Some(job) = load(&db.connection, id)?
             && job.recording.handoff() != mover_core::Handoff::Ready202
         {

@@ -1,5 +1,11 @@
 # R04-1: durable allocation schema foundation
 
+**Successor:** [R04-4 allocation recovery](DURABLE-ALLOCATION-RECOVERY.md) authors
+per-job fencing/reconciliation and guarded inspection. Pending validation/review;
+on its validated merge it supersedes this increment's temporary whole-daemon
+pending-journal refusal. The historical cells/results below remain predecessor
+evidence, not execution of the new recovery path.
+
 User approval: 2026-12-14, [R04 design](DURABLE-ALLOCATION-DESIGN.md), fence
 resolution option (a), operator-acknowledged retirement. This PR implements the
 first of six slices. Claim allocation still uses the existing ordering. No new

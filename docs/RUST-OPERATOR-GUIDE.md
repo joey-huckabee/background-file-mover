@@ -1689,3 +1689,22 @@ object; never delete a row, lock or apparently empty area to bypass it. Attached
 claims use normal recovery. Protected pending reconciliation and the separately
 approved operator acknowledgement command are later R04-4/R04-5 work, not shipped
 repair commands in this slice. See [claim allocation limits](DURABLE-CLAIM-ALLOCATION.md).
+
+
+### Pending allocation review (R04-4)
+
+A structurally valid uncertain allocation now fences its job rather than the
+whole daemon. Other jobs, status and established 202 replay continue. The review
+diagnostic identifies the allocation/job/class/phase with a fixed safe reason;
+clearing a diagnostic or retrying does not remove the underlying fence. Preserve
+all state, original/held files, destination objects and unknown content. Do not
+manually edit the journal or adopt/delete an object by its expected name.
+
+With the service and its old workers stopped, the non-root service user can run
+`file-mover --inspect-allocations CONFIG.json --after 0 --limit 32`. Follow
+`next_after` until null. This guarded read-only metadata view performs no payload
+filesystem inspection or recovery and excludes a running daemon. Full typed
+validation still runs before any page is returned; corrupt/unsupported state
+continues to refuse startup. See [R04-4](DURABLE-ALLOCATION-RECOVERY.md) for the
+recovery table, exact limits and pending qualification. Operator-acknowledged
+retirement is R04-5, not an implemented command here.

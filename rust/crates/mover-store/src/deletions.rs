@@ -127,9 +127,10 @@ fn stopped(tx: &Connection, id: i64) -> Result<Option<bool>> {
         return Ok(None);
     };
     Ok(Some(
-        job.recording.is_committed()
+        (job.recording.is_committed()
             || cancellations::get(tx, id)?
-                .is_some_and(|c| c.state == cancellations::CancelState::Cancelled),
+                .is_some_and(|c| c.state == cancellations::CancelState::Cancelled))
+            && !allocations::unresolved(tx, id)?,
     ))
 }
 
@@ -326,6 +327,8 @@ fn superseded(c: &Connection, only: Option<(i64, i64, i64)>) -> Result<Option<(i
          WHERE p.job_id=t.job_id AND p.file_index=t.file_index AND p.phase=4) \
          AND NOT EXISTS(SELECT 1 FROM destination_deletion_targets d WHERE d.job_id=t.job_id \
          AND d.kind='UnfinishedDestinationStaging' AND d.file_index=t.file_index AND d.attempt=t.attempt) \
+         AND NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=t.job_id \
+         AND a.phase IN (0,1,3)) \
          AND (?1 IS NULL OR (t.job_id=?1 AND t.file_index=?2 AND t.attempt=?3)) \
          ORDER BY t.job_id,t.file_index,t.attempt LIMIT 1",
         params![job, file, attempt],
@@ -500,8 +503,9 @@ impl Store {
             let next: Option<(i64, i64)> = db
                 .connection
                 .query_row(
-                    "SELECT job_id,file_index FROM deletion_targets WHERE state='Pending' \
-                     ORDER BY job_id,file_index LIMIT 1",
+                    "SELECT job_id,file_index FROM deletion_targets t WHERE state='Pending' \
+                     AND NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=t.job_id \
+                     AND a.phase IN (0,1,3)) ORDER BY job_id,file_index LIMIT 1",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -561,8 +565,10 @@ impl Store {
             let c = &db.connection;
             let next: Option<(i64, String, i64, i64)> = c
                 .query_row(
-                    "SELECT job_id,kind,file_index,attempt FROM destination_deletion_targets \
-                     WHERE state='Pending' ORDER BY job_id,kind,file_index,attempt LIMIT 1",
+                    "SELECT job_id,kind,file_index,attempt FROM destination_deletion_targets t \
+                     WHERE state='Pending' AND NOT EXISTS(SELECT 1 FROM allocation_intents a \
+                     WHERE a.job_id=t.job_id AND a.phase IN (0,1,3)) \
+                     ORDER BY job_id,kind,file_index,attempt LIMIT 1",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )

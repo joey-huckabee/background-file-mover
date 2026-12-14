@@ -3,6 +3,8 @@
 use super::*;
 
 mod claims;
+mod pending;
+pub use pending::{AllocationChild, PendingJobsPage, PENDING_PAGE_LIMIT};
 pub(super) mod destination;
 /// Shared canonical envelope; retain the R04-2 name for claim-only transitions.
 pub type AllocationRecord = ClaimAllocation;
@@ -413,6 +415,26 @@ impl AllocationReceipt {
         Ok(result)
     }
 }
+/// Directory metadata legitimately changes when descendants are created. Only
+/// stable directory identity plus exact modes may match a committed create
+/// descriptor on restart. File/source assertions remain exact.
+pub fn same_allocation_scope(a: &AllocationObservation, b: &AllocationObservation) -> bool {
+    let stable = |o: &ObjectIdentity| (o.device, o.inode, o.uid);
+    a.kind == b.kind
+        && a.job_id == b.job_id
+        && a.file_index == b.file_index
+        && a.attempt == b.attempt
+        && a.root_path == b.root_path
+        && a.relative_path == b.relative_path
+        && stable(&a.root) == stable(&b.root)
+        && stable(&a.parent) == stable(&b.parent)
+        && stable(&a.namespace) == stable(&b.namespace)
+        && a.directory_modes == b.directory_modes
+        && a.source_name == b.source_name
+        && a.source == b.source
+        && a.expected_size == b.expected_size
+        && a.size_policy_enabled == b.size_policy_enabled
+}
 pub fn allocation_digest(
     authorization: &AllocationAuthorization,
     observation: &AllocationObservation,
@@ -421,15 +443,12 @@ pub fn allocation_digest(
     Ok(format!("{:x}", Sha256::digest(frame.as_bytes())))
 }
 
-pub(super) fn require_inactive(c: &Connection) -> Result<()> {
-    if c.query_row(
+pub(super) fn any_pending(c: &Connection) -> Result<bool> {
+    Ok(c.query_row(
         "SELECT EXISTS(SELECT 1 FROM allocation_intents WHERE phase IN (0,1,3))",
         [],
         |r| r.get(0),
-    )? {
-        return Err(StoreError::AllocationRecoveryRequired);
-    }
-    Ok(())
+    )?)
 }
 
 pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {

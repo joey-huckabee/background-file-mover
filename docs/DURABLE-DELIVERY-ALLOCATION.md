@@ -1,5 +1,11 @@
 # R04-3: destination allocation ordering
 
+**Successor:** [R04-4 allocation recovery](DURABLE-ALLOCATION-RECOVERY.md) authors
+per-job fencing/reconciliation and guarded inspection. Pending validation/review;
+on its validated merge it supersedes this increment's temporary whole-daemon
+pending-journal refusal. The historical cells/results below remain predecessor
+evidence, not execution of the new recovery path.
+
 Implementation candidate following [the approved design](DURABLE-ALLOCATION-DESIGN.md)
 and [R04-2](DURABLE-CLAIM-ALLOCATION.md), merged as #158 (`8fe7435a`). This
 adds recording/layout, payload staging and manifest staging. **Local results

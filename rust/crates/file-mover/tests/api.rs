@@ -1,3 +1,6 @@
+#[path = "support/allocation_recovery.rs"]
+mod allocation_recovery;
+
 #[path = "support/destination_allocations.rs"]
 mod destination_allocations;
 
@@ -182,12 +185,23 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             assert!(!log.contains("private recording contents"));
             assert!(!log.contains(f.root.to_str().unwrap()));
             if !recoverable {
-                // R04-3 journals every exclusive destination create. Until R04-4,
-                // an uncertain allocation now fences startup, not just retry.
-                assert!(
-                    refused_start(&f.root.join("config.json"))
-                        .contains("AllocationRecoveryRequired")
-                );
+                if matches!(fault, "staging_allocate" | "manifest_allocate") {
+                    // Before-create failure left a trustworthy local absence.
+                    // The new pre-READY pass can finish the original allocation.
+                    f.start();
+                    let current = status(&f, "1").1;
+                    assert_eq!(current["details"]["condition"], "ReviewRequired");
+                    assert_eq!(
+                        current["details"]["delivery_retry"],
+                        reviewed["details"]["delivery_retry"]
+                    );
+                    // Recovery does not clear the prior I/O review decision.
+                    assert_eq!(resume(&f, "1", &resume_body(0)).0, 200);
+                    wait_manifest(&f, "1");
+                    f.stop();
+                    continue;
+                }
+                claim_allocations::start_fenced(&mut f);
                 assert_eq!(committed.exists(), committed_name);
                 assert_eq!(
                     std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
@@ -7703,7 +7717,7 @@ mod sustained_sender_load {
     use std::{
         collections::BTreeSet,
         os::unix::fs::MetadataExt,
-        sync::{Arc, atomic::AtomicBool},
+        sync::{atomic::AtomicBool, Arc},
     };
 
     #[derive(Default)]
@@ -8934,7 +8948,7 @@ fn allocation_pause_change(change: AllocationChange) {
         eprintln!("SKIP: allocation race requires nfs-qualification pause support");
         return;
     }
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::{symlink, MetadataExt};
     struct ReleasePause(PathBuf);
     impl Drop for ReleasePause {
         fn drop(&mut self) {
