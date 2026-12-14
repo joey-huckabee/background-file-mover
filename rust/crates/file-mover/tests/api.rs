@@ -121,7 +121,7 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
         ("staging_allocate", false, false),
         ("staging_allocation_sync", false, false),
         ("staging_allocation_directory_sync", false, false),
-        ("manifest_allocate", false, false),
+        ("manifest_allocate", true, false),
         ("manifest_allocation_sync", false, false),
         ("manifest_staging_sync", false, false),
         ("manifest_truncate", true, false),

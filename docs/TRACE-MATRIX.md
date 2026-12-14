@@ -170,3 +170,12 @@ ordinary lane, verifies claim admission/order and ordinary progress with real
 commits. See [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending).
 No requirement disposition or release gate changes; full-suite/load repeats,
 SLES modes and review remain required.
+
+
+R04-3 NoCreate correction (PR #159, execution pending): explicit authenticated
+no-create outcomes retire only the exact Prepared destination row; foreign
+content and consumed IDs stay intact. Pre-syscall/EEXIST proof is distinct from
+lost/ambiguous/post-create outcomes, which remain fenced. The added store/API/TLS
+controls and CI failure provenance are recorded in
+[DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#definite-nocreate-correction-pr-159-execution-pending).
+This does not deliver R04-4 or change any L2/FR/RC disposition.

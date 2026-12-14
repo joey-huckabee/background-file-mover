@@ -1135,6 +1135,10 @@ fn admin_retry_delivers_a_reviewed_job_and_replays_its_receipt() {
         // Reach review without waiting for backoff, then remove only this
         // test's foreign collision so the reviewed retry can succeed.
         let s = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+        // First recording-root mkdir definitely returned EEXIST: no pending
+        // allocation remains and the foreign bytes are still untouched.
+        assert_eq!(fs::read(collision.join("a")).unwrap(), b"foreign");
+        assert!(!collision.join(".staging").exists());
         while s.status(1).unwrap().unwrap().delivery.unwrap().0 < 3 {
             s.delivery_failed(1, 100).unwrap();
         }

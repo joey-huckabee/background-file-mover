@@ -219,6 +219,36 @@ impl Store {
             })
         })
     }
+    /// Acknowledged NoCreate from the current authenticated allocation child.
+    /// Never inferred from a timeout, lost reply, EIO or a negative lookup.
+    /// Retires only Prepared metadata; no filesystem removal or ID reuse.
+    pub fn retire_destination_allocation_no_create(
+        &self,
+        record: &AllocationRecord,
+        checkpoint: AllocationCheckpoint,
+    ) -> Result<()> {
+        let record = record.clone();
+        self.call(move |db| {
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            exact(&tx, &record)?;
+            if record.phase != AllocationPhase::Prepared
+                || record.receipt.is_some()
+                || record.observation.kind == AllocationKind::Claim
+            {
+                return Err(StoreError::InvalidContext);
+            }
+            tx.execute(
+                "DELETE FROM allocation_intents WHERE allocation_id=?1",
+                [record.id],
+            )?;
+            checkpoint("destination_allocation_no_create_before_commit")?;
+            tx.commit()?;
+            checkpoint("destination_allocation_no_create_after_commit")?;
+            Ok(())
+        })
+    }
     pub fn receipt_destination_allocation(
         &self,
         record: &AllocationRecord,

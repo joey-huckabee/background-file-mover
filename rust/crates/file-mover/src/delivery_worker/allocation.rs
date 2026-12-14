@@ -51,6 +51,7 @@ impl Wire {
 enum Event {
     Prepare { observation: String },
     Receipt { record: Wire, receipt: String },
+    NoCreate { record: Wire },
     Existing { observation: String, object: String },
 }
 #[derive(Serialize, Deserialize)]
@@ -209,6 +210,27 @@ impl Session {
                 self.allocations[slot] = record.clone();
                 Some(record)
             }
+            Event::NoCreate { record } => {
+                let record = record.decode()?;
+                let slot = self
+                    .allocations
+                    .iter()
+                    .position(|r| *r == record)
+                    .ok_or("allocation NoCreate has no current preparation")?;
+                if record.authorization != auth
+                    || !scope.allows(&record.observation)
+                    || record.phase != AllocationPhase::Prepared
+                    || record.receipt.is_some()
+                {
+                    return Err("allocation NoCreate scope mismatch".into());
+                }
+                store.retire_destination_allocation_no_create(
+                    &record,
+                    mover_fs::allocation::checkpoint,
+                )?;
+                self.allocations.remove(slot);
+                None
+            }
             Event::Existing {
                 observation,
                 object,
@@ -282,6 +304,17 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
             return Err("allocation acknowledgement authority mismatch".into());
         }
         Ok(record)
+    }
+    fn no_create(&mut self, record: &AllocationRecord) -> Result<()> {
+        if self
+            .exchange(Event::NoCreate {
+                record: Wire::new(record)?,
+            })?
+            .is_some()
+        {
+            return Err("invalid NoCreate acknowledgement".into());
+        }
+        Ok(())
     }
     fn receipt(&mut self, record: &AllocationRecord, receipt: &AllocationReceipt) -> Result<()> {
         let ack = self
@@ -484,6 +517,25 @@ mod tests {
             record: Some(Wire::new(&r).unwrap()),
         };
         assert!(serde_json::to_vec(&ack).unwrap().len() <= EVENT_LIMIT);
+    }
+    #[test]
+    fn no_create_is_a_scoped_event_and_cannot_complete_a_payload_command() {
+        let record = record();
+        let event = Envelope {
+            version: 2,
+            sequence: 1,
+            allocation_event: Event::NoCreate {
+                record: Wire::new(&record).unwrap(),
+            },
+        };
+        let bytes = serde_json::to_vec(&event).unwrap();
+        assert!(bytes.len() <= EVENT_LIMIT);
+        let parsed: Envelope = serde_json::from_slice(&bytes).unwrap();
+        let Event::NoCreate { record: wire } = parsed.allocation_event else {
+            panic!("NoCreate event changed")
+        };
+        assert_eq!(wire.decode().unwrap(), record);
+        assert!(scope().complete(&[]).is_err());
     }
     #[test]
     fn acknowledgement_cannot_grant_an_attached_or_retiring_create() {

@@ -364,9 +364,25 @@ fn destination_exclusive_creates_never_adopt_or_remove_foreign_objects_or_symlin
                 std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
                 b"retained original"
             );
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
-            );
+            if class == "payload" {
+                // Earlier positive layout receipts remain conservatively fenced.
+                assert!(refused_start(&f.root.join("config.json"))
+                    .contains("AllocationRecoveryRequired"));
+            } else {
+                // Definite EEXIST retired only the failed Prepared row.
+                f.start();
+                assert_eq!(status(&f, "1").1["details"]["condition"], "ReviewRequired");
+                f.stop();
+                assert_eq!(
+                    std::fs::read(if class == "directory" {
+                        target.join("unknown")
+                    } else {
+                        target.clone()
+                    })
+                    .unwrap(),
+                    b"foreign contents"
+                );
+            }
         }
     }
 }
@@ -418,6 +434,123 @@ fn destination_changed_parent_refuses_before_creating_in_a_displaced_directory()
             std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
             b"retained original"
         );
-        assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
+        if class == "payload" {
+            assert!(
+                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
+            );
+        } else {
+            f.start();
+            f.stop();
+            assert_eq!(
+                std::fs::read(staging.join("foreign")).unwrap(),
+                b"foreign contents"
+            );
+        }
+    }
+}
+
+#[test]
+fn definite_recording_collision_retires_no_create_and_reviewed_retry_can_deliver() {
+    let mut f = Fixture::new(300);
+    f.stop();
+    provision_destination(&f);
+    f.write("data", b"owned payload");
+    let input = f.input("no-create-reviewed-retry", json!(["data"]));
+    let collision = f
+        .root
+        .join("destination")
+        .join(input["recording_id"].as_str().unwrap());
+    std::fs::create_dir(&collision).unwrap();
+    std::fs::set_permissions(&collision, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(collision.join("foreign"), b"preserve foreign").unwrap();
+    f.start();
+    assert_eq!(f.post(&input).0, 202);
+    wait_status(&f, "1", 30, |v| {
+        v["details"]["delivery_retry"]["failures"]
+            .as_u64()
+            .is_some_and(|n| n >= 1)
+    });
+    f.stop();
+    assert_eq!(
+        std::fs::read(collision.join("foreign")).unwrap(),
+        b"preserve foreign"
+    );
+    assert!(!collision.join(".staging").exists());
+    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    while store.status(1).unwrap().unwrap().delivery.unwrap().0 < 3 {
+        store.delivery_failed(1, 100).unwrap();
+    }
+    drop(store);
+    // Only this fixture removes its own planted collision, never the service.
+    std::fs::remove_file(collision.join("foreign")).unwrap();
+    std::fs::remove_dir(&collision).unwrap();
+    f.start();
+    assert_eq!(status(&f, "1").1["details"]["condition"], "ReviewRequired");
+    assert_eq!(resume(&f, "1", &resume_body(0)).0, 200);
+    assert_eq!(
+        resume(&f, "1", &resume_body(0)).1["details"]["replay"],
+        true
+    );
+    wait_manifest(&f, "1");
+    assert_eq!(
+        std::fs::read(f.destination("1", "data")).unwrap(),
+        b"owned payload"
+    );
+    f.stop();
+}
+
+#[test]
+fn destination_no_create_commit_cuts_preserve_foreign_content_and_unknown_outcomes() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for (point, retired) in [
+        ("destination_allocation_no_create_before_commit", false),
+        ("destination_allocation_no_create_after_commit", true),
+    ] {
+        let mut f = Fixture::new(300);
+        f.stop();
+        provision_destination(&f);
+        f.write("data", b"owned source");
+        let input = f.input(point, json!(["data"]));
+        let collision = f
+            .root
+            .join("destination")
+            .join(input["recording_id"].as_str().unwrap());
+        std::fs::create_dir(&collision).unwrap();
+        std::fs::set_permissions(&collision, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(collision.join("foreign"), b"foreign collision").unwrap();
+        let resume = paused(&mut f, point);
+        let address = f.address;
+        let bytes = post_bytes(&input);
+        let sender = std::thread::spawn(move || {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            socket.write_all(&bytes).unwrap();
+            let _ = socket.take(4096).read_to_end(&mut Vec::new());
+        });
+        wait_pause(&resume.0);
+        kill_paused(&mut f, &resume, point);
+        sender.join().unwrap();
+        assert_eq!(
+            std::fs::read(collision.join("foreign")).unwrap(),
+            b"foreign collision"
+        );
+        assert!(!collision.join(".staging").exists());
+        assert_eq!(
+            std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+            b"owned source"
+        );
+        let opened = mover_store::Store::open(f.root.join("state/jobs.sqlite"));
+        if retired {
+            drop(opened.unwrap());
+        } else {
+            assert!(matches!(
+                opened,
+                Err(mover_store::StoreError::AllocationRecoveryRequired)
+            ));
+        }
     }
 }

@@ -10,6 +10,9 @@ pub trait AllocationSink {
         &mut self,
         observation: &AllocationObservation,
     ) -> AllocationResult<AllocationRecord>;
+    /// Positive child outcome: no create syscall ran, or its exclusive create
+    /// returned EEXIST. Unknown/after-create failures must never call this.
+    fn no_create(&mut self, record: &AllocationRecord) -> AllocationResult<()>;
     fn receipt(
         &mut self,
         record: &AllocationRecord,
@@ -83,6 +86,33 @@ fn path_snapshot(
     )?;
     Ok(chain)
 }
+fn exclusive<T>(
+    sink: &mut dyn AllocationSink,
+    record: &AllocationRecord,
+    operation: &'static str,
+    call: impl FnOnce() -> rustix::io::Result<T>,
+) -> AllocationResult<T> {
+    let mut no_create = true;
+    let result = payload_io::native(operation, || {
+        // Clear BEFORE entering the syscall. Only its definite EEXIST response
+        // restores NoCreate. A failed/lost/ambiguous result is not rollback.
+        no_create = false;
+        let result = call();
+        if matches!(&result, Err(Errno::EXIST)) {
+            no_create = true;
+        }
+        result
+    });
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if no_create {
+                sink.no_create(record)?;
+            }
+            Err(error.into())
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create(
     t: &mover_core::Transfer,
@@ -152,16 +182,23 @@ pub(super) fn create(
     {
         return Err("invalid allocation permission".into());
     }
-    qualification_pause(allocation_checkpoint(
-        kind,
-        relative,
-        AllocationBoundary::Prepared,
-    ))?;
-    if path_snapshot(t, root, parent, &namespace, &observation)? != observed_path {
-        return Err(ClaimError::ObservationChanged.into());
+    let before_create = (|| -> AllocationResult<()> {
+        qualification_pause(allocation_checkpoint(
+            kind,
+            relative,
+            AllocationBoundary::Prepared,
+        ))?;
+        if path_snapshot(t, root, parent, &namespace, &observation)? != observed_path {
+            return Err(ClaimError::ObservationChanged.into());
+        }
+        Ok(())
+    })();
+    if let Err(error) = before_create {
+        sink.no_create(&prepared)?;
+        return Err(error);
     }
     let fd = if directory {
-        payload_io::native("staging_directory_create", || {
+        exclusive(sink, &prepared, "staging_directory_create", || {
             fs::mkdirat(parent, name, Mode::RWXU)
         })?;
         qualification_pause(allocation_checkpoint(
@@ -176,7 +213,7 @@ pub(super) fn create(
         } else {
             "staging_allocate"
         };
-        let fd = payload_io::native(operation, || {
+        let fd = exclusive(sink, &prepared, operation, || {
             fs::openat(
                 parent,
                 name,
@@ -314,6 +351,20 @@ impl AllocationSink for LocalJournal<'_> {
         self.records.push(r.clone());
         Ok(r)
     }
+    fn no_create(&mut self, record: &AllocationRecord) -> AllocationResult<()> {
+        let slot = self
+            .records
+            .iter()
+            .position(|r| r == record)
+            .ok_or("unknown local allocation NoCreate")?;
+        if record.authorization != self.authorization {
+            return Err("local NoCreate authority mismatch".into());
+        }
+        self.store
+            .retire_destination_allocation_no_create(record, checkpoint)?;
+        self.records.remove(slot);
+        Ok(())
+    }
     fn receipt(
         &mut self,
         record: &AllocationRecord,
@@ -360,4 +411,90 @@ pub fn attached(records: &[AllocationRecord]) -> AllocationResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Sink(usize);
+    impl AllocationSink for Sink {
+        fn prepare(&mut self, _: &AllocationObservation) -> AllocationResult<AllocationRecord> {
+            panic!("exclusive syscall control already has preparation")
+        }
+        fn no_create(&mut self, record: &AllocationRecord) -> AllocationResult<()> {
+            assert_eq!(record.phase, AllocationPhase::Prepared);
+            self.0 += 1;
+            Ok(())
+        }
+        fn receipt(&mut self, _: &AllocationRecord, _: &AllocationReceipt) -> AllocationResult<()> {
+            panic!("exclusive helper cannot fabricate a positive receipt")
+        }
+        fn existing(
+            &mut self,
+            _: &AllocationObservation,
+            _: &ObjectIdentity,
+        ) -> AllocationResult<()> {
+            panic!("exclusive helper cannot adopt an existing object")
+        }
+    }
+    fn record() -> AllocationRecord {
+        let object = ObjectIdentity {
+            device: 1,
+            inode: 2,
+            uid: 1000,
+            size: 0,
+            modified_seconds: 1,
+            modified_nanos: 0,
+            links: 1,
+        };
+        AllocationRecord {
+            id: 1,
+            authorization: mover_store::allocations::AllocationAuthorization {
+                instance_id: "a".repeat(32),
+                worker_epoch: "epoch".into(),
+                binding: "binding".into(),
+                scope_pin: "pin".into(),
+            },
+            observation: AllocationObservation {
+                kind: AllocationKind::Directory,
+                job_id: 1,
+                file_index: -1,
+                attempt: 0,
+                root_path: "/destination".into(),
+                relative_path: "1".into(),
+                root: object.clone(),
+                parent: object.clone(),
+                namespace: object,
+                directory_modes: [0o700; 3],
+                source_name: None,
+                source: None,
+                expected_size: None,
+                size_policy_enabled: false,
+            },
+            phase: AllocationPhase::Prepared,
+            receipt: None,
+        }
+    }
+    #[test]
+    fn exclusive_no_create_is_not_inferred_from_ambiguous_syscall_errors() {
+        for (error, expected) in [
+            (Errno::EXIST, 1),
+            (Errno::IO, 0),
+            (Errno::TIMEDOUT, 0),
+            (Errno::INTR, 0),
+            (Errno::NOSPC, 0),
+        ] {
+            let mut sink = Sink(0);
+            assert!(
+                exclusive::<()>(&mut sink, &record(), "no_create_control", || Err(error)).is_err()
+            );
+            assert_eq!(sink.0, expected, "{error}");
+        }
+        let mut sink = Sink(0);
+        exclusive(&mut sink, &record(), "no_create_control", || Ok(())).unwrap();
+        assert_eq!(
+            sink.0, 0,
+            "successful create never permits NoCreate retirement"
+        );
+    }
 }

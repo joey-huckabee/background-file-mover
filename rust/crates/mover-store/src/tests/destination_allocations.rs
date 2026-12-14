@@ -483,3 +483,165 @@ fn shared_receipted_layout_attaches_in_either_parallel_file_order() {
     drop(store);
     drop(Store::open(f.db()).unwrap());
 }
+
+fn prepared_class(kind: AllocationKind) -> (Fixture, Store, AllocationRecord) {
+    let (f, store, auth) = setup();
+    let mut obs = if kind == AllocationKind::Directory {
+        observation(kind, "1", 10)
+    } else {
+        let r = records(&store, &auth);
+        store.save_allocated_transfer(&transfer(), &r).unwrap();
+        if kind == AllocationKind::Manifest {
+            published(&store, &transfer());
+            store
+                .save_manifest(&ManifestRecord {
+                    job_id: 1,
+                    bytes: "manifest".into(),
+                    sha256: "a".repeat(64),
+                    phase: 0,
+                    object: None,
+                })
+                .unwrap();
+            observation(kind, "1/.staging/COMMITTED.part", 21)
+        } else {
+            observation(kind, "1/.staging/2.part", 21)
+        }
+    };
+    if kind == AllocationKind::Payload {
+        obs.attempt = 2;
+    }
+    let p = prepare(&store, &auth, obs);
+    (f, store, p)
+}
+fn no_create_after_commit(stage: &'static str) -> std::io::Result<()> {
+    if stage == "destination_allocation_no_create_after_commit" {
+        return Err(std::io::Error::other(
+            "injected NoCreate acknowledgement loss",
+        ));
+    }
+    Ok(())
+}
+#[test]
+fn destination_no_create_retires_only_prepared_and_never_reuses_consumed_ids() {
+    for kind in [
+        AllocationKind::Directory,
+        AllocationKind::Payload,
+        AllocationKind::Manifest,
+    ] {
+        let (f, store, p) = prepared_class(kind);
+        let before = store
+            .retention(Some(1))
+            .unwrap()
+            .unwrap()
+            .destination_reserved_bytes;
+        store
+            .retire_destination_allocation_no_create(&p, checkpoint)
+            .unwrap();
+        store
+            .call(move |db| {
+                let count: i64 = db.connection.query_row(
+                    "SELECT count(*) FROM allocation_intents WHERE allocation_id=?1",
+                    [p.id],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(count, 0);
+                let next: i64 = db.connection.query_row(
+                    "SELECT next_id FROM allocation_sequence",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert!(next > p.id);
+                Ok(())
+            })
+            .unwrap();
+        if kind == AllocationKind::Payload {
+            assert_eq!(
+                store
+                    .retention(Some(1))
+                    .unwrap()
+                    .unwrap()
+                    .destination_reserved_bytes,
+                before - 7
+            );
+        }
+        drop(store);
+        drop(Store::open(f.db()).unwrap());
+    }
+}
+#[test]
+fn destination_no_create_rollback_ack_loss_and_receipted_refusal_preserve_facts() {
+    for after in [false, true] {
+        let (f, store, p) = prepared_class(AllocationKind::Directory);
+        if !after {
+            store
+                .call(|db| {
+                    db.connection.execute_batch(
+                        "CREATE TRIGGER fail_no_create BEFORE DELETE ON allocation_intents \
+                     BEGIN SELECT RAISE(ABORT,'injected NoCreate rollback'); END;",
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let error = store
+            .retire_destination_allocation_no_create(
+                &p,
+                if after {
+                    no_create_after_commit
+                } else {
+                    checkpoint
+                },
+            )
+            .expect_err("injected NoCreate failure");
+        assert!(error.to_string().contains(if after {
+            "injected NoCreate acknowledgement loss"
+        } else {
+            "injected NoCreate rollback"
+        }));
+        if after {
+            drop(store);
+            drop(Store::open(f.db()).unwrap());
+        } else {
+            assert_eq!(phase(&store, p.id), 0);
+            store
+                .call(|db| {
+                    db.connection.execute_batch("DROP TRIGGER fail_no_create")?;
+                    Ok(())
+                })
+                .unwrap();
+            let r = receipt(&store, &p, 20);
+            assert!(store
+                .retire_destination_allocation_no_create(&p, checkpoint)
+                .is_err());
+            assert!(store
+                .retire_destination_allocation_no_create(&r, checkpoint)
+                .is_err());
+            assert_eq!(phase(&store, p.id), 1);
+        }
+    }
+}
+
+#[test]
+fn destination_no_create_cannot_retire_attached_custody_or_a_forged_scope() {
+    let (_f, store, p) = prepared_class(AllocationKind::Directory);
+    let mut forged = p.clone();
+    forged.authorization.worker_epoch = "other-epoch".into();
+    assert!(store
+        .retire_destination_allocation_no_create(&forged, checkpoint)
+        .is_err());
+    assert_eq!(phase(&store, p.id), 0);
+    drop(store);
+    let (f, store, auth) = setup();
+    let r = records(&store, &auth);
+    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    for mut attached in r {
+        attached.phase = crate::allocations::AllocationPhase::Attached;
+        assert!(store
+            .retire_destination_allocation_no_create(&attached, checkpoint)
+            .is_err());
+        assert_eq!(phase(&store, attached.id), 2);
+    }
+    assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}

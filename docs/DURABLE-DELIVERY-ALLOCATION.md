@@ -349,3 +349,62 @@ The historical 10K×256 fixture has an empty journal. It checks preservation of
 worst-case deep layouts, queued command latency under new live allocation load,
 remote failure cells and final-artifact results remain R04-6 evidence obligations;
 none is claimed by a passing old-history benchmark.
+
+
+## Definite NoCreate correction (PR #159, execution pending)
+
+Coordinator reported production CI run `49406207266`, job `152069031855`, failing
+`native_listener::admin::admin_retry_delivers_a_reviewed_job_and_replays_its_receipt`:
+a foreign recording directory caused `staging_directory_create errno=17 EEXIST`.
+The failed mkdir left a Prepared row, so the interim Store refusal blocked the
+test's existing stop / fixture-owned collision removal / reviewed retry. Local
+checks had omitted the `tls` integration binary; those earlier results do not
+prove that suite passed.
+
+The destination journal now accepts an explicit **NoCreate** event, bound to the
+current child/session sequence, exact preparation and allocation scope. After a
+valid preparation acknowledgement, a pre-syscall refusal (including the existing
+qualification-only before-effect fault) or an exclusive mkdir/openat returning
+EEXIST can report NoCreate. A local flag is cleared **before** invoking the syscall;
+EIO, timeout, interruption, lost replies, failure opening a directory after mkdir,
+and any sync/receipt failure after successful creation cannot produce this proof.
+The writer atomically retires only that exact Prepared row with no receipt and
+keeps the allocation sequence consumed. It never removes the foreign object or
+adopts it. Both the supervised child and the local guarded transfer CLI use this
+path; normal delivery diagnostics/review/retry semantics continue. Successful
+creates add no writer commands or transactions; discovery cadence and claim-lane
+fairness are unchanged. No fresh performance result is claimed for this correction.
+
+NoCreate may also be lost: before its metadata commit the Prepared row remains
+fenced; after an applied commit/withheld acknowledgement, authoritative reopen
+finds the retirement. The child cannot perform a create after sending NoCreate.
+Earlier **positive** directory receipts, if any, are not discarded just because a
+later object was not created. Such remaining uncertainty still uses the interim
+whole-daemon fence until R04-4; this correction is not startup reconciliation.
+
+Authored controls cover all destination classes, consumed IDs and payload-byte
+reservation release, rollback and applied acknowledgement loss, forged/Receipted/
+Attached refusal, EEXIST versus ambiguous native errors, private event framing,
+two qualification NoCreate commit cuts and a production API collision / restart /
+reviewed retry with exact receipt replay. The existing TLS regression additionally
+checks that foreign bytes survived and no staging directory was created. Existing
+foreign/symlink/pre-syscall-change and manifest-before-effect controls distinguish
+definite non-creation from created-but-unreceipted objects. No assertion or deadline
+is relaxed; no dependency/schema change is introduced.
+
+Run with the gate SQLite flags/namespace and exact matching production and
+qualification service binaries, including the previously omitted test binary:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib destination_no_create -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-fs --lib allocation::tests -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p file-mover --lib delivery_worker::allocation -- --nocapture
+cargo build --manifest-path rust/Cargo.toml -p file-mover
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api definite_recording_collision -- --nocapture
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test tls native_listener::admin::admin_retry_delivers_a_reviewed_job_and_replays_its_receipt -- --exact --nocapture
+```
+
+Then qualification NoCreate/collision/EIO/crash controls, full store/fs/API/**tls**,
+fmt/clippy, fresh SLES production + nfs-qualification gates and review. Cargo is
+unavailable to the worker: the TLS scenario and authored Rust controls have **not**
+been executed here. R04-4 remains separate; no release gate/RC-06 status changes.
