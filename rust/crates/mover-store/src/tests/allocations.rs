@@ -166,7 +166,7 @@ fn allocation_codecs_are_canonical_bounded_and_bind_every_field() {
 }
 
 #[test]
-fn allocation_foundation_is_inactive_and_valid_pending_state_is_offline_only() {
+fn allocation_legacy_api_stays_unjournaled_and_valid_pending_state_is_offline_only() {
     let f = Fixture::new();
     let store = Store::open(f.db()).unwrap();
     let job = store
@@ -459,6 +459,16 @@ fn allocation_attached_claim_allows_recorded_metadata_change_not_inode_change() 
     )
     .unwrap();
     crate::allocations::validate(&c, &auth.instance_id).unwrap();
+    for phase in [1, 3] {
+        c.execute("UPDATE allocation_intents SET phase=?1", [phase])
+            .unwrap();
+        assert!(matches!(
+            crate::allocations::validate(&c, &auth.instance_id),
+            Err(StoreError::CorruptState)
+        ));
+    }
+    c.execute("UPDATE allocation_intents SET phase=2", [])
+        .unwrap();
     // No filesystem existence check: legitimate later removal is interpreted
     // through normal custody/removal receipts in R04-4, never by recreating it.
     area.inode += 1;

@@ -1,0 +1,464 @@
+use super::*;
+use crate::allocations::{
+    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
+    AllocationPhase, AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement,
+};
+fn setup() -> (
+    Fixture,
+    Store,
+    AllocationAuthorization,
+    AllocationObservation,
+) {
+    let f = Fixture::new();
+    let store = Store::open(f.db()).unwrap();
+    store
+        .enroll_source("/mnt/recordings", "binding", "pin")
+        .unwrap();
+    let job = store
+        .accept(&input("g", "journal", "data"), &context())
+        .unwrap();
+    let identity = |inode| ObjectIdentity {
+        device: 1,
+        inode,
+        uid: 1000,
+        size: 7,
+        modified_seconds: 1,
+        modified_nanos: 0,
+        links: 1,
+    };
+    let auth = AllocationAuthorization {
+        instance_id: store.instance_id().unwrap(),
+        worker_epoch: "epoch".into(),
+        binding: "binding".into(),
+        scope_pin: "pin".into(),
+    };
+    let obs = AllocationObservation {
+        kind: AllocationKind::Claim,
+        job_id: job.job_id,
+        file_index: 0,
+        attempt: 0,
+        root_path: "/mnt/recordings".into(),
+        relative_path: format!(".file-mover/{}-0", job.job_id),
+        root: identity(10),
+        parent: identity(11),
+        namespace: identity(12),
+        directory_modes: [0o755, 0o755, 0o700],
+        source_name: Some("current/data".into()),
+        source: Some(identity(13)),
+        expected_size: None,
+        size_policy_enabled: false,
+    };
+    (f, store, auth, obs)
+}
+fn prepared(
+    store: &Store,
+    auth: AllocationAuthorization,
+    obs: AllocationObservation,
+) -> ClaimAllocation {
+    store
+        .prepare_claim_allocation(auth, obs, false, || 0, checkpoint)
+        .unwrap()
+        .unwrap()
+}
+fn receipted(store: &Store, record: &ClaimAllocation) -> ClaimAllocation {
+    let mut object = record.observation.namespace.clone();
+    object.inode = 20;
+    let r = AllocationReceipt {
+        allocation_id: record.id,
+        descriptor_sha256: allocation_digest(&record.authorization, &record.observation).unwrap(),
+        object,
+        mode: 0o700,
+        synced: true,
+    };
+    store
+        .receipt_claim_allocation(record, r, checkpoint)
+        .unwrap()
+}
+
+#[test]
+fn claim_allocation_attachment_and_history_are_transactional() {
+    let (f, store, auth, obs) = setup();
+    let id = obs.job_id;
+    store.configure_limits(10, 7).unwrap();
+    let p = prepared(&store, auth.clone(), obs.clone());
+    let mut second = obs.clone();
+    second.file_index = 1;
+    second.relative_path = format!(".file-mover/{id}-1");
+    second.source_name = Some("current/telemetry/events".into());
+    second.expected_size = Some(u64::MAX);
+    second.source.as_mut().unwrap().inode = 14;
+    assert!(matches!(
+        store.prepare_claim_allocation(auth.clone(), second, false, || 0, checkpoint),
+        Err(StoreError::AdmissionFull)
+    ));
+    assert_eq!(
+        store
+            .prepare_claim_allocation(auth, obs, false, || 0, checkpoint)
+            .unwrap(),
+        Some(p.clone())
+    );
+    assert!(store.claim_intent(id, 0).unwrap().is_none());
+    assert!(matches!(
+        store.begin_claim(&p.intent().unwrap()),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+    let r = receipted(&store, &p);
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_attach BEFORE INSERT ON claims ",
+                "BEGIN SELECT RAISE(ABORT,'injected allocation attach'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .attach_claim_allocation(&r, false, || 0, checkpoint)
+        .expect_err("rollback");
+    assert!(error.to_string().contains("injected allocation attach"));
+    assert_eq!(store.claim_allocation(id, 0).unwrap(), Some(r.clone()));
+    assert!(store.claim_intent(id, 0).unwrap().is_none());
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_attach")?;
+            Ok(())
+        })
+        .unwrap();
+    store.configure_limits(10, 7).unwrap();
+    assert!(store
+        .attach_claim_allocation(&r, false, || 0, checkpoint)
+        .unwrap());
+    assert_eq!(
+        store
+            .retention(Some(id))
+            .unwrap()
+            .unwrap()
+            .source_reserved_bytes,
+        7
+    );
+    let attached = store.claim_allocation(id, 0).unwrap().unwrap();
+    assert_eq!(attached.phase, AllocationPhase::Attached);
+    assert!(store
+        .retire_claim_allocation(&attached, checkpoint)
+        .is_err());
+    store.finish_claim(&attached.intent().unwrap()).unwrap();
+    drop(store);
+    let store = Store::open(f.db()).unwrap(); // Attached is ordinary recoverable custody.
+    assert_eq!(
+        store.claim_allocation(id, 0).unwrap(),
+        Some(attached.clone())
+    );
+    store.admin_cancel(id, "operator", 1).unwrap();
+    assert_eq!(
+        store.settle_cancellations(2, || false, |_| false).unwrap(),
+        1
+    );
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_history BEFORE DELETE ON jobs ",
+                "BEGIN SELECT RAISE(ABORT,'injected allocation history'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .admin_clear(id, |_| false)
+        .expect_err("history rollback");
+    assert!(error.to_string().contains("injected allocation history"));
+    assert_eq!(store.claim_allocation(id, 0).unwrap(), Some(attached));
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_history")?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.admin_clear(id, |_| false).unwrap(),
+        history::ClearOutcome::Cleared
+    );
+    assert!(store.claim_allocation(id, 0).unwrap().is_none());
+    assert_eq!(
+        store
+            .call(|db| Ok(db.connection.query_row(
+                "SELECT next_id FROM allocation_sequence",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?))
+            .unwrap(),
+        2
+    );
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+
+#[test]
+fn claim_allocation_admission_rechecks_and_retiring_fences_settlement() {
+    for cancel in [false, true] {
+        let (_f, store, auth, obs) = setup();
+        let id = obs.job_id;
+        store.note_missing(id, 0, 0).unwrap();
+        let p = store
+            .prepare_claim_allocation(auth, obs, true, || 1, checkpoint)
+            .unwrap()
+            .unwrap();
+        let r = receipted(&store, &p);
+        if cancel {
+            store.admin_cancel(id, "operator", 2).unwrap();
+        }
+        assert!(!store
+            .attach_claim_allocation(&r, true, move || if cancel { 2 } else { 300 }, checkpoint)
+            .unwrap());
+        assert!(store.claim_intent(id, 0).unwrap().is_none());
+        assert_eq!(store.claim_allocation(id, 0).unwrap(), Some(r.clone()));
+        let retiring = store.retire_claim_allocation(&r, checkpoint).unwrap();
+        assert_eq!(retiring.phase, AllocationPhase::Retiring);
+        assert_eq!(
+            store
+                .retention(Some(id))
+                .unwrap()
+                .unwrap()
+                .source_reserved_bytes,
+            7
+        );
+        store.admin_cancel(id, "operator", 301).unwrap();
+        assert_eq!(
+            store
+                .settle_cancellations(302, || false, |_| false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store.admin_clear(id, |_| false).unwrap(),
+            history::ClearOutcome::Skipped
+        );
+        // Exited-child removal+sync proof supplied by the trusted supervisor.
+        store
+            .finish_claim_allocation_retirement(
+                &retiring,
+                ClaimAllocationRetirement::RemovedAndSynced,
+                checkpoint,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .retention(Some(id))
+                .unwrap()
+                .unwrap()
+                .source_reserved_bytes,
+            0
+        );
+        assert_eq!(
+            store
+                .settle_cancellations(303, || false, |_| false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store.admin_clear(id, |_| false).unwrap(),
+            history::ClearOutcome::Cleared
+        );
+    }
+}
+
+#[test]
+fn claim_allocation_pre_effect_refusal_consumes_id_without_claim_or_deletion() {
+    let (_f, store, auth, obs) = setup();
+    let p = prepared(&store, auth.clone(), obs.clone());
+    assert_eq!(store.missing_retry_jobs().unwrap(), vec![(obs.job_id, 0)]);
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_no_create BEFORE DELETE ON allocation_intents ",
+                "BEGIN SELECT RAISE(ABORT,'injected no-create retirement'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .finish_claim_allocation_retirement(&p, ClaimAllocationRetirement::NoCreate, checkpoint)
+        .expect_err("no-create rollback");
+    assert!(error.to_string().contains("injected no-create retirement"));
+    assert_eq!(
+        store.claim_allocation(p.observation.job_id, 0).unwrap(),
+        Some(p.clone())
+    );
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_no_create")?;
+            Ok(())
+        })
+        .unwrap();
+    // Only an explicit negative receipt BEFORE any create attempt permits this.
+    store
+        .finish_claim_allocation_retirement(&p, ClaimAllocationRetirement::NoCreate, checkpoint)
+        .unwrap();
+    let next = prepared(&store, auth, obs);
+    assert!(next.id > p.id);
+    assert!(store
+        .claim_intent(next.observation.job_id, 0)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn claim_allocation_preparation_refuses_capacity_cancel_scope_and_deadline() {
+    for case in 0..4 {
+        let (_f, store, mut auth, obs) = setup();
+        match case {
+            0 => store.configure_limits(10, 6).unwrap(),
+            1 => {
+                store.admin_cancel(obs.job_id, "operator", 1).unwrap();
+            }
+            2 => auth.scope_pin = "foreign".into(),
+            _ => {
+                store.note_missing(obs.job_id, 0, 0).unwrap();
+            }
+        }
+        let result =
+            store.prepare_claim_allocation(auth, obs.clone(), case == 3, || 300, checkpoint);
+        match case {
+            0 => assert!(matches!(result, Err(StoreError::AdmissionFull))),
+            1 => assert!(matches!(result, Err(StoreError::Cancelled))),
+            2 => assert!(matches!(result, Err(StoreError::InvalidContext))),
+            _ => assert_eq!(result.unwrap(), None),
+        }
+        assert!(store.claim_allocation(obs.job_id, 0).unwrap().is_none());
+        assert!(store.claim_intent(obs.job_id, 0).unwrap().is_none());
+    }
+}
+
+#[test]
+fn claim_allocation_receipt_commit_failure_keeps_prepared_and_cancel_pending() {
+    let (f, store, auth, obs) = setup();
+    let p = prepared(&store, auth, obs);
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_receipt BEFORE UPDATE ON allocation_intents ",
+                "WHEN NEW.phase=1 BEGIN SELECT RAISE(ABORT,'injected allocation receipt'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let mut object = p.observation.namespace.clone();
+    object.inode = 20;
+    let error = store
+        .receipt_claim_allocation(
+            &p,
+            AllocationReceipt {
+                allocation_id: p.id,
+                descriptor_sha256: allocation_digest(&p.authorization, &p.observation).unwrap(),
+                object,
+                mode: 0o700,
+                synced: true,
+            },
+            checkpoint,
+        )
+        .expect_err("injected receipt persistence failure");
+    assert!(error.to_string().contains("injected allocation receipt"));
+    assert_eq!(
+        store.claim_allocation(p.observation.job_id, 0).unwrap(),
+        Some(p.clone())
+    );
+    assert!(store
+        .claim_intent(p.observation.job_id, 0)
+        .unwrap()
+        .is_none());
+    store
+        .admin_cancel(p.observation.job_id, "operator", 1)
+        .unwrap();
+    assert_eq!(
+        store.settle_cancellations(2, || false, |_| false).unwrap(),
+        0
+    );
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_receipt")?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    assert!(matches!(
+        Store::open(f.db()),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+}
+
+#[test]
+fn claim_allocation_retirement_rollback_keeps_the_fence_and_capacity() {
+    let (_f, store, auth, obs) = setup();
+    let p = prepared(&store, auth, obs);
+    let r = receipted(&store, &p);
+    assert!(store
+        .finish_claim_allocation_retirement(
+            &p,
+            ClaimAllocationRetirement::RemovedAndSynced,
+            checkpoint
+        )
+        .is_err());
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_retire BEFORE UPDATE ON allocation_intents ",
+                "WHEN NEW.phase=3 BEGIN SELECT RAISE(ABORT,'injected Retiring commit'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .retire_claim_allocation(&r, checkpoint)
+        .expect_err("injected Retiring failure");
+    assert!(error.to_string().contains("injected Retiring commit"));
+    assert_eq!(
+        store.claim_allocation(r.observation.job_id, 0).unwrap(),
+        Some(r.clone())
+    );
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_retire")?;
+            Ok(())
+        })
+        .unwrap();
+    let retiring = store.retire_claim_allocation(&r, checkpoint).unwrap();
+    assert!(store
+        .finish_claim_allocation_retirement(
+            &retiring,
+            ClaimAllocationRetirement::NoCreate,
+            checkpoint
+        )
+        .is_err());
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_finish BEFORE DELETE ON allocation_intents ",
+                "BEGIN SELECT RAISE(ABORT,'injected retirement commit'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .finish_claim_allocation_retirement(
+            &retiring,
+            ClaimAllocationRetirement::RemovedAndSynced,
+            checkpoint,
+        )
+        .expect_err("injected retirement failure");
+    assert!(error.to_string().contains("injected retirement commit"));
+    assert_eq!(
+        store.claim_allocation(r.observation.job_id, 0).unwrap(),
+        Some(retiring)
+    );
+    assert_eq!(
+        store
+            .retention(Some(r.observation.job_id))
+            .unwrap()
+            .unwrap()
+            .source_reserved_bytes,
+        7
+    );
+}
+
+fn checkpoint(_: &'static str) -> std::io::Result<()> {
+    Ok(())
+}

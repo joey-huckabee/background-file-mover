@@ -441,6 +441,8 @@ impl LocalClaimLock {
 /// Administrator must first provision root/.file-mover as a service-owned 0700
 /// directory. Allocation failure or a crash before begin_claim leaves an orphan
 /// that blocks reuse; this API never adopts or deletes an existing directory.
+/// Low-level library primitive: the executable's claim parent journals before
+/// allocation. Calling this helper alone is not that durable coordinator.
 pub fn prepare(job: &Accepted, index: usize) -> Result<ClaimIntent> {
     prepare_checked(None, job, index)
 }
@@ -543,6 +545,18 @@ fn same_allocation_directory(
     Ok(())
 }
 pub fn allocate_claim(observation: &ClaimObservation) -> Result<ClaimIntent> {
+    allocate_claim_report(observation).map(|(intent, _)| intent)
+}
+/// Actual mode and identity are captured from the created, synced directory.
+pub fn allocate_claim_report(observation: &ClaimObservation) -> Result<(ClaimIntent, u32)> {
+    allocate_claim_reported(observation, &mut false)
+}
+/// The flag is cleared BEFORE invoking mkdir, including errors/unknown results.
+pub fn allocate_claim_reported(
+    observation: &ClaimObservation,
+    no_create: &mut bool,
+) -> Result<(ClaimIntent, u32)> {
+    *no_create = true;
     qualification_pause("claim_allocate")?;
     let observed = &observation.intent;
     let fresh = observe_claim(
@@ -576,14 +590,29 @@ pub fn allocate_claim(observation: &ClaimObservation) -> Result<ClaimIntent> {
     let root = root(&observed.root_path)?;
     let namespace = namespace(&root)?;
     let private_name = &observed.private_name;
+    *no_create = false;
     fs::mkdirat(&namespace, private_name.as_str(), Mode::RWXU)?;
+    qualification_pause("claim_allocation_created")?;
+    #[cfg(feature = "nfs-qualification")]
+    if std::env::var("FILE_MOVER_QUALIFICATION_CLAIM_SYNC_FAILURE")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        return Err(ClaimError::Operation("allocation.sync_area", Errno::IO));
+    }
     let area = fs::openat(&namespace, private_name.as_str(), DIRECTORY, Mode::empty())?;
     fs::fsync(&area)?;
     fs::fsync(&namespace)?;
     fs::fsync(&root)?;
     let mut allocated = observed.clone();
-    allocated.area = owned_directory(&area, true)?;
-    Ok(allocated)
+    let (identity, mode) = owned_directory_mode(&area, true)?;
+    if mode != 0o700 {
+        return Err(ClaimError::Blocked("claim allocation mode refused"));
+    }
+    allocated.area = identity;
+    qualification_pause("claim_allocation_synced")?;
+    Ok((allocated, mode))
 }
 
 /// Release an allocation whose claim intent was never recorded (a timer
@@ -592,6 +621,25 @@ pub fn allocate_claim(observation: &ClaimObservation) -> Result<ClaimIntent> {
 /// allocated directory and empty (plain `rmdir`), then syncs the namespace.
 /// Ok(true) removed or already absent; Ok(false) kept (not empty), so the next
 /// claim of the file refuses as an allocation gap does today.
+pub fn release_claim_allocation_observed(
+    allocated: &ClaimIntent,
+    expected_namespace: &ObjectIdentity,
+    modes: [u32; 3],
+) -> Result<bool> {
+    let root = root(&allocated.root_path)?;
+    let (parent, _) = parent(&root, &allocated.source_name)?;
+    let namespace = namespace(&root)?;
+    for ((actual, expected), mode) in [&root, &parent, &namespace]
+        .into_iter()
+        .zip([&allocated.root, &allocated.parent, expected_namespace])
+        .zip(modes)
+    {
+        let (identity, actual_mode) = owned_directory_mode(actual, false)?;
+        same_allocation_directory(&identity, expected, actual_mode, mode)?;
+    }
+    release_claim_allocation(allocated)
+}
+
 pub fn release_claim_allocation(allocated: &ClaimIntent) -> Result<bool> {
     let root = root(&allocated.root_path)?;
     same_directory(&owned_directory(&root, false)?, &allocated.root)?;
@@ -605,9 +653,14 @@ pub fn release_claim_allocation(allocated: &ClaimIntent) -> Result<bool> {
         }
         other => other.map_err(|e| ClaimError::Operation("release.open_area", e))?,
     };
-    same_directory(&owned_directory(&area, true)?, &allocated.area)?;
+    let (identity, mode) = owned_directory_mode(&area, true)?;
+    if mode != 0o700 {
+        return Err(ClaimError::Blocked("release allocation mode changed"));
+    }
+    same_directory(&identity, &allocated.area)?;
     match fs::unlinkat(&namespace, name, AtFlags::REMOVEDIR) {
         Ok(()) => {
+            qualification_pause("claim_allocation_removed")?;
             fs::fsync(&namespace)
                 .map_err(|e| ClaimError::Operation("release.sync_namespace", e))?;
             Ok(true)

@@ -165,7 +165,9 @@ is not permanent closure evidence.
 - **R04 design merged — #152:** [durable intent/receipt/Retiring design](DURABLE-ALLOCATION-DESIGN.md)
   and four-class crash matrix are reviewed/merged. Option (a) and implementation
   were approved 2026-12-14. [R04-1](DURABLE-ALLOCATION-SCHEMA.md) introduces the
-  schema foundation; integration/crash evidence remains absent. RC-06 stays Missing.
+  schema foundation; [R04-2](DURABLE-CLAIM-ALLOCATION.md) authors claim integration
+  and crash controls, with execution/review pending. Other classes/recovery and
+  the final artifact ledger remain. RC-06 stays Missing.
 
 ## FR-01–08: whole-gate audit
 

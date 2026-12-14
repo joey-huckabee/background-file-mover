@@ -522,3 +522,10 @@ mod tests {
         assert!(!f.0.join("jobs.sqlite").exists());
     }
 }
+
+/// Current inherited worker epoch, bound to the named guard and process group.
+pub(crate) fn identity(guard: &InstanceGuard) -> Result<String> {
+    guard.validate()?;
+    require_group(guard)?;
+    serde_json::to_string(&read(guard)?.ok_or_else(blocked)?).map_err(|_| blocked())
+}

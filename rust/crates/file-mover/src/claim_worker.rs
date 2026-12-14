@@ -9,6 +9,7 @@ use std::{
     sync::atomic::AtomicBool,
     time::Duration,
 };
+mod allocation;
 const LIMIT: usize = 32768;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,8 +72,7 @@ enum Assignment {
     },
     Allocate {
         version: u32,
-        claim: ClaimWire,
-        directory_modes: [u32; 3],
+        allocation: allocation::Wire,
     },
     Apply {
         version: u32,
@@ -87,12 +87,10 @@ enum Assignment {
         version: u32,
         claim: ClaimWire,
     },
-    /// Remove an allocation whose intent was never recorded (timer retry
-    /// refused at admission); only that exact empty area. The reply echoes
-    /// the claim when the area is gone, and is a refusal when it was kept.
+    /// Only a durably Retiring, receipted empty allocation can be removed.
     Release {
         version: u32,
-        claim: ClaimWire,
+        allocation: allocation::Wire,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -123,6 +121,10 @@ struct Receipt {
     private_leftovers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory_modes: Option<[u32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocation_receipt: Option<String>,
+    #[serde(default, skip_serializing_if = "no_leftovers")]
+    no_allocation_created: bool,
 }
 fn request(
     assignment: &Assignment,
@@ -154,24 +156,7 @@ fn request_reported(
     leftovers: &mut bool,
     directory_modes: &mut Option<[u32; 3]>,
 ) -> Result<ClaimIntent, ClaimError> {
-    let bytes = serde_json::to_vec(&Request {
-        assignment: assignment.clone(),
-        source_authorization: guard.source_authorization().cloned(),
-    })
-    .map_err(|_| ClaimError::Blocked("claim assignment encoding"))?;
-    if bytes.len() > LIMIT {
-        return Err(ClaimError::Blocked("claim assignment too large"));
-    }
-    CHILD_OPS.with(|n| n.set(n.get() + 1));
-    let bytes = super::payload::exchange(
-        &bytes,
-        "--internal-claim-worker",
-        guard,
-        guard,
-        stop,
-        LIMIT as u64,
-    )
-    .map_err(|_| ClaimError::OutcomeUncertain)?;
+    let bytes = exchange_request(assignment, guard, stop)?;
     decode_receipt_with_modes(
         &bytes,
         diagnostic,
@@ -181,6 +166,30 @@ fn request_reported(
         directory_modes,
         matches!(assignment, Assignment::Allocate { .. }),
     )
+}
+fn exchange_request(
+    assignment: &Assignment,
+    guard: &LocalClaimLock,
+    stop: &AtomicBool,
+) -> Result<Vec<u8>, ClaimError> {
+    let bytes = serde_json::to_vec(&Request {
+        assignment: assignment.clone(),
+        source_authorization: guard.source_authorization().cloned(),
+    })
+    .map_err(|_| ClaimError::Blocked("claim assignment encoding"))?;
+    if bytes.len() > LIMIT {
+        return Err(ClaimError::Blocked("claim assignment too large"));
+    }
+    CHILD_OPS.with(|n| n.set(n.get() + 1));
+    super::payload::exchange(
+        &bytes,
+        "--internal-claim-worker",
+        guard,
+        guard,
+        stop,
+        LIMIT as u64,
+    )
+    .map_err(|_| ClaimError::OutcomeUncertain)
 }
 #[cfg(test)]
 fn decode_receipt(bytes: &[u8]) -> Result<ClaimIntent, ClaimError> {
@@ -220,6 +229,22 @@ fn decode_receipt_with_modes(
     allocating: bool,
 ) -> Result<ClaimIntent, ClaimError> {
     let reply: Receipt = serde_json::from_slice(bytes).map_err(|_| ClaimError::OutcomeUncertain)?;
+    if reply.no_allocation_created
+        && (!allocating
+            || reply.error.is_none()
+            || reply.claim.is_some()
+            || reply.allocation_receipt.is_some())
+    {
+        return Err(ClaimError::OutcomeUncertain);
+    }
+    if reply.allocation_receipt.is_some()
+        && (!allocating || reply.error.is_some() || reply.claim.is_none())
+    {
+        return Err(ClaimError::OutcomeUncertain);
+    }
+    if allocating && reply.error.is_none() && reply.allocation_receipt.is_none() {
+        return Err(ClaimError::OutcomeUncertain);
+    }
     if matches!(&reply.error, Some(Failure::ObservationChanged)) && !allocating {
         return Err(ClaimError::OutcomeUncertain);
     }
@@ -504,6 +529,11 @@ fn claim_file(
         Some((_, true)) => return Ok(job), // Never reopen a producer's reused path.
         Some((intent, false)) => intent,
         None => {
+            if store.claim_allocation(job_id, index)?.is_some() {
+                return Err(ClaimError::Blocked(
+                    "allocation outcome fenced; preserve objects",
+                ));
+            }
             let file = job
                 .recording
                 .submission()
@@ -541,61 +571,25 @@ fn claim_file(
             {
                 return Err(ClaimError::Blocked("observation receipt mismatch"));
             }
-            store.claim_capacity(observed.source.size)?;
-            let allocated = request_diagnosed(
-                &Assignment::Allocate {
-                    version: 1,
-                    claim: ClaimWire::new(&observed),
-                    directory_modes,
-                },
+            match allocation::allocate(
+                store,
                 guard,
                 stop,
+                &job,
+                &observed,
+                directory_modes,
+                check_sizes,
+                gate.is_some(),
                 diagnostic,
-            )?;
-            let mut expected = observed.clone();
-            expected.area = allocated.area.clone();
-            if allocated != expected {
-                return Err(ClaimError::Blocked("allocation receipt mismatch"));
-            }
-            match gate.as_mut() {
-                None => store.begin_claim(&allocated)?,
-                Some((_, refused)) => {
-                    // Admission again, atomically with recording the intent.
-                    // Wall time read when the transaction runs (Allocate may
-                    // have crossed the deadline).
-                    let admitted = match store.begin_claim_admitted(&allocated, crate::now) {
-                        Ok(admitted) => admitted,
-                        Err(mover_store::StoreError::Cancelled) => false,
-                        Err(e) => return Err(e.into()),
-                    };
-                    if !admitted {
+            )? {
+                Some(allocated) => allocated,
+                None => {
+                    if let Some((_, refused)) = gate.as_mut() {
                         **refused = true;
-                        // Nothing recorded: release exactly this empty area.
-                        if let Err(e) = request(
-                            &Assignment::Release {
-                                version: 1,
-                                claim: ClaimWire::new(&allocated),
-                            },
-                            guard,
-                            stop,
-                        ) {
-                            crate::logging::diagnostic_line!(
-                                Warn,
-                                "unrecorded_allocation_kept",
-                                Some(job_id),
-                                Some(index),
-                                Some(crate::logging::Detail::error(&e)),
-                                eprintln!(
-                                    "Claim {job_id} file {index}: unrecorded allocation kept ({})",
-                                    super::diagnostic::describe(&e)
-                                )
-                            );
-                        }
-                        return Err(ClaimError::Blocked("retry claim not admitted"));
                     }
+                    return Err(ClaimError::Blocked("claim not admitted"));
                 }
             }
-            allocated
         }
     };
     if store.claim_intent(job_id, index)? != Some((intent.clone(), false)) {
@@ -620,7 +614,7 @@ fn claim_file(
 pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
     let mut channel = UnixStream::from(std::io::stderr().as_fd().try_clone_to_owned()?);
     channel.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let _instance = mover_fs::InstanceGuard::receive(&mut channel)?;
+    let instance = mover_fs::InstanceGuard::receive(&mut channel)?;
     channel.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut bytes = Vec::new();
     (&mut channel)
@@ -634,17 +628,22 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
     let (version, path) = match &assignment {
         Assignment::Observe {
             version, root_path, ..
-        } => (*version, root_path),
-        Assignment::Allocate { version, claim, .. }
-        | Assignment::Apply { version, claim }
+        } => (*version, root_path.clone()),
+        Assignment::Allocate {
+            version,
+            allocation,
+        }
+        | Assignment::Release {
+            version,
+            allocation,
+        } => (*version, allocation.root_path()?),
+        Assignment::Apply { version, claim }
         | Assignment::Validate { version, claim }
-        | Assignment::Discard { version, claim }
-        | Assignment::Release { version, claim } => (*version, &claim.root_path),
+        | Assignment::Discard { version, claim } => (*version, claim.root_path.clone()),
     };
     if version != 1 {
         return Err("invalid claim protocol version".into());
     }
-    let path = path.clone();
     let operation = match &assignment {
         Assignment::Observe { .. } => "observe",
         Assignment::Allocate { .. } => "allocate",
@@ -656,6 +655,8 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
     let mut boundary = "custody_before";
     let mut private_leftovers = false;
     let mut directory_modes = None;
+    let mut allocation_receipt = None;
+    let mut no_allocation_created = matches!(&assignment, Assignment::Allocate { .. });
     let result: Result<ClaimIntent, ClaimError> = (|| {
         mover_fs::validate_worker_source(&path, request.source_authorization.as_ref())?;
         mover_fs::validate_payload_locks(&path, &path)?;
@@ -679,16 +680,29 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
                 directory_modes = Some(observation.directory_modes);
                 Ok(observation.intent)
             }
-            Assignment::Allocate {
-                claim,
-                directory_modes,
-                ..
-            } => claim.decode().and_then(|intent| {
-                mover_fs::allocate_claim(&mover_fs::ClaimObservation {
-                    intent,
-                    directory_modes,
-                })
-            }),
+            Assignment::Allocate { allocation, .. } => {
+                let record =
+                    allocation.decode(request.source_authorization.as_ref(), &instance, false)?;
+                let (claim, mode) = mover_fs::allocate_claim_reported(
+                    &mover_fs::ClaimObservation {
+                        intent: record.intent()?,
+                        directory_modes: record.observation.directory_modes,
+                    },
+                    &mut no_allocation_created,
+                )?;
+                let receipt = mover_store::allocations::AllocationReceipt {
+                    allocation_id: record.id,
+                    descriptor_sha256: mover_store::allocations::allocation_digest(
+                        &record.authorization,
+                        &record.observation,
+                    )?,
+                    object: claim.area.clone(),
+                    mode,
+                    synced: true,
+                };
+                allocation_receipt = Some(receipt.encode()?);
+                Ok(claim)
+            }
             Assignment::Apply { claim, .. } => claim.decode().and_then(|c| {
                 mover_fs::apply_claim_effect(&c)?;
                 Ok(c)
@@ -697,13 +711,20 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
                 mover_fs::validate_claimed_object(&c)?;
                 Ok(c)
             }),
-            Assignment::Release { claim, .. } => claim.decode().and_then(|c| {
-                if mover_fs::release_claim_allocation(&c)? {
-                    Ok(c)
+            Assignment::Release { allocation, .. } => {
+                let record =
+                    allocation.decode(request.source_authorization.as_ref(), &instance, true)?;
+                let claim = record.intent()?;
+                if mover_fs::release_claim_allocation_observed(
+                    &claim,
+                    &record.observation.namespace,
+                    record.observation.directory_modes,
+                )? {
+                    Ok(claim)
                 } else {
                     Err(ClaimError::Blocked("allocation not empty; kept"))
                 }
-            }),
+            }
             // Removed now or already absent: either way no retained copy remains.
             Assignment::Discard { claim, .. } => claim.decode().and_then(|c| {
                 private_leftovers = mover_fs::discard_retained_source_report(&c)?.1;
@@ -718,6 +739,8 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
     })();
     let reply = match result {
         Ok(c) => Receipt {
+            no_allocation_created: false,
+            allocation_receipt,
             private_leftovers,
             directory_modes,
             version: 1,
@@ -726,6 +749,8 @@ pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
             diagnostic: None,
         },
         Err(e) => Receipt {
+            no_allocation_created,
+            allocation_receipt: None,
             private_leftovers: false,
             directory_modes: None,
             version: 1,
@@ -945,6 +970,41 @@ mod tests {
             Err(ClaimError::OutcomeUncertain)
         ));
     }
+    #[test]
+    fn no_create_proof_is_only_an_explicit_negative_allocation_receipt() {
+        let mut body = serde_json::json!({
+            "version": 1, "claim": null, "error": "blocked", "diagnostic": null,
+            "no_allocation_created": true
+        });
+        let decode = |body: &serde_json::Value, allocating| {
+            decode_receipt_with_modes(
+                &serde_json::to_vec(body).unwrap(),
+                &mut None,
+                false,
+                &mut false,
+                false,
+                &mut None,
+                allocating,
+            )
+        };
+        assert!(matches!(decode(&body, true), Err(ClaimError::Blocked(_))));
+        assert!(matches!(
+            decode(&body, false),
+            Err(ClaimError::OutcomeUncertain)
+        ));
+        body["error"] = serde_json::Value::Null;
+        assert!(matches!(
+            decode(&body, true),
+            Err(ClaimError::OutcomeUncertain)
+        ));
+        body["error"] = serde_json::json!("blocked");
+        body["allocation_receipt"] = serde_json::json!("R1;malformed");
+        assert!(matches!(
+            decode(&body, true),
+            Err(ClaimError::OutcomeUncertain)
+        ));
+    }
+
     #[test]
     fn unusable_receipts_are_pending_but_explicit_unsafe_receipts_block() {
         for bytes in [

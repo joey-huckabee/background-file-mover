@@ -46,6 +46,20 @@ fn reserved_bytes_checked(
             .checked_add(u128::from(size))
             .ok_or(StoreError::CorruptState)?;
     }
+    if !destination {
+        let mut pending = c.prepare(concat!(
+            "SELECT observation FROM allocation_intents WHERE kind=0 AND phase IN (0,1,3) ",
+            "AND (?1 IS NULL OR job_id=?1)"
+        ))?;
+        for row in pending.query_map([id], |r| r.get::<_, String>(0))? {
+            check()?;
+            let observation = allocations::AllocationObservation::decode(&row?)?;
+            let source = observation.source.ok_or(StoreError::CorruptState)?;
+            total = total
+                .checked_add(u128::from(source.size))
+                .ok_or(StoreError::CorruptState)?;
+        }
+    }
     Ok(total)
 }
 impl Store {

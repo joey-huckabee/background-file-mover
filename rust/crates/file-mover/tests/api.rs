@@ -1,3 +1,6 @@
+#[path = "support/claim_allocations.rs"]
+mod claim_allocations;
+
 #[path = "support/cleanup_leftovers.rs"]
 mod cleanup_leftovers;
 
