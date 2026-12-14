@@ -91,12 +91,10 @@ fn claim_allocation_attachment_and_history_are_transactional() {
         store.prepare_claim_allocation(auth.clone(), second, false, || 0, checkpoint),
         Err(StoreError::AdmissionFull)
     ));
-    assert_eq!(
-        store
-            .prepare_claim_allocation(auth, obs, false, || 0, checkpoint)
-            .unwrap(),
-        Some(p.clone())
-    );
+    assert!(matches!(
+        store.prepare_claim_allocation(auth, obs, false, || 0, checkpoint),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
     assert!(store.claim_intent(id, 0).unwrap().is_none());
     assert!(matches!(
         store.begin_claim(&p.intent().unwrap()),
@@ -475,4 +473,57 @@ fn claim_allocation_retirement_rollback_keeps_the_fence_and_capacity() {
 
 fn checkpoint(_: &'static str) -> std::io::Result<()> {
     Ok(())
+}
+
+#[test]
+fn claim_allocation_prepare_never_redispatches_an_existing_phase() {
+    for phase in 0..4 {
+        let (_f, store, auth, obs) = setup();
+        let p = prepared(&store, auth.clone(), obs.clone());
+        let record = if phase == 0 {
+            p
+        } else {
+            let r = receipted(&store, &p);
+            match phase {
+                1 => r,
+                2 => {
+                    assert!(
+                        store
+                            .attach_claim_allocation(&r, false, || 0, checkpoint)
+                            .unwrap()
+                    );
+                    store.claim_allocation(obs.job_id, 0).unwrap().unwrap()
+                }
+                _ => store.retire_claim_allocation(&r, checkpoint).unwrap(),
+            }
+        };
+        assert!(matches!(
+            store.prepare_claim_allocation(auth, obs.clone(), false, || 0, checkpoint),
+            Err(StoreError::AllocationRecoveryRequired)
+        ));
+        assert_eq!(store.claim_allocation(obs.job_id, 0).unwrap(), Some(record));
+    }
+}
+
+#[test]
+fn claim_allocation_attach_preserves_cancel_and_capacity_refusals() {
+    for cancel in [false, true] {
+        let (_f, store, auth, obs) = setup();
+        let p = prepared(&store, auth, obs.clone());
+        let r = receipted(&store, &p);
+        if cancel {
+            store.admin_cancel(obs.job_id, "operator", 1).unwrap();
+        } else {
+            store.configure_limits(10, 1).unwrap();
+        }
+        let error = store
+            .attach_claim_allocation(&r, false, || 0, checkpoint)
+            .expect_err("post-receipt refusal");
+        assert!(matches!(
+            (cancel, error),
+            (true, StoreError::Cancelled) | (false, StoreError::AdmissionFull)
+        ));
+        assert_eq!(store.claim_allocation(obs.job_id, 0).unwrap(), Some(r));
+        assert!(store.claim_intent(obs.job_id, 0).unwrap().is_none());
+    }
 }

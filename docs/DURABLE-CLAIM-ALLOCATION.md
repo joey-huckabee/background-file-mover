@@ -82,7 +82,7 @@ rows or unknown content to bypass refusal. No real-host operation is authorized.
 ## Authored controls and evidence limits
 
 [Store tests](../rust/crates/mover-store/src/tests/claim_allocations.rs) exercise
-preparation/idempotent metadata, scope/capacity/cancellation/deadline refusal,
+preparation/existing-row redispatch refusal, scope/capacity/cancellation/deadline refusal,
 receipt rollback, atomic attachment rollback, capacity conversion, Retiring and
 retirement rollback, wrong proof/phase, cancellation deferral, clear rollback and
 consumed IDs. Fault triggers run on the existing writer, not a second connection.
@@ -204,3 +204,39 @@ validation was 60.87 s. Retry discovery was 570 ms, queued scope 1.81 ms and
 accept 74 ms. These startup/discovery measurements do not establish live-claim
 throughput after the additional durable transactions; sustained-load evidence
 remains required. This correction changes tests and documentation only.
+
+
+## Review corrections and interim release restriction (2026-12-14)
+
+Coordinator validation at `a9b27f8` (fmt on `f9be7e31`) passed full API 169/169,
+the two direct-child controls 2/2, and fmt/clippy. This predates the corrections
+below; their Rust execution is pending.
+
+- Journaled Release now requires an identity-checked successful rmdir followed
+  by namespace fsync. NOENT is uncertain: a rename or a remote negative lookup
+  is not a removal receipt. Retiring remains durable, including when a previous
+  removal succeeded but its acknowledgement was lost. The legacy unjournaled
+  release helper retains its old absence behavior; it cannot retire journal rows.
+  New direct-child checks assert the exact Retiring row survives rename/removal;
+  qualification daemon checks pause after the Retiring commit, change the area,
+  complete the failed Release, and require startup refusal. Renamed objects and
+  original source bytes are preserved.
+- Non-retry cancellation at attach returns Cancelled. The parent retains that
+  error, or AdmissionFull, through successful identity-checked retirement rather
+  than replacing it with generic recording_blocked. Retry admission refusals may
+  still return the scheduler's refused result. If Release itself is uncertain,
+  retirement does not finish and the original admission error does not override
+  that uncertainty. Store controls and qualification API assertions cover
+  recording_cancelled (409) and retention_capacity (503). The post-receipt fault
+  selector uses real serialized writer cancellation/limit changes; production
+  ignores it.
+- Prepare refuses every pre-existing allocation row with
+  AllocationRecoveryRequired, including matching Prepared, Receipted, Attached
+  and Retiring descriptors. Matching metadata is never mkdir redispatch authority.
+
+**Until R04-4 reconciliation lands, any uncertain allocation causes daemon
+startup to refuse with AllocationRecoveryRequired.** This conservative interim
+behavior is acceptable only on unreleased main. No release or deployment may be
+cut from main between R04-2 and R04-4; the standing separate release/deployment
+authorization requirement also remains in force. R04-4 is not delivered here,
+and RC-06 and all FR gates remain open.

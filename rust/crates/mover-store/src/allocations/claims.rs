@@ -167,12 +167,10 @@ impl Store {
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             authority(&tx, &auth, &obs)?;
-            if let Some(prior) = read(&tx, obs.job_id, obs.file_index as usize)? {
-                if prior.authorization != auth || prior.observation != obs {
-                    return Err(StoreError::AllocationRecoveryRequired);
-                }
-                // Idempotent metadata only, not permission to redispatch an uncertain child.
-                return Ok(Some(prior));
+            if read(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
+                // Existing metadata never grants permission to redispatch mkdir,
+                // even when the descriptor matches or the row is Attached.
+                return Err(StoreError::AllocationRecoveryRequired);
             }
             if load_claim(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
                 return Err(StoreError::InvalidContext);
@@ -294,7 +292,10 @@ impl Store {
                 }
                 missing_retry::admissible(&tx, found.observation.job_id, now)?
             } else {
-                !cancellations::requested(&tx, found.observation.job_id)?
+                if cancellations::requested(&tx, found.observation.job_id)? {
+                    return Err(StoreError::Cancelled);
+                }
+                true
             };
             if !admitted {
                 tx.commit()?;

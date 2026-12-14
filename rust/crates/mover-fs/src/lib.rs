@@ -619,8 +619,9 @@ pub fn allocate_claim_reported(
 /// retry refused at `begin_claim`: deadline or cancellation arrived after
 /// Allocate). Removes the private area only if it is still exactly the
 /// allocated directory and empty (plain `rmdir`), then syncs the namespace.
-/// Ok(true) removed or already absent; Ok(false) kept (not empty), so the next
-/// claim of the file refuses as an allocation gap does today.
+/// Only an identity-checked removal followed by namespace sync is proof of
+/// removal. An absent name is uncertain (rename or remote negative lookup);
+/// the journal owner must retain Retiring. Ok(false) means not empty, kept.
 pub fn release_claim_allocation_observed(
     allocated: &ClaimIntent,
     expected_namespace: &ObjectIdentity,
@@ -637,16 +638,20 @@ pub fn release_claim_allocation_observed(
         let (identity, actual_mode) = owned_directory_mode(actual, false)?;
         same_allocation_directory(&identity, expected, actual_mode, mode)?;
     }
-    release_claim_allocation(allocated)
+    release_claim_allocation_inner(allocated, false)
 }
 
+/// Legacy unjournaled release accepts absence; never use it to retire a journal row.
 pub fn release_claim_allocation(allocated: &ClaimIntent) -> Result<bool> {
+    release_claim_allocation_inner(allocated, true)
+}
+fn release_claim_allocation_inner(allocated: &ClaimIntent, absent_ok: bool) -> Result<bool> {
     let root = root(&allocated.root_path)?;
     same_directory(&owned_directory(&root, false)?, &allocated.root)?;
     let namespace = namespace(&root)?;
     let name = allocated.private_name.as_str();
     let area = match fs::openat(&namespace, name, DIRECTORY, Mode::empty()) {
-        Err(Errno::NOENT) => {
+        Err(Errno::NOENT) if absent_ok => {
             fs::fsync(&namespace)
                 .map_err(|e| ClaimError::Operation("release.sync_namespace", e))?;
             return Ok(true);
