@@ -118,7 +118,10 @@ fn error_diagnostics_keep_kind_and_phase_without_private_error_text() {
     let mut trace = log.attempt(2, 1, "TLS1.3");
     trace.phase("read");
     trace.io_error(
-        &Error::new(std::io::ErrorKind::ConnectionReset, "PRIVATE_COOKIE_AND_BODY"),
+        &Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "PRIVATE_COOKIE_AND_BODY",
+        ),
         false,
     );
     let row = trace.0.lock().unwrap();
@@ -135,7 +138,10 @@ fn implicit_handshake_errors_distinguish_handshake_from_application_write() {
         let mut log = FailureLog::default();
         let mut trace = log.attempt(0, 0, "TLS1.2");
         trace.phase("handshake");
-        trace.io_error(&Error::from(std::io::ErrorKind::ConnectionReset), handshaking);
+        trace.io_error(
+            &Error::from(std::io::ErrorKind::ConnectionReset),
+            handshaking,
+        );
         assert_eq!(
             trace.0.lock().unwrap().phase,
             if handshaking { "handshake" } else { "write" }
