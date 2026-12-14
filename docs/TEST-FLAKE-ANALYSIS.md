@@ -185,6 +185,33 @@ availability issue solved. Gate-only timing/performance/isolation assertions
 must retain their intended bounds; a configurable local **functional harness**
 wait scale should never alter service protocol deadlines or release criteria.
 
+### Mixed TLS load: failure-only client instrumentation (2026-12-14)
+
+The mixed-load test now keeps at most 26 scalar rows: four waves of six clients,
+plus wave 4 indices 0/1 for the full/oversize body checks. On a parent test failure,
+`MIXED_TLS_FAILURE` records wave/index, TLS version, phase reached
+(setup/connect/handshake/write/read), elapsed milliseconds, outcome, I/O error kind
+and optional HTTP status. Completed-client elapsed time stops at completion;
+pending clients show their elapsed time at the failure snapshot. It prints nothing
+on a successful run, avoiding always-on logging that can mask timing failures.
+
+The helper preserves the original implicit handshake in `write_all`; it adds no
+separate handshake round trip. A failure there is classified from rustls's
+handshake state. Existing timeout errors still panic via the same client helper,
+and expected refusal clients still use the same assertions. Error text, request/
+response bodies, keys/certificates, cookies, tokens and credential paths are never
+stored in the rows. Mutex guards do not span socket I/O; poisoned records and
+failed diagnostic writes are handled without panicking in Drop.
+
+No existing operator endpoint exposes server-side TLS admission counters, so the
+failure record says `server_admission_counters=not_exposed_by_existing_operator_api`
+rather than adding product metrics or another timed network operation. This is
+instrumentation, not a reset-cause diagnosis or product fix. The two-second health
+bound, client timeouts, four/six load shape, exact TLS/HTTP outcomes, 64 KiB limits,
+commit and measured payload assertions remain unchanged. Two deterministic helper
+tests cover redaction/kind/phase and implicit-handshake classification; coordinator
+Cargo/fmt/clippy, focused TLS repetitions and both SLES modes remain pending.
+
 ## `storage_unavailable`: product path versus observed attribution
 
 **Decision from source: this cannot be classified as merely a test artifact.**

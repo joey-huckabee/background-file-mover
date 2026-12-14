@@ -9,6 +9,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
+mod load_diagnostics;
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const UUID: &str = "b580ed41-283f-40de-89ec-8fb6b04d895f";
 fn executable() -> String {
@@ -192,6 +194,15 @@ impl Fixture {
         version: &'static SupportedProtocolVersion,
         bytes: &[u8],
     ) -> Result<(u16, Value), String> {
+        Self::tls_at_observed(address, client, version, bytes, None)
+    }
+    fn tls_at_observed(
+        address: std::net::SocketAddr,
+        client: Option<&str>,
+        version: &'static SupportedProtocolVersion,
+        bytes: &[u8],
+        mut trace: Option<&mut load_diagnostics::Attempt>,
+    ) -> Result<(u16, Value), String> {
         let config = ClientConfig::builder_with_provider(tls::provider())
             .with_protocol_versions(&[version])
             .unwrap()
@@ -208,10 +219,18 @@ impl Fixture {
         };
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         config.resumption = Resumption::disabled();
+        if let Some(trace) = trace.as_mut() {
+            trace.phase("connect");
+        }
         let socket = std::net::TcpStream::connect_timeout(
             &address,
             crate::test_support::client_timeout(Duration::from_secs(5)),
         )
+        .inspect_err(|error| {
+            if let Some(trace) = trace.as_mut() {
+                trace.io_error(error, false);
+            }
+        })
         .unwrap();
         socket
             .set_read_timeout(Some(crate::test_support::client_timeout(
@@ -230,16 +249,41 @@ impl Fixture {
         .unwrap();
         let mut stream = rustls::StreamOwned::new(connection, socket);
         let result = (|| {
+            if let Some(trace) = trace.as_mut() {
+                trace.phase("handshake");
+            }
             stream.write_all(bytes)?;
+            if let Some(trace) = trace.as_mut() {
+                trace.phase("write");
+            }
             stream.flush()?;
+            if let Some(trace) = trace.as_mut() {
+                trace.phase("read");
+            }
             let mut out = Vec::new();
             stream.read_to_end(&mut out)?;
             Ok::<_, std::io::Error>(out)
         })();
         match result {
-            Ok(out) if out.starts_with(b"HTTP/1.1 ") => Ok(response(&out)),
-            Ok(_) => Err("connection closed before HTTP response".into()),
-            Err(e) => Err(crate::test_support::client_error(e)),
+            Ok(out) if out.starts_with(b"HTTP/1.1 ") => {
+                let reply = response(&out);
+                if let Some(trace) = trace.as_mut() {
+                    trace.complete(Some(reply.0));
+                }
+                Ok(reply)
+            }
+            Ok(_) => {
+                if let Some(trace) = trace.as_mut() {
+                    trace.complete(None);
+                }
+                Err("connection closed before HTTP response".into())
+            }
+            Err(e) => {
+                if let Some(trace) = trace.as_mut() {
+                    trace.io_error(&e, stream.conn.is_handshaking());
+                }
+                Err(crate::test_support::client_error(e))
+            }
         }
     }
     fn https(&self, method: &str, path: &str, headers: &str, body: &Value) -> (u16, Value) {
@@ -1428,6 +1472,7 @@ fn mixed_tls_load_and_full_json_budget_preserve_measured_payloads() {
     f.initialize();
     prepare_payload(&f);
     f.start();
+    let mut diagnostics = load_diagnostics::FailureLog::default();
     let req = request(
         "GET",
         "/healthz",
@@ -1450,16 +1495,24 @@ fn mixed_tls_load_and_full_json_budget_preserve_measured_payloads() {
             .map(|(i, client)| {
                 let bytes = req.clone();
                 let address = f.address;
+                let version = if (wave + i) % 2 == 0 {
+                    &rustls::version::TLS12
+                } else {
+                    &rustls::version::TLS13
+                };
+                let label = if (wave + i) % 2 == 0 {
+                    "TLS1.2"
+                } else {
+                    "TLS1.3"
+                };
+                let mut trace = diagnostics.attempt(wave, i, label);
                 std::thread::spawn(move || {
-                    let result = Fixture::tls_at(
+                    let result = Fixture::tls_at_observed(
                         address,
                         client,
-                        if (wave + i) % 2 == 0 {
-                            &rustls::version::TLS12
-                        } else {
-                            &rustls::version::TLS13
-                        },
+                        version,
                         &bytes,
+                        Some(&mut trace),
                     );
                     if i < 2 {
                         assert_eq!(result.unwrap().0, 403);
@@ -1485,10 +1538,17 @@ fn mixed_tls_load_and_full_json_budget_preserve_measured_payloads() {
         "",
         &body,
     );
+    let mut full_body = diagnostics.attempt(4, 0, "TLS1.3");
     assert_eq!(
-        f.tls(Some("client"), &rustls::version::TLS13, &bytes)
-            .unwrap()
-            .0,
+        Fixture::tls_at_observed(
+            f.address,
+            Some("client"),
+            &rustls::version::TLS13,
+            &bytes,
+            Some(&mut full_body),
+        )
+        .unwrap()
+        .0,
         202
     );
     wait_commit(&f);
@@ -1500,10 +1560,17 @@ fn mixed_tls_load_and_full_json_budget_preserve_measured_payloads() {
         &vec![b' '; 65537],
     );
     let end = large.windows(4).position(|b| b == b"\r\n\r\n").unwrap() + 4;
+    let mut oversize = diagnostics.attempt(4, 1, "TLS1.2");
     assert_eq!(
-        f.tls(Some("client"), &rustls::version::TLS12, &large[..end])
-            .unwrap()
-            .0,
+        Fixture::tls_at_observed(
+            f.address,
+            Some("client"),
+            &rustls::version::TLS12,
+            &large[..end],
+            Some(&mut oversize),
+        )
+        .unwrap()
+        .0,
         413
     );
     assert_eq!(
