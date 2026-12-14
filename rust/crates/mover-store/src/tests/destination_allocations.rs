@@ -610,12 +610,16 @@ fn destination_no_create_rollback_ack_loss_and_receipted_refusal_preserve_facts(
                 })
                 .unwrap();
             let r = receipt(&store, &p, 20);
-            assert!(store
-                .retire_destination_allocation_no_create(&p, checkpoint)
-                .is_err());
-            assert!(store
-                .retire_destination_allocation_no_create(&r, checkpoint)
-                .is_err());
+            assert!(
+                store
+                    .retire_destination_allocation_no_create(&p, checkpoint)
+                    .is_err()
+            );
+            assert!(
+                store
+                    .retire_destination_allocation_no_create(&r, checkpoint)
+                    .is_err()
+            );
             assert_eq!(phase(&store, p.id), 1);
         }
     }
@@ -626,9 +630,11 @@ fn destination_no_create_cannot_retire_attached_custody_or_a_forged_scope() {
     let (_f, store, p) = prepared_class(AllocationKind::Directory);
     let mut forged = p.clone();
     forged.authorization.worker_epoch = "other-epoch".into();
-    assert!(store
-        .retire_destination_allocation_no_create(&forged, checkpoint)
-        .is_err());
+    assert!(
+        store
+            .retire_destination_allocation_no_create(&forged, checkpoint)
+            .is_err()
+    );
     assert_eq!(phase(&store, p.id), 0);
     drop(store);
     let (f, store, auth) = setup();
@@ -636,9 +642,11 @@ fn destination_no_create_cannot_retire_attached_custody_or_a_forged_scope() {
     store.save_allocated_transfer(&transfer(), &r).unwrap();
     for mut attached in r {
         attached.phase = crate::allocations::AllocationPhase::Attached;
-        assert!(store
-            .retire_destination_allocation_no_create(&attached, checkpoint)
-            .is_err());
+        assert!(
+            store
+                .retire_destination_allocation_no_create(&attached, checkpoint)
+                .is_err()
+        );
         assert_eq!(phase(&store, attached.id), 2);
     }
     assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));

@@ -366,8 +366,10 @@ fn destination_exclusive_creates_never_adopt_or_remove_foreign_objects_or_symlin
             );
             if class == "payload" {
                 // Earlier positive layout receipts remain conservatively fenced.
-                assert!(refused_start(&f.root.join("config.json"))
-                    .contains("AllocationRecoveryRequired"));
+                assert!(
+                    refused_start(&f.root.join("config.json"))
+                        .contains("AllocationRecoveryRequired")
+                );
             } else {
                 // Definite EEXIST retired only the failed Prepared row.
                 f.start();
