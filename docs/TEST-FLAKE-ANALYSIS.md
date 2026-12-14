@@ -178,12 +178,48 @@ stop is 10 s, and common delivery polling is 15 s.
 | `admin_clear_history_forgets_delivered_and_cancelled_jobs_but_keeps_files` | Delivery/commit wait, confirmation/scope reads, serialized clear/cancel, 10 s cancellation completion, restart/replay checks. | Same Store/observer risk. Keep clear forgetting and untouched-file assertions; do not resubmit actions just to hide a 503. Isolate failing route and whether it started/finished its decision. |
 | `admin_file_name_search_matches_nested_paths_in_bounded_chunks` | Offline seeding of 34 jobs / 8,196 path rows; multiple authenticated searches across an 8,192-row / 1 MiB chunk boundary and query-bound cursors. | Concrete nontrivial Store read workload; a chunk is bounded in data, not guaranteed under two seconds on a busy host. Keep chunk/cursor assertions. Measure query duration versus queue wait; this is the strongest focused read-latency case, not evidence of shared UUIDs or mutable certificate fixtures. |
 
+### 2026-12-13 CI observation: mixed TLS load / full JSON budget
+
+Coordinator-reported recurrence in
+`native_listener::mixed_tls_load_and_full_json_budget_preserve_measured_payloads`:
+an admitted `i < 2` client received `Connection reset by peer (os error 104)`
+at `tls_listener/mod.rs:1465` in the failing artifact. The failure was in
+nfs-qualification, [run 49161615753, job 151231602767](https://github.com/joey-huckabee/background-file-mover/actions/runs/49161615753/job/151231602767);
+the production job passed.
+
+The PR under test was **#153**, whose executable test addition is the separate
+JSON corpus boundary tests; it does not modify this TLS load test or relax its
+admission/payload/resource assertions. This is a recurrence of the listed flake,
+not evidence that the corpus or a TLS product regression caused the reset. The
+precise reset cause remains unattributed; scheduler/resource pressure is still a
+hypothesis, not a demonstrated explanation.
+
+The failed job **passed on rerun, attempt 2**, with the test unchanged, as reported
+by the coordinator. Keep the failed attempt in the evidence history; the rerun is
+a reported successful repetition, not proof that the underlying flake is fixed.
+Do not relax the test or credit a new availability guarantee from this outcome.
+
 All these tests can compete for host CPU, disk, memory and child scheduling with other
 fixture processes. Password work consumes resources, but that alone does not
 identify a Store failure. Do not serialize all TLS tests and call the product
 availability issue solved. Gate-only timing/performance/isolation assertions
 must retain their intended bounds; a configurable local **functional harness**
 wait scale should never alter service protocol deadlines or release criteria.
+
+### 2026-12-14 local observation: stop command fails after load
+
+Coordinator WSL-namespace debug repetitions of the mixed-load test: **14 passed,
+1 failed out of 15**. The failure was at `Fixture::stop`'s `--stop` command-success
+assertion (`tls_listener/mod.rs:307` in that run), after the load waves. No client
+load diagnostic was reported with this failure. The failing stop command's exit
+status/output and service liveness were not captured then; its cause is open.
+The coordinator's fmt fix is 23bfa921; no new runtime passing result is credited
+for the additional stop diagnostics below.
+
+This is distinct from the **2026-12-13 CI admitted-client ECONNRESET** observation
+above. Neither symptom explains the other, and the local 14/15 result is not a
+reproduction or fix of that CI reset. Do not combine them into one failure rate
+or relax the load/stop assertions to obtain a pass.
 
 ### Mixed TLS load: failure-only client instrumentation (2026-12-14)
 
@@ -208,9 +244,34 @@ failure record says `server_admission_counters=not_exposed_by_existing_operator_
 rather than adding product metrics or another timed network operation. This is
 instrumentation, not a reset-cause diagnosis or product fix. The two-second health
 bound, client timeouts, four/six load shape, exact TLS/HTTP outcomes, 64 KiB limits,
-commit and measured payload assertions remain unchanged. Two deterministic helper
-tests cover redaction/kind/phase and implicit-handshake classification; coordinator
-Cargo/fmt/clippy, focused TLS repetitions and both SLES modes remain pending.
+commit and measured payload assertions remain unchanged. The initial local
+repetitions above are retained as observations, not a fix. Four deterministic
+helper tests cover client redaction/kind/phase, implicit-handshake classification
+and the stop-excerpt redaction/bounds. New stop-diagnostic execution and both SLES
+modes remain pending; no passing run is claimed for this revision.
+
+### Fixture stop failure diagnostics (2026-12-14)
+
+`Fixture::stop` now keeps its existing command/service-exit/deadline assertions,
+with a `TLS_STOP_FAILURE` record embedded directly in their panic message. This
+does not depend on the client recorder's Drop output being present in a captured
+failure excerpt. The client recorder writes raw stderr; the supplied local
+excerpt is insufficient to establish why its rows were absent. No logging or
+capture cause is assumed from that absence.
+
+On failure only, record the --stop command exit status/code, stdout/stderr byte
+counts, bounded sanitized excerpts and a nonblocking service-process liveness
+probe. An unsuccessful probe or missing tracked child is unknown, not proof of
+exit. A later service-exit failure also includes that exit status. There is no
+retry, extra status request, changed deadline or activity on successful stops.
+
+Each excerpt inspects at most 4,096 bytes and emits at most 512 ASCII bytes.
+Control JSON is projected onto known phase/numeric shutdown fields and worker
+count; messages, IDs, paths and unknown values are withheld. Unstructured text
+uses a fixed diagnostic vocabulary, replacing arbitrary values with redaction
+markers; fixture-root tokens become `<fixture>`, and external paths are never
+copied. This intentionally loses detail to avoid credential/error-value leakage.
+It does not dump raw output, error strings, environment or service log contents.
 
 ## `storage_unavailable`: product path versus observed attribution
 

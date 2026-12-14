@@ -1,7 +1,10 @@
 //! Bounded scalar-only failure diagnostics; no output on successful test runs.
 use serde::Serialize;
+use serde_json::{Value, json};
 use std::{
     io::{Error, Write},
+    path::Path,
+    process::Output,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -110,6 +113,141 @@ impl Drop for FailureLog {
             }
         }
     }
+}
+
+fn stop_excerpt(bytes: &[u8], root: &Path) -> String {
+    const INPUT_LIMIT: usize = 4096;
+    const OUTPUT_LIMIT: usize = 512;
+    let bounded = &bytes[..bytes.len().min(INPUT_LIMIT)];
+    if let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(bounded) {
+        // Control output is a Snapshot. Never echo arbitrary JSON values,
+        // message strings, instance IDs, paths or unrecognized fields.
+        let mut safe = serde_json::Map::new();
+        if let Some(Value::String(phase)) = object.get("phase") {
+            let phase = match phase.as_str() {
+                "Starting" | "Running" | "Stopping" | "Stopped" | "ShutdownIncomplete" => {
+                    phase.as_str()
+                }
+                _ => "[redacted]",
+            };
+            safe.insert("phase".into(), json!(phase));
+        }
+        for key in ["version", "shutdown_wait_seconds", "shutdown_remaining_ms"] {
+            if let Some(number) = object.get(key).and_then(Value::as_u64) {
+                safe.insert(key.into(), json!(number));
+            }
+        }
+        if let Some(workers) = object.get("workers").and_then(Value::as_array) {
+            safe.insert("worker_count".into(), json!(workers.len()));
+        }
+        if let Some(message) = object.get("message") {
+            safe.insert("message_present".into(), json!(!message.is_null()));
+        }
+        let mut text = Value::Object(safe).to_string();
+        text.truncate(OUTPUT_LIMIT);
+        return text;
+    }
+    // A vocabulary projection is deliberately lossy: an arbitrary error
+    // string may contain credentials, not just paths with recognizable names.
+    let root = root.to_string_lossy();
+    let mut words = Vec::new();
+    for token in String::from_utf8_lossy(bounded).split_whitespace().take(64) {
+        let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+        let word = if token == root.as_ref()
+            || token.strip_prefix(root.as_ref()).is_some_and(|rest| rest.starts_with('/'))
+        {
+            "<fixture>"
+        } else {
+            match token.to_ascii_lowercase().as_str() {
+                "file-mover" => "file-mover",
+                "control" => "control",
+                "command" => "command",
+                "service" => "service",
+                "failure" => "failure",
+                "error" => "error",
+                "socket" => "socket",
+                "connection" => "connection",
+                "refused" => "refused",
+                "reset" => "reset",
+                "peer" => "peer",
+                "timed" => "timed",
+                "out" => "out",
+                "no" => "no",
+                "such" => "such",
+                "file" => "file",
+                "or" => "or",
+                "directory" => "directory",
+                "permission" => "permission",
+                "denied" => "denied",
+                "shutdown" => "shutdown",
+                "incomplete" => "incomplete",
+                "restart" => "restart",
+                "blocked" => "blocked",
+                _ => "[redacted]",
+            }
+        };
+        words.push(word);
+    }
+    let mut text = words.join(" ");
+    text.truncate(OUTPUT_LIMIT);
+    text
+}
+
+pub(super) fn stop_failure(
+    output: &Output,
+    root: &Path,
+    service_alive: Option<bool>,
+    probe_error_kind: Option<String>,
+) -> String {
+    json!({
+        "command_exit_status": output.status.to_string(),
+        "command_exit_code": output.status.code(),
+        "service_alive": service_alive,
+        "service_probe_error_kind": probe_error_kind,
+        "stdout_bytes": output.stdout.len(),
+        "stderr_bytes": output.stderr.len(),
+        "stdout_excerpt": stop_excerpt(&output.stdout, root),
+        "stderr_excerpt": stop_excerpt(&output.stderr, root),
+        "stdout_truncated": output.stdout.len() > 4096,
+        "stderr_truncated": output.stderr.len() > 4096,
+    })
+    .to_string()
+}
+
+#[test]
+fn stop_failure_excerpts_preserve_status_without_secrets_or_external_paths() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = Output {
+        status: std::process::ExitStatus::from_raw(2 << 8),
+        stdout: serde_json::to_vec(&json!({
+            "phase": "ShutdownIncomplete", "shutdown_remaining_ms": 0,
+            "workers": [1, 2], "message": "PRIVATE_PASSWORD /etc/shadow",
+            "cookie": "PRIVATE_COOKIE", "key": "/tmp/native-other/credentials/key"
+        }))
+        .unwrap(),
+        stderr: b"file-mover: connection refused /tmp/native-test/operator/api.sock \
+            /tmp/native-testing/SECRET /etc/shadow PRIVATE_PASSWORD\x1b".to_vec(),
+    };
+    let text = stop_failure(&output, Path::new("/tmp/native-test"), Some(true), None);
+    for secret in ["PRIVATE", "/etc", "/tmp", "credentials", "SECRET", "\u{1b}"] {
+        assert!(!text.contains(secret));
+    }
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["command_exit_code"], 2);
+    assert_eq!(record["service_alive"], true);
+    assert!(record["stdout_excerpt"].as_str().unwrap().contains("ShutdownIncomplete"));
+    assert!(record["stderr_excerpt"].as_str().unwrap().contains("<fixture>"));
+}
+
+#[test]
+fn stop_failure_unknown_or_large_output_is_redacted_and_bounded() {
+    let raw = b"PRIVATE_VALUE ".repeat(1000);
+    let text = stop_excerpt(&raw, Path::new("/tmp/native-test"));
+    assert!(text.len() <= 512);
+    assert!(!text.contains("PRIVATE_VALUE"));
+    let text = stop_excerpt(b"{\"phase\":\"PRIVATE_PHASE\"}", Path::new("/tmp/native-test"));
+    assert!(!text.contains("PRIVATE_PHASE"));
+    assert_eq!(stop_excerpt(&[], Path::new("/tmp/native-test")), "");
 }
 
 #[test]

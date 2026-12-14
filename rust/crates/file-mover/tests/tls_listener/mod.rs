@@ -303,24 +303,43 @@ impl Fixture {
     fn input(&self) -> Value {
         json!({"recording_id":UUID,"generator_id":"recorder","source_directory":self.root.join("source/current"),"files":["a","sub/b"],"expected_sizes_bytes":{"a":"5","sub/b":"7"}})
     }
+    fn stop_diagnostic(&mut self, output: &std::process::Output) -> String {
+        let (alive, error_kind) = match self.child.as_mut().map(Child::try_wait) {
+            Some(Ok(None)) => (Some(true), None),
+            Some(Ok(Some(_))) => (Some(false), None),
+            None => (None, Some("NoTrackedChild".into())),
+            Some(Err(error)) => (None, Some(format!("{:?}", error.kind()))),
+        };
+        load_diagnostics::stop_failure(output, &self.root, alive, error_kind)
+    }
     fn stop(&mut self) {
+        let output = self
+            .command()
+            .arg("--stop")
+            .arg(self.root.join("config.json"))
+            .output()
+            .unwrap();
         assert!(
-            self.command()
-                .arg("--stop")
-                .arg(self.root.join("config.json"))
-                .output()
-                .unwrap()
-                .status
-                .success()
+            output.status.success(),
+            "TLS_STOP_FAILURE {}",
+            self.stop_diagnostic(&output)
         );
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(s) = self.child.as_mut().unwrap().try_wait().unwrap() {
-                assert!(s.success());
+                assert!(
+                    s.success(),
+                    "TLS_STOP_FAILURE service_exit={s} {}",
+                    self.stop_diagnostic(&output)
+                );
                 self.child = None;
                 return;
             }
-            assert!(Instant::now() < until, "graceful stop timeout");
+            assert!(
+                Instant::now() < until,
+                "graceful stop timeout; TLS_STOP_FAILURE {}",
+                self.stop_diagnostic(&output)
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
