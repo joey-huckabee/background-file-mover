@@ -65,8 +65,10 @@ empty journal and untouched `(singleton=1,next_id=1)`, never consumed IDs.
 
 Schema-18 source's strict version gate rejects 19; the schema-reference control
 also rejects the new definitions. The optional executable test below requires the
-coordinator's actual audited schema-18 artifact: no predecessor execution is
-claimed without that run. Reverting binaries is not a safe rollback conversion;
+coordinator's schema-18 artifact. The coordinator built `file-mover` from main
+`91f01da` (schema 18, debug, gate SQLite flags) and ran
+`schema_eighteen_executable_refuses_nineteen` against `ca953a9d`: **1/1 passed**
+(WSL namespace, local; not SLES qualification). Reverting binaries is not a safe rollback conversion;
 never restore stale state over active custody.
 
 ## Controls and validation to run
@@ -86,8 +88,10 @@ validation query; its plan uses the allocation journal as the outer cursor and
 indexed lookups into jobs/files. This is a SQL smoke check, not Rust qualification.
 
 Coordinator fmt/clippy are clean at `8a203ba9`; Rust suite results at `d98def7d`
-and the current performance measurements are recorded below. Both SLES gates,
-predecessor-artifact execution and sustained-load evidence remain pending here.
+and the current performance measurements are recorded below. The predecessor-
+artifact test passed (above). Sustained load: the full API run includes
+`sustained_sender_load::timer_retries_do_not_starve_under_sustained_sender_load`,
+which passed within 164/164. Both SLES gates run in PR CI.
 Cargo is not available to the worker.
 
 From the WSL clone, retain the same gate SQLite flags/environment used for
@@ -248,5 +252,5 @@ remains the dominant work; there is no added per-job allocation pass.
 Additional coordinator results at `d98def7d`: mover-store **139/139**, mover-fs
 **81/81**, full API **164/164**; retry discovery release **561 ms**, queued scope
 **1.72 ms**, queued accept **108 ms**. These supersede the earlier retry figures
-for this PR. They do not claim sustained-load, predecessor-artifact or SLES-gate
+for this PR. They are local results, not SLES-gate
 qualification, and do not measure future journal-writing allocation integration.
