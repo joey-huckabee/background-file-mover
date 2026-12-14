@@ -50,11 +50,11 @@ pub mod read;
 mod retention;
 mod source_ownership;
 mod writer_queue;
-pub use writer_queue::ClaimTurn;
 pub use missing_resets::{MissingResetAudit, MissingResetReceipt, MissingResetRequest};
 pub use operators::{ResumeAudit, ResumeReceipt, ResumeRequest};
 pub use retention::RetentionSnapshot;
 pub use source_ownership::SourceOwnership;
+pub use writer_queue::ClaimTurn;
 
 const APPLICATION_ID: i64 = 0x42464d52;
 pub const SCHEMA_VERSION: i64 = 19;
