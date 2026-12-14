@@ -177,3 +177,30 @@ it remains the comparable #140/#142 control, not a measurement of millions of
 new Attached journal records. Full retained-journal scale evidence is still owed
 alongside the later class/final-artifact work. Record all results and limitations
 before claiming this package or RC-06 complete.
+
+## Coordinator results and direct-child fixture correction (2026-12-14)
+
+At `1aa396c`, WSL namespace validation reported fmt/clippy clean, mover-store
+146/146 and mover-fs 81/81. The full API suite was **166/168**, with two
+reproducible direct-claim-child failures. These are failed predecessor evidence,
+not a passing package result.
+
+Both direct-child tests still sent the retired Allocate fields (`claim` and
+`directory_modes`), instead of the durable allocation capsule. They also held an
+unbound source lock without the enrolled-source and worker-epoch authority now
+required by Allocate. The correction updates the fixtures, without relaxing the
+product decoder: retain the instance guard/epoch, bind and authorize the source,
+commit Prepared before dispatch, validate/persist the allocation receipt, and
+attach before Apply. The existing lost-Apply-reply/reconciliation and producer
+path-reuse assertions remain. The changed-observation case now also checks the
+exited child's explicit no-create proof and journal-only retirement. The shared
+reply helper captures bounded stderr/channel diagnostics on failure, redacting
+arbitrary values and protocol JSON; a pure test guards diagnostic redaction.
+Coordinator execution of these corrected tests is pending.
+
+Same-host release measurements at `1aa396c`: READ_STARTUP writer validation
+17.51 s versus main 16.73 s (about +4.7%; #157 measured 16.96 s). Debug writer
+validation was 60.87 s. Retry discovery was 570 ms, queued scope 1.81 ms and
+accept 74 ms. These startup/discovery measurements do not establish live-claim
+throughput after the additional durable transactions; sustained-load evidence
+remains required. This correction changes tests and documentation only.
