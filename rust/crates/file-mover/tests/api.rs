@@ -2152,9 +2152,11 @@ fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
     );
     assert!(store.claim_intent(1, 0).unwrap().is_none());
     assert!(f.root.join("source/current/data").exists());
-    assert!(store
-        .attach_claim_allocation(&receipted, false, || 0, |_| Ok(()))
-        .unwrap());
+    assert!(
+        store
+            .attach_claim_allocation(&receipted, false, || 0, |_| Ok(()))
+            .unwrap()
+    );
     assert_eq!(
         store.claim_allocation(1, 0).unwrap().unwrap().phase,
         mover_store::allocations::AllocationPhase::Attached
