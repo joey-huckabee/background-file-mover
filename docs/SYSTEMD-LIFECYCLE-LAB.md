@@ -2341,6 +2341,12 @@ retains C's original full-suite scope. It proposes env-selected test-only lifecy
 handles and an owned controller so existing native/admin Rust assertions operate
 on manager-owned MainPIDs. Normal cargo fixture behavior stays Direct. The exact
 suite manifest, lifecycle/error/worker exclusion, secret-safe evidence and the
-proposed explicit-test `Restart=no` profile need review before implementation.
+proposed negative-startup `Restart=no` profile need review before implementation;
+that override is PENDING OWNER APPROVAL. The revised design specifies full
+invocation journal-backed service.log/refusal.log capture on 228 and modern,
+positive log witnesses and fail-closed handling of capture loss. Four portable
+design-contract model tests include a planted-secret failure; they are not live
+controller/exporter or manager evidence. Restarts are stop-then-start, and the
+existing Child::kill calls are cleanup, not crash-fault coverage.
 No adapter code or new tool/dependency is introduced by this design; the full-suite
 gap stays open and #146's subset observations are not relabelled.
