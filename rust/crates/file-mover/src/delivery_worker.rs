@@ -1,4 +1,5 @@
 //! One recording session: filesystem access in child, SQLite transitions in parent.
+mod allocation;
 use super::payload::{Assignment, Supervised};
 use mover_core::{ClaimIntent, Handoff, ManifestRecord, ObjectIdentity, Transfer, TransferPhase};
 use mover_fs::LocalClaimLock;
@@ -193,6 +194,8 @@ struct Request {
     command: Operation,
     #[serde(default)]
     source_authorization: Option<mover_fs::SourceAuthorization>,
+    #[serde(default)]
+    journal_allocations: bool,
 }
 fn no_leftovers(value: &bool) -> bool {
     !*value
@@ -259,6 +262,9 @@ struct Session {
     channel: UnixStream,
     sequence: u64,
     source_authorization: Option<mover_fs::SourceAuthorization>,
+    destination_authorization: Option<mover_fs::DestinationAuthorization>,
+    worker_epoch: String,
+    allocations: Vec<mover_store::allocations::AllocationRecord>,
     /// Last validated child diagnostic (bounded, path-free).
     diagnostic: Option<String>,
     /// Coordinator end of the child's advisory progress channel.
@@ -305,6 +311,9 @@ impl Session {
             channel,
             sequence: 0,
             source_authorization: guard.source_authorization().cloned(),
+            destination_authorization: None,
+            worker_epoch: guard.instance()?.worker_epoch()?,
+            allocations: Vec::new(),
             diagnostic: None,
             progress,
             job,
@@ -349,6 +358,20 @@ impl Session {
         Ok(())
     }
     fn call(&mut self, command: Operation, stop: &AtomicBool) -> Result<Reply> {
+        self.call_inner(command, stop, None)
+    }
+    fn call_inner(
+        &mut self,
+        command: Operation,
+        stop: &AtomicBool,
+        store: Option<&Store>,
+    ) -> Result<Reply> {
+        if !self.allocations.is_empty() {
+            return Err("unattached delivery allocations".into());
+        }
+        let scope = store
+            .map(|_| allocation::Scope::command(&command))
+            .transpose()?;
         if stop.load(Ordering::Relaxed) || self.sequence >= 2048 {
             return Err("delivery command budget stopped".into());
         }
@@ -360,17 +383,41 @@ impl Session {
             sequence: self.sequence,
             command,
             source_authorization: self.source_authorization.clone(),
+            journal_allocations: store.is_some(),
         })?;
         write_frame(&mut self.channel, &bytes, LIMIT)?;
-        let mut header = [0; 4];
-        self.read(&mut header, stop)?;
-        let length = u32::from_be_bytes(header) as usize;
-        if length > REPLY_LIMIT {
-            return Err("delivery receipt too large".into());
+        let mut events = 0;
+        let reply = loop {
+            let mut header = [0; 4];
+            self.read(&mut header, stop)?;
+            let length = u32::from_be_bytes(header) as usize;
+            if length > allocation::EVENT_LIMIT {
+                return Err("delivery receipt too large".into());
+            }
+            let mut bytes = vec![0; length];
+            self.read(&mut bytes, stop)?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if value.get("allocation_event").is_some() {
+                events += 1;
+                if events > 2 * 8192 + 16 {
+                    return Err("allocation event budget exceeded".into());
+                }
+                let store = store.ok_or("unsolicited allocation event")?;
+                let scope = scope.as_ref().ok_or("allocation scope missing")?;
+                self.allocation_event(store, scope, serde_json::from_slice(&bytes)?)?;
+            } else {
+                if length > REPLY_LIMIT {
+                    return Err("delivery receipt too large".into());
+                }
+                let reply: Reply = serde_json::from_slice(&bytes)?;
+                break reply;
+            }
+        };
+        if reply.error.is_none()
+            && let Some(scope) = &scope
+        {
+            scope.complete(&self.allocations)?;
         }
-        let mut bytes = vec![0; length];
-        self.read(&mut bytes, stop)?;
-        let reply: Reply = serde_json::from_slice(&bytes)?;
         if reply.version != 2 || reply.sequence != self.sequence {
             return Err("delivery receipt sequence mismatch".into());
         }
@@ -418,7 +465,25 @@ impl Session {
         c: &ClaimIntent,
         stop: &AtomicBool,
     ) -> Result<Transfer> {
-        let r = self.call(command, stop)?;
+        self.transfer_inner(command, c, stop, None)
+    }
+    fn transfer_allocating(
+        &mut self,
+        command: Operation,
+        c: &ClaimIntent,
+        stop: &AtomicBool,
+        store: &Store,
+    ) -> Result<Transfer> {
+        self.transfer_inner(command, c, stop, Some(store))
+    }
+    fn transfer_inner(
+        &mut self,
+        command: Operation,
+        c: &ClaimIntent,
+        stop: &AtomicBool,
+        store: Option<&Store>,
+    ) -> Result<Transfer> {
+        let r = self.call_inner(command, stop, store)?;
         if r.error.is_some() || r.manifest.is_some() {
             return Err("delivery effect uncertain or blocked".into());
         }
@@ -733,6 +798,7 @@ fn open_session(
         let authorization = opened
             .destination_authorization
             .ok_or("missing destination authorization")?;
+        session.destination_authorization = Some(authorization.clone());
         if authorization.binding.encode() != *binding {
             return Err("destination receipt policy changed".into());
         }
@@ -746,6 +812,9 @@ fn open_session(
 /// The file's current attempt: the existing transfer, a restarted attempt
 /// (new staging) for an unfinished one, or a first allocation. Files after the
 /// first take their recording directory from file 0's transfer.
+// Keep the per-job allocation guard separate from the service stop gate; it is
+// released before copy/verification/publication and never holds the Store writer.
+#[allow(clippy::too_many_arguments)]
 fn setup_file<'a>(
     store: &'a Store,
     id: i64,
@@ -754,19 +823,33 @@ fn setup_file<'a>(
     session: &mut Session,
     holds: &mut Vec<mover_store::CapacityHold<'a>>,
     stop: &AtomicBool,
+    layout: Option<(&std::sync::Mutex<()>, &AtomicBool)>,
 ) -> Result<(Transfer, ClaimIntent)> {
     stop_if_cancelled(store, id)?;
     let c = claim(store, id, index)?;
     let existing = store.transfer(id, index)?;
+    let allocating = existing
+        .as_ref()
+        .is_none_or(|t| t.phase == TransferPhase::Intent);
+    let _layout = if allocating {
+        layout.map(|(lock, _)| lock.lock().unwrap_or_else(|e| e.into_inner()))
+    } else {
+        None
+    };
+    if stop.load(Ordering::Relaxed) {
+        return Err("delivery dispatch stopped".into());
+    }
+    halt_point(layout.map(|(_, halt)| halt))?;
     let t = match existing {
         Some(t) if t.phase == TransferPhase::Intent => {
             holds.push(store.transfer_capacity(id, index)?);
-            let next = session.transfer(
+            let next = session.transfer_allocating(
                 Operation::Restart {
                     assignment: Assignment::new(&t, &c),
                 },
                 &c,
                 stop,
+                store,
             )?;
             let mut expected = t.clone();
             expected.attempt += 1;
@@ -774,7 +857,7 @@ fn setup_file<'a>(
             if next != expected {
                 return Err("restart receipt mismatch".into());
             }
-            store.save_transfer(&next)?;
+            allocation::save_transfer(store, &next, &mut session.allocations)?;
             next
         }
         Some(t) => t,
@@ -806,12 +889,13 @@ fn setup_file<'a>(
             template.attempt = 1;
             template.phase = TransferPhase::Intent;
             template.sha256 = None;
-            let next = session.transfer(
+            let next = session.transfer_allocating(
                 Operation::Prepare {
                     assignment: Assignment::new(&template, &c),
                 },
                 &c,
                 stop,
+                store,
             )?;
             if next.job_id != id
                 || next.file_index != index
@@ -825,7 +909,7 @@ fn setup_file<'a>(
             {
                 return Err("allocation receipt mismatch".into());
             }
-            store.save_transfer(&next)?;
+            allocation::save_transfer(store, &next, &mut session.allocations)?;
             next
         }
     };
@@ -945,6 +1029,7 @@ fn deliver_files_parallel(
     let files = job.recording.submission().files().len();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let first = std::sync::Mutex::new(Some(first));
+    let layout = std::sync::Mutex::new(());
     let halt = AtomicBool::new(false);
     let outcome = std::sync::Mutex::new(None);
     let fail = |failure: FileFailure, diagnostic: Option<String>, index: Option<usize>| {
@@ -999,9 +1084,16 @@ fn deliver_files_parallel(
                             };
                             let (t, c) = match prepared {
                                 Some(p) => p,
-                                None => {
-                                    setup_file(store, id, index, job, current, &mut holds, stop)?
-                                }
+                                None => setup_file(
+                                    store,
+                                    id,
+                                    index,
+                                    job,
+                                    current,
+                                    &mut holds,
+                                    stop,
+                                    Some((&layout, &halt)),
+                                )?,
                             };
                             advance_file(store, t, &c, current, stop, Some(&halt))
                         })();
@@ -1088,7 +1180,7 @@ fn deliver_steps<'a>(
         // Several files at once: needs shared custody (every child adopts it).
         Some(shared) if tuning.files > 1 && files > 1 => {
             *file = Some(0);
-            let first = setup_file(store, id, 0, &job, session, holds, stop)?;
+            let first = setup_file(store, id, 0, &job, session, holds, stop, None)?;
             let mut failed = None;
             deliver_files_parallel(
                 store,
@@ -1113,7 +1205,7 @@ fn deliver_steps<'a>(
         _ => {
             for index in 0..files {
                 *file = Some(index);
-                let (t, c) = setup_file(store, id, index, &job, session, holds, stop)?;
+                let (t, c) = setup_file(store, id, index, &job, session, holds, stop, None)?;
                 advance_file(store, t, &c, session, stop, None)?;
             }
         }
@@ -1159,12 +1251,13 @@ fn deliver_steps<'a>(
                 None,
             );
         }
-        let r = session.call(
+        let r = session.call_inner(
             Operation::Manifest {
                 assignment: Assignment::new(&anchor, &c),
                 manifest: ManifestWire::new(&m),
             },
             stop,
+            (m.phase == 0).then_some(store),
         )?;
         if m.phase == 3 {
             crate::logging::context(
@@ -1203,7 +1296,12 @@ fn deliver_steps<'a>(
                 None,
             );
         }
-        store.save_manifest(&next)?;
+        if m.phase == 0 {
+            allocation::save_manifest(store, &next, &mut session.allocations)?;
+        } else {
+            store.save_manifest(&next)?;
+        }
+
         if next.phase == 4 {
             crate::logging::context(
                 crate::logging::Level::Debug,
@@ -1560,14 +1658,66 @@ pub fn worker() -> Result<()> {
                     {
                         return Err("delivery assignment scope changed".into());
                     }
+                    let mut journal = if request.journal_allocations {
+                        let authorization = request
+                            .source_authorization
+                            .as_ref()
+                            .ok_or("source authorization required")?;
+                        let receipt: mover_fs::EnrollmentReceipt = serde_json::from_str(
+                            &authorization
+                                .enrollment
+                                .as_ref()
+                                .ok_or("enrollment required")?
+                                .receipt,
+                        )?;
+                        receipt.validate(authorization)?;
+                        let dest = destination
+                            .destination_authorization()
+                            .ok_or("destination authorization required")?;
+                        Some(allocation::ChildSink {
+                            channel: &mut channel,
+                            sequence,
+                            authorization: mover_store::allocations::AllocationAuthorization {
+                                instance_id: receipt.state_instance_id,
+                                worker_epoch: _instance.worker_epoch()?,
+                                binding: dest.binding.encode(),
+                                scope_pin: dest.observation.clone(),
+                            },
+                        })
+                    } else {
+                        None
+                    };
+                    let allocating = kind <= 1 || manifest.as_ref().is_some_and(|m| m.phase == 0);
+                    if allocating
+                        && request.source_authorization.is_some()
+                        && !request.journal_allocations
+                    {
+                        return Err("durable allocation exchange required".into());
+                    }
                     if let Some(m) = manifest {
                         let m = m.decode()?;
-                        let next = mover_fs::manifest_step_effect(&t, &m)?;
+                        let next = if let Some(journal) = journal.as_mut() {
+                            mover_fs::manifest_step_effect_journaled(&t, &m, journal)?
+                        } else {
+                            mover_fs::manifest_step_effect(&t, &m)?
+                        };
                         reply.manifest = Some(ManifestReceipt::new(&next));
                     } else {
                         let next = match kind {
-                            0 => mover_fs::prepare_transfer_effect(&t, &c)?,
-                            1 => mover_fs::restart_transfer_effect(&t, &c)?,
+                            0 => {
+                                if let Some(journal) = journal.as_mut() {
+                                    mover_fs::prepare_transfer_effect_journaled(&t, &c, journal)?
+                                } else {
+                                    mover_fs::prepare_transfer_effect(&t, &c)?
+                                }
+                            }
+                            1 => {
+                                if let Some(journal) = journal.as_mut() {
+                                    mover_fs::restart_transfer_effect_journaled(&t, &c, journal)?
+                                } else {
+                                    mover_fs::restart_transfer_effect(&t, &c)?
+                                }
+                            }
                             2 => match t.phase {
                                 TransferPhase::Intent => {
                                     copying_payload = true;
@@ -1719,6 +1869,7 @@ mod tests {
                 sequence: 2048,
                 command,
                 source_authorization: None,
+                journal_allocations: false,
             })
             .unwrap()
             .len()
@@ -1784,6 +1935,9 @@ mod tests {
             channel: UnixStream::pair().unwrap().0,
             sequence: 0,
             source_authorization: None,
+            destination_authorization: None,
+            worker_epoch: String::new(),
+            allocations: Vec::new(),
             diagnostic: None,
             progress: mover_fs::progress_pair().unwrap().0,
             job: 1,

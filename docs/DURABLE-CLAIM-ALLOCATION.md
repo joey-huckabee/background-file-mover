@@ -262,3 +262,8 @@ and uncertain effects remain errors. A unit regression checks the silent
 cancellation result and the retained error cases; the prior API checks continue
 to protect producer error codes and uncertain Release fencing. No custody,
 allocation-retirement, protocol deadline or shutdown exclusion is changed.
+
+
+R04-2 is merged as #158 (`8fe7435a`). The next candidate is
+[R04-3 destination allocation](DURABLE-DELIVERY-ALLOCATION.md); its authored
+controls and performance obligations do not inherit the results above.

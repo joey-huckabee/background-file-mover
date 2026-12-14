@@ -147,3 +147,18 @@ modes and review are pending. The other allocation classes, reconciliation,
 operator acknowledgement and exact-artifact ledger remain R04-3…6. RC-06 stays
 Missing for the complete four-class deliverable; no L2 disposition/count changes
 and no FR closure are claimed.
+
+
+## R17: R04-3 destination classes (2026-12-14)
+
+[R04-2](DURABLE-CLAIM-ALLOCATION.md) is merged as #158; its coordinator results
+are predecessor evidence only. [R04-3](DURABLE-DELIVERY-ALLOCATION.md) authors
+per-object destination allocation events, serialized writer transitions and
+normal-fact/receipt attachment for recording/layout, payload and manifest staging.
+The authored controls include 48 local death cuts across all directory roles and
+file classes, rollback, collision/symlink refusal, sync failure, parallel nested
+files and restart/replay. Execution, fresh SLES modes and independent review are
+pending; these are not qualified cells or an RC-06 closure. R04-4 reconciliation,
+R04-5 operator acknowledgement and R04-6 exact-artifact/target evidence remain.
+Pending rows still fence startup, and the no-release/deployment interim rule
+remains. No L2 disposition/count or FR gate is changed by this ledger entry.

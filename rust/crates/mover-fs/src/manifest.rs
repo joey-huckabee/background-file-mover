@@ -318,6 +318,20 @@ pub fn manifest_step_effect(
     t: &mover_core::Transfer,
     m: &ManifestRecord,
 ) -> ManifestResult<ManifestRecord> {
+    manifest_step_effect_inner(t, m, None)
+}
+pub fn manifest_step_effect_journaled(
+    t: &mover_core::Transfer,
+    m: &ManifestRecord,
+    sink: &mut dyn crate::allocation::AllocationSink,
+) -> ManifestResult<ManifestRecord> {
+    manifest_step_effect_inner(t, m, Some(sink))
+}
+fn manifest_step_effect_inner(
+    t: &mover_core::Transfer,
+    m: &ManifestRecord,
+    sink: Option<&mut dyn crate::allocation::AllocationSink>,
+) -> ManifestResult<ManifestRecord> {
     if t.phase != TransferPhase::Published
         || t.file_index != 0
         || t.job_id != m.job_id
@@ -327,7 +341,14 @@ pub fn manifest_step_effect(
     {
         return Err("invalid manifest assignment".into());
     }
-    let (_, area, staging, _, _) = super::transfer::directories(t)?;
+    let (root, area, staging, _, _) = super::transfer::directories(t)?;
+    if m.phase==0 && let Some(sink)=sink {
+        let fd = crate::allocation::create(t,&root,&staging,
+            &format!("{}/.staging/COMMITTED.part",t.recording_directory),
+            mover_store::allocations::AllocationKind::Manifest,false,sink)?;
+        let mut next = m.clone(); next.phase=1; next.object=Some(source(&fd)?);
+        return Ok(next);
+    }
     manifest_step_in_directories(&area, &staging, m, &mut |_| {})
 }
 fn manifest_step_in_directories(

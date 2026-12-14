@@ -1,0 +1,426 @@
+//! SQL transition controls; actual filesystem crash cells are in the API suite.
+use super::*;
+use crate::allocations::{
+    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
+    AllocationReceipt, AllocationRecord,
+};
+fn checkpoint(_: &'static str) -> std::io::Result<()> {
+    Ok(())
+}
+fn object(inode: u64) -> ObjectIdentity {
+    ObjectIdentity {
+        device: 1,
+        inode,
+        uid: 1000,
+        size: 0,
+        modified_seconds: 1,
+        modified_nanos: 0,
+        links: 1,
+    }
+}
+fn setup() -> (Fixture, Store, AllocationAuthorization) {
+    setup_files(&["nest/data"])
+}
+fn setup_files(paths: &[&str]) -> (Fixture, Store, AllocationAuthorization) {
+    let f = Fixture::new();
+    let store = Store::open(f.db()).unwrap();
+    let mut c = context();
+    c.policy.group_by_generator = false;
+    c.destination_binding = Some("binding".into());
+    let input = Submission::new(
+        "g",
+        "destination-allocation",
+        "/mnt/recordings/current",
+        paths
+            .iter()
+            .map(|p| FileSpec::new(*p, None).unwrap())
+            .collect(),
+    )
+    .unwrap();
+    let job = store.accept(&input, &c).unwrap();
+    store.pin_destination(job.job_id, "binding", "pin").unwrap();
+    for index in 0..paths.len() {
+        let claim = intent_for(&job, index, 7);
+        store.begin_claim(&claim).unwrap();
+        store.finish_claim(&claim).unwrap();
+    }
+    let auth = AllocationAuthorization {
+        instance_id: store.instance_id().unwrap(),
+        worker_epoch: "epoch".into(),
+        binding: "binding".into(),
+        scope_pin: "pin".into(),
+    };
+    (f, store, auth)
+}
+fn observation(kind: AllocationKind, path: &str, parent: u64) -> AllocationObservation {
+    let directory = kind == AllocationKind::Directory;
+    AllocationObservation {
+        kind,
+        job_id: 1,
+        file_index: if directory || kind == AllocationKind::Manifest {
+            -1
+        } else {
+            0
+        },
+        attempt: if directory { 0 } else { 1 },
+        root_path: "/mnt/archive".into(),
+        relative_path: path.into(),
+        root: object(10),
+        parent: object(parent),
+        namespace: object(12),
+        directory_modes: [0o755, 0o700, 0o700],
+        source_name: None,
+        source: None,
+        expected_size: None,
+        size_policy_enabled: false,
+    }
+}
+fn prepare(
+    store: &Store,
+    auth: &AllocationAuthorization,
+    obs: AllocationObservation,
+) -> AllocationRecord {
+    store
+        .prepare_destination_allocation(auth.clone(), obs, checkpoint)
+        .unwrap()
+}
+fn receipt(store: &Store, p: &AllocationRecord, inode: u64) -> AllocationRecord {
+    store
+        .receipt_destination_allocation(
+            p,
+            AllocationReceipt {
+                allocation_id: p.id,
+                descriptor_sha256: allocation_digest(&p.authorization, &p.observation).unwrap(),
+                object: object(inode),
+                mode: if p.observation.kind == AllocationKind::Directory {
+                    0o700
+                } else {
+                    0o600
+                },
+                synced: true,
+            },
+            checkpoint,
+        )
+        .unwrap()
+}
+fn phase(store: &Store, id: i64) -> i64 {
+    store
+        .call(move |db| {
+            Ok(db.connection.query_row(
+                "SELECT phase FROM allocation_intents WHERE allocation_id=?1",
+                [id],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+}
+fn transfer() -> Transfer {
+    Transfer {
+        job_id: 1,
+        recording_directory: "1".into(),
+        file_index: 0,
+        attempt: 1,
+        destination_root: "/mnt/archive".into(),
+        relative_name: "nest/data".into(),
+        root: object(10),
+        area: object(20),
+        parent: object(22),
+        staging_directory: object(21),
+        stage: object(23),
+        sha256: None,
+        phase: TransferPhase::Intent,
+    }
+}
+fn records(store: &Store, auth: &AllocationAuthorization) -> Vec<AllocationRecord> {
+    [
+        (AllocationKind::Directory, "1", 10, 20),
+        (AllocationKind::Directory, "1/.staging", 20, 21),
+        (AllocationKind::Directory, "1/nest", 20, 22),
+        (AllocationKind::Payload, "1/.staging/1.part", 21, 23),
+    ]
+    .into_iter()
+    .map(|(kind, path, parent, inode)| {
+        let p = prepare(store, auth, observation(kind, path, parent));
+        receipt(store, &p, inode)
+    })
+    .collect()
+}
+fn published(store: &Store, t: &Transfer) {
+    let mut next = t.clone();
+    next.stage.size = 7;
+    next.sha256 = Some("a".repeat(64));
+    for phase in [
+        TransferPhase::Copied,
+        TransferPhase::Verified,
+        TransferPhase::PublishIntent,
+        TransferPhase::Published,
+    ] {
+        next.phase = phase;
+        store.save_transfer(&next).unwrap();
+    }
+}
+#[test]
+fn destination_prepared_never_authorizes_normal_facts_or_shared_children() {
+    let (_f, store, auth) = setup();
+    let obs = observation(AllocationKind::Directory, "1", 10);
+    let p = prepare(&store, &auth, obs.clone());
+    assert!(matches!(
+        store.prepare_destination_allocation(auth, obs, checkpoint),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+    assert!(matches!(
+        store.validate_destination_directory(1, "1", &object(20)),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+    assert!(matches!(
+        store.save_transfer(&transfer()),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+    assert!(store
+        .save_allocated_transfer(&transfer(), &[p.clone()])
+        .is_err());
+    assert_eq!(phase(&store, p.id), 0);
+    assert!(store.transfer(1, 0).unwrap().is_none());
+    let r = receipt(&store, &p, 20);
+    assert!(store
+        .validate_destination_directory(1, "1", &object(20))
+        .unwrap()
+        .is_some());
+    assert!(store
+        .validate_destination_directory(1, "1", &object(99))
+        .is_err());
+    assert_eq!(phase(&store, r.id), 1);
+}
+#[test]
+fn destination_receipts_attach_with_the_normal_fact_or_roll_back_together() {
+    let (f, store, auth) = setup();
+    store.configure_limits(10, 7).unwrap();
+    let r = records(&store, &auth);
+    let t = transfer();
+    assert_eq!(
+        store
+            .retention(Some(1))
+            .unwrap()
+            .unwrap()
+            .destination_reserved_bytes,
+        7
+    );
+    assert!(store.save_allocated_transfer(&t, &r[..3]).is_err());
+    store
+        .call(|db| {
+            db.connection.execute_batch(
+                "CREATE TRIGGER fail_destination BEFORE INSERT ON transfers BEGIN \
+         SELECT RAISE(ABORT,'injected destination attach'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store.save_allocated_transfer(&t, &r).expect_err("rollback");
+    assert!(error.to_string().contains("injected destination attach"));
+    for row in &r {
+        assert_eq!(phase(&store, row.id), 1);
+    }
+    assert!(store.transfer(1, 0).unwrap().is_none());
+    store
+        .call(|db| {
+            db.connection
+                .execute_batch("DROP TRIGGER fail_destination")?;
+            Ok(())
+        })
+        .unwrap();
+    store.save_allocated_transfer(&t, &r).unwrap();
+    for row in &r {
+        assert_eq!(phase(&store, row.id), 2);
+    }
+    assert_eq!(
+        store
+            .retention(Some(1))
+            .unwrap()
+            .unwrap()
+            .destination_reserved_bytes,
+        7
+    );
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+#[test]
+fn destination_cancellation_keeps_receipts_and_blocks_settlement_without_deleting() {
+    let (_f, store, auth) = setup();
+    let r = records(&store, &auth);
+    store.admin_cancel(1, "operator", 1).unwrap();
+    assert!(matches!(
+        store.save_allocated_transfer(&transfer(), &r),
+        Err(StoreError::Cancelled)
+    ));
+    assert_eq!(
+        store.settle_cancellations(2, || false, |_| false).unwrap(),
+        0
+    );
+    for row in &r {
+        assert_eq!(phase(&store, row.id), 1);
+    }
+    assert!(store.transfer(1, 0).unwrap().is_none());
+}
+#[test]
+fn destination_manifest_allocation_attaches_before_any_manifest_write() {
+    let (f, store, auth) = setup();
+    let r = records(&store, &auth);
+    let t = transfer();
+    store.save_allocated_transfer(&t, &r).unwrap();
+    published(&store, &t);
+    let mut m = ManifestRecord {
+        job_id: 1,
+        bytes: "manifest".into(),
+        sha256: "a".repeat(64),
+        phase: 0,
+        object: None,
+    };
+    store.save_manifest(&m).unwrap();
+    let p = prepare(
+        &store,
+        &auth,
+        observation(AllocationKind::Manifest, "1/.staging/COMMITTED.part", 21),
+    );
+    let r = receipt(&store, &p, 24);
+    m.phase = 1;
+    m.object = Some(object(24));
+    assert!(matches!(
+        store.save_manifest(&m),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+    store
+        .call(|db| {
+            db.connection.execute_batch(
+                "CREATE TRIGGER fail_manifest BEFORE INSERT ON manifests WHEN NEW.phase=1 BEGIN \
+         SELECT RAISE(ABORT,'injected manifest attach'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let error = store
+        .save_allocated_manifest(&m, &[r.clone()])
+        .expect_err("rollback");
+    assert!(error.to_string().contains("injected manifest attach"));
+    assert_eq!(phase(&store, r.id), 1);
+    assert_eq!(store.manifest(1).unwrap().unwrap().phase, 0);
+    store
+        .call(|db| {
+            db.connection.execute_batch("DROP TRIGGER fail_manifest")?;
+            Ok(())
+        })
+        .unwrap();
+    store.save_allocated_manifest(&m, &[r.clone()]).unwrap();
+    assert_eq!(phase(&store, r.id), 2);
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+#[test]
+fn destination_bad_sync_or_digest_never_records_a_positive_receipt() {
+    let (_f, store, auth) = setup();
+    let p = prepare(
+        &store,
+        &auth,
+        observation(AllocationKind::Payload, "1/.staging/1.part", 21),
+    );
+    let valid = AllocationReceipt {
+        allocation_id: p.id,
+        descriptor_sha256: allocation_digest(&p.authorization, &p.observation).unwrap(),
+        object: object(23),
+        mode: 0o600,
+        synced: true,
+    };
+    for fault in 0..2 {
+        let mut bad = valid.clone();
+        if fault == 0 {
+            bad.synced = false;
+        } else {
+            bad.descriptor_sha256 = "0".repeat(64);
+        }
+        assert!(matches!(
+            store.receipt_destination_allocation(&p, bad, checkpoint),
+            Err(StoreError::CorruptState)
+        ));
+        assert_eq!(phase(&store, p.id), 0);
+    }
+    store
+        .receipt_destination_allocation(&p, valid, checkpoint)
+        .unwrap();
+    assert_eq!(phase(&store, p.id), 1);
+    assert!(store.save_transfer(&transfer()).is_err());
+}
+
+#[test]
+fn shared_receipted_layout_attaches_in_either_parallel_file_order() {
+    let (f, store, auth) = setup_files(&["anchor/data", "shared/one", "shared/two"]);
+    let mut anchor_records = Vec::new();
+    for (path, parent, inode) in [("1", 10, 20), ("1/.staging", 20, 21), ("1/anchor", 20, 22)] {
+        let p = prepare(
+            &store,
+            &auth,
+            observation(AllocationKind::Directory, path, parent),
+        );
+        anchor_records.push(receipt(&store, &p, inode));
+    }
+    let p = prepare(
+        &store,
+        &auth,
+        observation(AllocationKind::Payload, "1/.staging/1.part", 21),
+    );
+    anchor_records.push(receipt(&store, &p, 23));
+    let mut first = transfer();
+    first.relative_name = "anchor/data".into();
+    store
+        .save_allocated_transfer(&first, &anchor_records)
+        .unwrap();
+    let p = prepare(
+        &store,
+        &auth,
+        observation(AllocationKind::Directory, "1/shared", 20),
+    );
+    let shared = receipt(&store, &p, 25);
+    let mut stages = Vec::new();
+    let mut payloads = Vec::new();
+    let mut transfers = Vec::new();
+    for (index, stage, payload, path) in [(1, 24, 26, "shared/one"), (2, 27, 28, "shared/two")] {
+        let p = prepare(
+            &store,
+            &auth,
+            observation(
+                AllocationKind::Directory,
+                &format!("1/.staging/{index}"),
+                21,
+            ),
+        );
+        stages.push(receipt(&store, &p, stage));
+        let mut obs = observation(
+            AllocationKind::Payload,
+            &format!("1/.staging/{index}/1.part"),
+            stage,
+        );
+        obs.file_index = index;
+        let p = prepare(&store, &auth, obs);
+        payloads.push(receipt(&store, &p, payload));
+        let mut t = first.clone();
+        t.file_index = index as usize;
+        t.relative_name = path.into();
+        t.parent = object(25);
+        t.staging_directory = object(stage);
+        t.stage = object(payload);
+        transfers.push(t);
+    }
+    // Both children saw the same committed positive receipt. The second file
+    // attaches it first; the first file may then attach the identical receipt.
+    for index in [1, 0] {
+        let records = [
+            stages[index].clone(),
+            shared.clone(),
+            payloads[index].clone(),
+        ];
+        store
+            .save_allocated_transfer(&transfers[index], &records)
+            .unwrap();
+    }
+    assert_eq!(phase(&store, shared.id), 2);
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}

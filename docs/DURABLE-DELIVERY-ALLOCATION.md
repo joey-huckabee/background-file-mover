@@ -1,0 +1,186 @@
+# R04-3: destination allocation ordering
+
+Implementation candidate following [the approved design](DURABLE-ALLOCATION-DESIGN.md)
+and [R04-2](DURABLE-CLAIM-ALLOCATION.md), merged as #158 (`8fe7435a`). This
+adds recording/layout, payload staging and manifest staging. **Execution and
+independent review are pending.** No results from #158 qualify this change.
+RC-06 stays Missing and every FR gate stays Open. No deployment, operational
+state conversion, source-deletion enablement or release is authorized.
+
+## Ordering and scope
+
+Each exclusive create now has its own durable allocation ID and descriptor:
+
+1. In the existing supervised delivery child, observe the actual destination
+   root, immediate parent and protected `.file-mover` namespace identities/modes.
+   Check the child-held destination authority and the normal source claim first.
+2. Send a bounded allocation event over the inherited session channel. The
+   parent validates command sequence, job/root/file/attempt/path scope and the
+   current source enrollment, instance/worker epoch and destination binding/pin.
+   The writer checks authoritative membership/naming, cancellation, capacity and
+   normal attempt/manifest preconditions; commit Prepared and consume the ID.
+   Every existing row refuses prepare. Only actual writer completion produces
+   the acknowledgement permitting the exclusive create.
+3. Re-open/recheck the root, traversal chain, immediate parent, namespace and
+   modes after prepare, before create, and again before a positive receipt.
+   The child uses mkdir or CREATE/EXCL/NOFOLLOW/CLOEXEC. Sync the new object, its
+   parent and the destination root, then capture its identity and actual mode
+   (0700 directory / 0600 empty file). Commit the digest-bound positive receipt
+   as Receipted through the same channel before returning to the filesystem
+   caller. A dependent directory/file creation cannot use a merely Prepared
+   parent. EEXIST, EIO, lost acknowledgement and unknown outcomes keep the row;
+   neither name nor apparent absence proves ownership or durable removal.
+4. The child returns its existing normal transfer/manifest receipt after its
+   existing custody rechecks. In one writer transaction, validate all matching
+   Receipted records, write the normal transfer Intent / manifest phase 1 and
+   attach the allocation records. Cancellation at this boundary retains the
+   receipts and performs no copy/write/removal. Rollback restores every row
+   and leaves no partial normal permission. Only after that transaction may
+   copy or manifest writing run.
+
+The recording directory, `.staging`, each `.staging/<file-index>` and each newly
+created relative parent directory all use this order, parent before child.
+Shared/provisioned directories keep their existing traversal checks; they gain
+no new create/ownership receipt simply by being present. A matching Prepared
+layout row prevents reuse of its inode. Identical positive shared layout receipts
+can be attached by either dependent file; a consumed payload/manifest receipt
+never grants a new allocation or attempt. Existing recording/staging identity
+checks and no-clobber publication remain mandatory.
+
+Within a parallel recording, allocation setup is serialized by a per-job mutex
+before copy. This prevents two missing-name observations from preparing the same
+shared mkdir. The mutex is outside the Store and does not batch writer commands;
+copy, verification and publication stay parallel. Already prepared non-Intent
+attempts bypass that mutex. A waiter rechecks stop/sibling halt before allocation.
+The parent retains its existing supervised scoped-thread wait/progress coverage.
+
+The daemon's native/loopback delivery sessions and guarded `--transfer-one` use
+this protocol. Managed, source-authorized child create commands refuse the old
+unjournaled form. Legacy unbound filesystem primitives/internal test fixtures stay
+available for old recorded custody and compatibility controls; they are not the
+managed executable's allocation path. No legacy row is retroactively adopted.
+
+## Persistence, capacity and failure
+
+No schema/dependency change: the schema-19 tables/codecs introduced by R04-1
+already represent these classes. SQL remains confined to mover-store. Children
+never open SQLite. Prepared/Receipted payload allocations reserve the claimed
+file's measured size durably, replacing their in-memory capacity hold. Attachment
+converts that reservation to the normal transfer ledger in the same transaction,
+without double counting. Pending directory/manifest rows also block cancellation
+settlement and history clear through the existing unresolved-allocation gate.
+
+Prepare and receipt validate the selected allocation ID rather than scanning
+retained jobs. Attachment validates one indexed selection of the supplied IDs;
+directory ancestry is built once for the job, not once per component. Normal
+metadata saves also refuse an attempt to bypass relevant unresolved rows. Typed
+startup validation checks directory ancestry and payload/manifest root/parent
+linkage in addition to the positive receipt and normal inode. Attached rows are
+historical create facts: later recorded cleanup/discard is not missing-object
+corruption, and history clear removes the linkage transactionally.
+
+**There is no destination Retiring/removal path.** Retiring-before-rmdir remains
+exclusive to the approved claim Release case. No teardown, error or cancellation
+here deletes a directory/file or retires an uncertain destination row. Existing
+publication/discard operations still require their separate normal authority.
+
+Until R04-4, unresolved rows refuse daemon startup with AllocationRecoveryRequired,
+even when a name looks absent. A clean interrupted stop can therefore require
+reconciliation before starting again. This is the same unreleased-main limit as
+R04-2: **no release/deployment between R04-2 and R04-4**. Read-only reconciliation,
+operator-acknowledged retirement and exact-artifact closure remain R04-4/5/6.
+
+The existing allocation-I/O fault test now expects that startup fence for all
+exclusive-create uncertainties, including pre-open `manifest_allocate` failure.
+Write/sync/read faults after an Attached manifest retain their normal recovery
+expectations. All source/producers' reused-path and unknown-content assertions
+remain; no deadline or assertion is relaxed to make the candidate pass.
+
+## Authored controls (not execution evidence)
+
+- Store: Prepared cannot authorize shared reuse or normal facts; all required
+  receipts attach atomically with transfer/manifest facts; injected final writes
+  roll back both normal facts and promotions; cancellation retains receipts and
+  blocks settlement; false sync/digest refuses a positive receipt; two dependent
+  files can attach the identical shared positive receipt in either order.
+- Protocol: command/job/root/file/attempt/class scope, mandatory positive receipts,
+  forbidden create-ack phases, bounded authority/root frames, quiet pre-create
+  cancellation. Event frames have a 65,536-byte cap; normal reply/request limits
+  and session command sequence remain unchanged. Event count is bounded from the
+  existing 8,192-byte descriptor-path cap, not a smaller public filename limit.
+- API: nested parallel delivery and restart/replay in both builds; sync-failure
+  selectors are ignored by production. Qualification additionally checks EIO for
+  every class and refuses foreign objects/symlinks placed at each class's
+  exclusive-create boundary, preserving their contents and original source.
+  A displaced/replaced staging parent after prepare refuses before a leaf can
+  be created in either directory; traversal identity/mode checks are repeated
+  before create and before the positive receipt.
+
+The qualification crash test executes **48 cuts**, eight for each prefix:
+
+| Prefix | Actual object selected |
+| --- | --- |
+| directory | Recording root directory |
+| layout_staging | Recording `.staging` directory |
+| layout_file_staging | File 1's `.staging/1` directory after file 0's normal receipt |
+| layout_parent | First relative parent of `nest/deep/data` |
+| payload | File 0's empty `1.part` |
+| manifest | Empty `COMMITTED.part`, after all finals were published |
+
+| Boundary suffix | State / required outcome |
+| --- | --- |
+| prepare_before_commit | That prepare rolls back. Recording root, manifest and the fixture's file-1 staging case recover because no unresolved predecessors remain. Base staging, relative parent and payload cases retain earlier Receipted directories and refuse startup. |
+| prepare_after_commit / prepared | Prepared, no normal permission; startup refuses. |
+| created | Prepared, exclusive create returned but sync/receipt did not; preserve object, refuse. |
+| receipt_before_commit | Receipt rolls back to Prepared; preserve object, refuse. |
+| receipt_after_commit / receipted | Receipted but unattached; preserve object, refuse. |
+| attached | Matching normal fact and all required Attached rows; restart/replay completes using existing custody. |
+
+The rendezvous records its PID. Before signaling a paused child, the harness
+checks that its current PPid is the owned fixture coordinator. It kills only
+that child/coordinator, waits for actual worker exclusion and uses read-only
+inspection before restart. Held source bytes and producer-reused paths survive;
+no payload/manifest write occurs before normal attachment. Safe per-cell labels
+are printed, without paths or file contents. Production early returns from the
+crash/collision test bodies are **not qualification**. These cells do not cover
+remote applied-withheld RPCs, target visibility guarantees or final release.
+
+## Coordinator commands and performance obligations
+
+Use the existing gate SQLite build flags/environment. First build/select the
+corresponding service executable; the API harness must execute that exact binary.
+Run production and qualification builds separately (and debug/release as needed):
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib tests::destination_allocations -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p file-mover --lib delivery_worker::allocation -- --nocapture
+cargo build --manifest-path rust/Cargo.toml -p file-mover
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api destination_allocations -- --nocapture
+cargo build --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification --test api destination_allocations -- --nocapture
+```
+
+Then fmt/clippy, full mover-store and mover-fs suites (including integration tests),
+API/TLS, both fresh SLES gate modes and independent review. Re-run the existing
+allocation-I/O diagnostic test in qualification, and the actual single-transfer
+CLI controls, not only the new filtered tests.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib read_startup_at_ten_thousand_jobs_does_not_repeat_content_validation -- --ignored --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib retry_discovery_ten_thousand_settled_jobs_benchmark -- --ignored --nocapture --test-threads=1
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api sustained_sender_load::timer_retries_do_not_starve_under_sustained_sender_load -- --nocapture --test-threads=1
+```
+
+Run sustained load five times with logging OFF. No R04-3 numbers exist yet.
+[R04-2's last measurements](DURABLE-CLAIM-ALLOCATION.md) were startup 17.65 s
+versus same-host main 16.73 s; discovery 640 ms, scope 1.94 ms, accept 123 ms,
+with the discovery increase unattributed. Those are a predecessor, not evidence
+for this change. Expect extra writer/fsync traffic: each new object has separate
+prepare/receipt commits, then one normal-fact/attachment commit. Preparation
+serialization can also affect small-file throughput and needs measurement.
+
+The historical 10K×256 fixture has an empty journal. It checks preservation of
+#140/#142 performance, not full retained-journal startup cost. Full journal scale,
+worst-case deep layouts, queued command latency under new live allocation load,
+remote failure cells and final-artifact results remain R04-6 evidence obligations;
+none is claimed by a passing old-history benchmark.

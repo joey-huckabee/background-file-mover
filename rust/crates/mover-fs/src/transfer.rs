@@ -80,6 +80,14 @@ pub fn prepare_transfer(store: &Store, id: i64) -> TransferResult<Transfer> {
     prepare_transfer_file(store, id, 0)
 }
 pub fn prepare_transfer_file(store: &Store, id: i64, index: usize) -> TransferResult<Transfer> {
+    prepare_transfer_file_inner(store, id, index, None)
+}
+fn prepare_transfer_file_inner(
+    store: &Store,
+    id: i64,
+    index: usize,
+    journal: Option<&mut crate::allocation::LocalJournal<'_>>,
+) -> TransferResult<Transfer> {
     let job = store.get(id)?.ok_or("unknown job")?;
     if job.recording.handoff() != Handoff::Ready202
         || index >= job.recording.submission().files().len()
@@ -117,8 +125,16 @@ pub fn prepare_transfer_file(store: &Store, id: i64, index: usize) -> TransferRe
     template.relative_name = job.recording.submission().files()[index]
         .relative_path()
         .into();
-    let t = prepare_transfer_effect(&template, &job_claim(store, id, index)?)?;
-    store.save_transfer(&t)?;
+    let c = job_claim(store, id, index)?;
+    let t = if let Some(journal) = journal {
+        let t = prepare_transfer_effect_journaled(&template, &c, journal)?;
+        journal.save(&t)?;
+        t
+    } else {
+        let t = prepare_transfer_effect(&template, &c)?;
+        store.save_transfer(&t)?;
+        t
+    };
     Ok(t)
 }
 fn job_claim(store: &Store, id: i64, index: usize) -> TransferResult<ClaimIntent> {
@@ -131,6 +147,20 @@ fn job_claim(store: &Store, id: i64, index: usize) -> TransferResult<ClaimIntent
 pub fn prepare_transfer_effect(
     template: &Transfer,
     claim: &ClaimIntent,
+) -> TransferResult<Transfer> {
+    prepare_transfer_effect_inner(template, claim, None)
+}
+pub fn prepare_transfer_effect_journaled(
+    template: &Transfer,
+    claim: &ClaimIntent,
+    sink: &mut dyn crate::allocation::AllocationSink,
+) -> TransferResult<Transfer> {
+    prepare_transfer_effect_inner(template, claim, Some(sink))
+}
+fn prepare_transfer_effect_inner(
+    template: &Transfer,
+    claim: &ClaimIntent,
+    mut sink: Option<&mut dyn crate::allocation::AllocationSink>,
 ) -> TransferResult<Transfer> {
     let id = template.job_id;
     let index = template.file_index;
@@ -146,9 +176,21 @@ pub fn prepare_transfer_effect(
     namespace(&root)?;
     let first = (index > 0).then_some(template);
     if first.is_none() {
-        payload_io::native("staging_directory_create", || {
-            fs::mkdirat(&root, template.recording_directory.as_str(), Mode::RWXU)
-        })?;
+        if let Some(sink) = sink.as_deref_mut() {
+            crate::allocation::create(
+                template,
+                &root,
+                &root,
+                &template.recording_directory,
+                mover_store::allocations::AllocationKind::Directory,
+                false,
+                sink,
+            )?;
+        } else {
+            payload_io::native("staging_directory_create", || {
+                fs::mkdirat(&root, template.recording_directory.as_str(), Mode::RWXU)
+            })?;
+        }
     }
     let area = fs::openat(
         &root,
@@ -160,16 +202,48 @@ pub fn prepare_transfer_effect(
         same_directory(&owned_directory(&root, false)?, &first.root)?;
         same_directory(&owned_directory(&area, true)?, &first.area)?;
     }
+    let mut layout = template.clone();
+    layout.root = owned_directory(&root, false)?;
+    layout.area = owned_directory(&area, true)?;
+    layout.attempt = 1;
     if first.is_none() {
-        payload_io::native("staging_directory_create", || {
-            fs::mkdirat(&area, ".staging", Mode::RWXU)
-        })?;
+        if let Some(sink) = sink.as_deref_mut() {
+            crate::allocation::create(
+                &layout,
+                &root,
+                &area,
+                &format!("{}/.staging", template.recording_directory),
+                mover_store::allocations::AllocationKind::Directory,
+                false,
+                sink,
+            )?;
+        } else {
+            payload_io::native("staging_directory_create", || {
+                fs::mkdirat(&area, ".staging", Mode::RWXU)
+            })?;
+        }
     }
     let mut staging = fs::openat(&area, ".staging", DIRECTORY, Mode::empty())?;
     if index > 0 {
-        payload_io::native("staging_directory_create", || {
-            fs::mkdirat(&staging, index.to_string(), Mode::RWXU)
-        })?;
+        same_directory(
+            &owned_directory(&staging, true)?,
+            &template.staging_directory,
+        )?;
+        if let Some(sink) = sink.as_deref_mut() {
+            crate::allocation::create(
+                &layout,
+                &root,
+                &staging,
+                &format!("{}/.staging/{index}", template.recording_directory),
+                mover_store::allocations::AllocationKind::Directory,
+                false,
+                sink,
+            )?;
+        } else {
+            payload_io::native("staging_directory_create", || {
+                fs::mkdirat(&staging, index.to_string(), Mode::RWXU)
+            })?;
+        }
         let child = fs::openat(&staging, index.to_string(), DIRECTORY, Mode::empty())?;
         payload_io::native("staging_directory_sync", || fs::fsync(&staging))?;
         staging = child;
@@ -177,7 +251,22 @@ pub fn prepare_transfer_effect(
     let relative_name = template.relative_name.clone();
     let mut current = rustix::io::dup(&area)?;
     let components: Vec<_> = relative_name.split('/').collect();
+    let mut relative_parent = template.recording_directory.clone();
     for component in &components[..components.len() - 1] {
+        relative_parent.push('/');
+        relative_parent.push_str(component);
+        if let Some(sink) = sink.as_deref_mut() {
+            current = crate::allocation::create(
+                &layout,
+                &root,
+                &current,
+                &relative_parent,
+                mover_store::allocations::AllocationKind::Directory,
+                index > 0,
+                sink,
+            )?;
+            continue;
+        }
         match fs::mkdirat(&current, *component, Mode::RWXU) {
             Ok(()) => (),
             Err(Errno::EXIST) if index > 0 => (),
@@ -188,7 +277,20 @@ pub fn prepare_transfer_effect(
         payload_io::native("staging_directory_sync", || fs::fsync(&current))?;
         current = child;
     }
-    let stage = allocate(&staging, 1)?;
+    let stage = if let Some(sink) = sink {
+        let relative = staging_name(template, 1);
+        source(&crate::allocation::create(
+            &layout,
+            &root,
+            &staging,
+            &relative,
+            mover_store::allocations::AllocationKind::Payload,
+            false,
+            sink,
+        )?)?
+    } else {
+        allocate(&staging, 1)?
+    };
     payload_io::native("staging_directory_sync", || fs::fsync(&area))?;
     payload_io::native("staging_directory_sync", || fs::fsync(&root))?;
     let t = Transfer {
@@ -209,17 +311,56 @@ pub fn prepare_transfer_effect(
     Ok(t)
 }
 pub fn restart_transfer(store: &Store, t: &Transfer) -> TransferResult<Transfer> {
+    restart_transfer_inner(store, t, None)
+}
+fn restart_transfer_inner(
+    store: &Store,
+    t: &Transfer,
+    journal: Option<&mut crate::allocation::LocalJournal<'_>>,
+) -> TransferResult<Transfer> {
     matching(store, t, TransferPhase::Intent)?;
     if t.attempt >= 100 {
         return Err("attempt budget exhausted; operator review required".into());
     }
     claimed(store, t.job_id, t.file_index)?;
     let _capacity = store.transfer_capacity(t.job_id, t.file_index)?;
-    let next = restart_transfer_effect(t, &job_claim(store, t.job_id, t.file_index)?)?;
-    store.save_transfer(&next)?;
+    let c = job_claim(store, t.job_id, t.file_index)?;
+    let next = if let Some(journal) = journal {
+        let next = restart_transfer_effect_journaled(t, &c, journal)?;
+        journal.save(&next)?;
+        next
+    } else {
+        let next = restart_transfer_effect(t, &c)?;
+        store.save_transfer(&next)?;
+        next
+    };
     Ok(next)
 }
+fn staging_name(t: &Transfer, attempt: i64) -> String {
+    if t.file_index == 0 {
+        format!("{}/.staging/{attempt}.part", t.recording_directory)
+    } else {
+        format!(
+            "{}/.staging/{}/{attempt}.part",
+            t.recording_directory, t.file_index
+        )
+    }
+}
 pub fn restart_transfer_effect(t: &Transfer, claim: &ClaimIntent) -> TransferResult<Transfer> {
+    restart_transfer_effect_inner(t, claim, None)
+}
+pub fn restart_transfer_effect_journaled(
+    t: &Transfer,
+    claim: &ClaimIntent,
+    sink: &mut dyn crate::allocation::AllocationSink,
+) -> TransferResult<Transfer> {
+    restart_transfer_effect_inner(t, claim, Some(sink))
+}
+fn restart_transfer_effect_inner(
+    t: &Transfer,
+    claim: &ClaimIntent,
+    sink: Option<&mut dyn crate::allocation::AllocationSink>,
+) -> TransferResult<Transfer> {
     if t.phase != TransferPhase::Intent
         || t.attempt >= 100
         || t.job_id != claim.job_id
@@ -228,11 +369,23 @@ pub fn restart_transfer_effect(t: &Transfer, claim: &ClaimIntent) -> TransferRes
         return Err("invalid restart assignment".into());
     }
     claimed_intent(claim)?;
-    let (_, area, staging, _, _) = directories(t)?;
+    let (root, area, staging, _, _) = directories(t)?;
     // Partial/ambiguous old staging stays intact. No destructive retirement yet.
     let mut next = t.clone();
     next.attempt += 1;
-    next.stage = allocate(&staging, next.attempt)?;
+    next.stage = if let Some(sink) = sink {
+        source(&crate::allocation::create(
+            &next,
+            &root,
+            &staging,
+            &staging_name(&next, next.attempt),
+            mover_store::allocations::AllocationKind::Payload,
+            false,
+            sink,
+        )?)?
+    } else {
+        allocate(&staging, next.attempt)?
+    };
     fs::fsync(&area)?;
     Ok(next)
 }
@@ -503,19 +656,29 @@ pub fn transfer_one_with_guard(
     };
     source_lock.validate_path(&job.context.source_root_path)?;
     destination_lock.validate()?;
-    let result = transfer_file_with_payload(store, id, 0, &mut |t, intent| {
-        source_lock.validate()?;
-        destination_lock.validate()?;
-        let next = match t.phase {
-            TransferPhase::Intent => copy_effect(t, intent),
-            TransferPhase::Copied => verify_effect(t, intent),
-            TransferPhase::PublishIntent => publish_effect(t, intent),
-            _ => Err("invalid payload phase".into()),
-        }?;
-        source_lock.validate()?;
-        destination_lock.validate()?;
-        Ok(next)
-    })?;
+    let mut journal = if source_lock.source_authorization().is_some() {
+        Some(crate::allocation::LocalJournal::new(
+            store,
+            source_lock,
+            &destination_lock,
+        )?)
+    } else {
+        None
+    };
+    let result =
+        transfer_file_with_payload_inner(store, id, 0, journal.as_mut(), &mut |t, intent| {
+            source_lock.validate()?;
+            destination_lock.validate()?;
+            let next = match t.phase {
+                TransferPhase::Intent => copy_effect(t, intent),
+                TransferPhase::Copied => verify_effect(t, intent),
+                TransferPhase::PublishIntent => publish_effect(t, intent),
+                _ => Err("invalid payload phase".into()),
+            }?;
+            source_lock.validate()?;
+            destination_lock.validate()?;
+            Ok(next)
+        })?;
     source_lock.validate()?;
     destination_lock.validate()?;
     Ok(result)
@@ -526,10 +689,19 @@ fn transfer_file_with_payload(
     index: usize,
     payload: &mut impl FnMut(&Transfer, &ClaimIntent) -> TransferResult<Transfer>,
 ) -> TransferResult<Transfer> {
+    transfer_file_with_payload_inner(store, id, index, None, payload)
+}
+fn transfer_file_with_payload_inner(
+    store: &Store,
+    id: i64,
+    index: usize,
+    journal: Option<&mut crate::allocation::LocalJournal<'_>>,
+    payload: &mut impl FnMut(&Transfer, &ClaimIntent) -> TransferResult<Transfer>,
+) -> TransferResult<Transfer> {
     let mut t = match store.transfer(id, index)? {
-        Some(t) if t.phase == TransferPhase::Intent => restart_transfer(store, &t)?,
+        Some(t) if t.phase == TransferPhase::Intent => restart_transfer_inner(store, &t, journal)?,
         Some(t) => t,
-        None => prepare_transfer_file(store, id, index)?,
+        None => prepare_transfer_file_inner(store, id, index, journal)?,
     };
     if t.phase == TransferPhase::Intent {
         t = run_payload(store, &t, payload)?;

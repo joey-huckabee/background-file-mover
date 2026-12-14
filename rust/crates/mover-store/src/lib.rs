@@ -1400,12 +1400,24 @@ impl Database {
         })
     }
     fn save_transfer(&mut self, t: &Transfer) -> Result<()> {
+        self.save_transfer_allocations(t, &[])
+    }
+    fn save_transfer_allocations(
+        &mut self,
+        t: &Transfer,
+        records: &[allocations::AllocationRecord],
+    ) -> Result<()> {
         // Other files' reservations count; this file's own does not (this save
         // is what it reserved for).
         let pending = self.pending_bytes(Some((t.job_id, t.file_index)));
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        allocations::destination::guard_transfer(&tx, t, records)?;
+        if !records.is_empty() && cancellations::requested(&tx, t.job_id)? {
+            return Err(StoreError::Cancelled);
+        }
+        allocations::destination::promote(&tx, t.job_id, records, false)?;
         let job = load(&tx, t.job_id)?.ok_or(StoreError::InvalidContext)?;
         validate_transfer(&job, t)?;
         let prior = load_transfer(&tx, t.job_id, t.file_index)?;
@@ -1419,6 +1431,9 @@ impl Database {
         }
         if let Some(p) = &prior {
             if p == t {
+                if !records.is_empty() {
+                    return Err(StoreError::CorruptState);
+                }
                 tx.commit()?;
                 return Ok(());
             }
@@ -1450,13 +1465,26 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO transfers VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(job_id,file_index,attempt) DO UPDATE SET stage_identity=excluded.stage_identity,sha256=excluded.sha256,phase=excluded.phase",params![t.job_id,t.file_index as i64,t.attempt,t.destination_root,t.relative_name,t.root.encode(),t.area.encode(),t.parent.encode(),t.staging_directory.encode(),t.stage.encode(),t.sha256,t.phase as i64])?;
+        allocations::destination::validate_attached(&tx, records)?;
         tx.commit()?;
         Ok(())
     }
     fn save_manifest(&mut self, m: &ManifestRecord) -> Result<()> {
+        self.save_manifest_allocations(m, &[])
+    }
+    fn save_manifest_allocations(
+        &mut self,
+        m: &ManifestRecord,
+        records: &[allocations::AllocationRecord],
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        allocations::destination::guard_manifest(&tx, m, records)?;
+        if !records.is_empty() && cancellations::requested(&tx, m.job_id)? {
+            return Err(StoreError::Cancelled);
+        }
+        allocations::destination::promote(&tx, m.job_id, records, true)?;
         let job = load(&tx, m.job_id)?.ok_or(StoreError::InvalidContext)?;
         if (0..job.recording.submission().files().len())
             .any(|i| job.recording.file_phase(i) != Some(mover_core::FilePhase::Published))
@@ -1466,6 +1494,9 @@ impl Database {
         validate_manifest(m)?;
         if let Some(p) = load_manifest(&tx, m.job_id)? {
             if p == *m {
+                if !records.is_empty() {
+                    return Err(StoreError::CorruptState);
+                }
                 tx.commit()?;
                 return Ok(());
             }
@@ -1487,6 +1518,7 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO manifests VALUES(?1,?2,?3,?4,?5) ON CONFLICT(job_id) DO UPDATE SET phase=excluded.phase,object_identity=excluded.object_identity",params![m.job_id,m.bytes,m.sha256,m.phase,m.object.as_ref().map(ObjectIdentity::encode)])?;
+        allocations::destination::validate_attached(&tx, records)?;
         tx.commit()?;
         Ok(())
     }

@@ -1,3 +1,6 @@
+#[path = "support/destination_allocations.rs"]
+mod destination_allocations;
+
 #[path = "support/claim_allocations.rs"]
 mod claim_allocations;
 
@@ -118,7 +121,7 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
         ("staging_allocate", false, false),
         ("staging_allocation_sync", false, false),
         ("staging_allocation_directory_sync", false, false),
-        ("manifest_allocate", true, false),
+        ("manifest_allocate", false, false),
         ("manifest_allocation_sync", false, false),
         ("manifest_staging_sync", false, false),
         ("manifest_truncate", true, false),
@@ -178,6 +181,22 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             assert!(log.contains("preserve source/state"), "{log}");
             assert!(!log.contains("private recording contents"));
             assert!(!log.contains(f.root.to_str().unwrap()));
+            if !recoverable {
+                // R04-3 journals every exclusive destination create. Until R04-4,
+                // an uncertain allocation now fences startup, not just retry.
+                assert!(refused_start(&f.root.join("config.json"))
+                    .contains("AllocationRecoveryRequired"));
+                assert_eq!(committed.exists(), committed_name);
+                assert_eq!(
+                    std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+                    b"private recording contents"
+                );
+                assert_eq!(
+                    std::fs::read(f.root.join("source/current/data")).unwrap(),
+                    b"producer reused path"
+                );
+                continue;
+            }
             // Removing the fixture fault does not itself clear review.
             f.start();
             assert_eq!(status(&f, "1").1, reviewed);
@@ -190,11 +209,6 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
                 std::fs::read(f.root.join("source/current/data")).unwrap(),
                 b"producer reused path"
             );
-            if !recoverable {
-                // Existing exclusive-allocation refusal survives restart; no repair here.
-                f.stop();
-                continue;
-            }
             assert_eq!(resume(&f, "1", &resume_body(0)).0, 200);
             assert_eq!(
                 resume(&f, "1", &resume_body(0)).1["details"]["replay"],

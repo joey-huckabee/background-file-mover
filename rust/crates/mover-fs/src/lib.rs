@@ -174,6 +174,8 @@ pub fn destination_unavailable(path: &str) -> bool {
         Err(ClaimError::Io(Errno::NOENT))
     )
 }
+pub mod allocation;
+pub use manifest::manifest_step_effect_journaled;
 pub use manifest::publish_manifest_effect;
 pub use manifest::{expected_manifest, manifest_step_effect};
 pub use transfer::transfer_one_with_guard;

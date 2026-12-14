@@ -1,8 +1,11 @@
-//! Typed allocation journal and claim transitions. Other classes remain schema-only.
+//! Typed allocation journal and serialized custody attachment.
 //! A name or descriptor never substitutes for guarded filesystem custody.
 use super::*;
 
 mod claims;
+pub(super) mod destination;
+/// Shared canonical envelope; retain the R04-2 name for claim-only transitions.
+pub type AllocationRecord = ClaimAllocation;
 pub(super) use claims::unresolved;
 pub use claims::{AllocationCheckpoint, ClaimAllocation, ClaimAllocationRetirement};
 
@@ -15,6 +18,110 @@ pub enum AllocationKind {
     Directory = 1,
     Payload = 2,
     Manifest = 3,
+}
+/// Shared qualification cuts; no new runtime setting or protocol deadline.
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub enum AllocationBoundary {
+    PrepareBeforeCommit,
+    PrepareAfterCommit,
+    Prepared,
+    Created,
+    ReceiptBeforeCommit,
+    ReceiptAfterCommit,
+    Receipted,
+    Attached,
+}
+pub fn allocation_checkpoint(
+    kind: AllocationKind,
+    relative: &str,
+    boundary: AllocationBoundary,
+) -> &'static str {
+    let tail = relative.split_once('/').map(|(_, tail)| tail);
+    let prefix = match kind {
+        AllocationKind::Directory => match tail {
+            None => 0,
+            Some(".staging") => 1,
+            Some(tail) if tail.starts_with(".staging/") => 2,
+            _ => 3,
+        },
+        AllocationKind::Payload => 4,
+        AllocationKind::Manifest => 5,
+        AllocationKind::Claim => 6,
+    };
+    const LABELS: [[&str; 8]; 7] = [
+        [
+            "directory_allocation_prepare_before_commit",
+            "directory_allocation_prepare_after_commit",
+            "directory_allocation_prepared",
+            "directory_allocation_created",
+            "directory_allocation_receipt_before_commit",
+            "directory_allocation_receipt_after_commit",
+            "directory_allocation_receipted",
+            "directory_allocation_attached",
+        ],
+        [
+            "layout_staging_allocation_prepare_before_commit",
+            "layout_staging_allocation_prepare_after_commit",
+            "layout_staging_allocation_prepared",
+            "layout_staging_allocation_created",
+            "layout_staging_allocation_receipt_before_commit",
+            "layout_staging_allocation_receipt_after_commit",
+            "layout_staging_allocation_receipted",
+            "layout_staging_allocation_attached",
+        ],
+        [
+            "layout_file_staging_allocation_prepare_before_commit",
+            "layout_file_staging_allocation_prepare_after_commit",
+            "layout_file_staging_allocation_prepared",
+            "layout_file_staging_allocation_created",
+            "layout_file_staging_allocation_receipt_before_commit",
+            "layout_file_staging_allocation_receipt_after_commit",
+            "layout_file_staging_allocation_receipted",
+            "layout_file_staging_allocation_attached",
+        ],
+        [
+            "layout_parent_allocation_prepare_before_commit",
+            "layout_parent_allocation_prepare_after_commit",
+            "layout_parent_allocation_prepared",
+            "layout_parent_allocation_created",
+            "layout_parent_allocation_receipt_before_commit",
+            "layout_parent_allocation_receipt_after_commit",
+            "layout_parent_allocation_receipted",
+            "layout_parent_allocation_attached",
+        ],
+        [
+            "payload_allocation_prepare_before_commit",
+            "payload_allocation_prepare_after_commit",
+            "payload_allocation_prepared",
+            "payload_allocation_created",
+            "payload_allocation_receipt_before_commit",
+            "payload_allocation_receipt_after_commit",
+            "payload_allocation_receipted",
+            "payload_allocation_attached",
+        ],
+        [
+            "manifest_allocation_prepare_before_commit",
+            "manifest_allocation_prepare_after_commit",
+            "manifest_allocation_prepared",
+            "manifest_allocation_created",
+            "manifest_allocation_receipt_before_commit",
+            "manifest_allocation_receipt_after_commit",
+            "manifest_allocation_receipted",
+            "manifest_allocation_attached",
+        ],
+        [
+            "claim_allocation_prepare_before_commit",
+            "claim_allocation_prepare_after_commit",
+            "claim_allocation_prepared",
+            "claim_allocation_created",
+            "claim_allocation_receipt_before_commit",
+            "claim_allocation_receipt_after_commit",
+            "claim_allocation_receipted",
+            "claim_allocation_attached",
+        ],
+    ];
+    LABELS[prefix][boundary as usize]
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
@@ -326,6 +433,12 @@ pub(super) fn require_inactive(c: &Connection) -> Result<()> {
 }
 
 pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
+    validate_selected(c, instance, None)
+}
+fn validate_one(c: &Connection, instance: &str, id: i64) -> Result<()> {
+    validate_selected(c, instance, Some(&[id]))
+}
+fn validate_selected(c: &Connection, instance: &str, selected: Option<&[i64]>) -> Result<()> {
     let (count, next, maximum): (i64, Option<i64>, Option<i64>) = c.query_row(
         concat!(
             "SELECT count(*),max(CASE WHEN singleton=1 THEN next_id END),",
@@ -343,11 +456,16 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
     if maximum.is_none() {
         return Ok(());
     }
-    let mut statement = c.prepare(concat!(
+    let mut sql = concat!(
         "SELECT a.*,j.source_root_path,j.destination_path,j.file_count,",
         "j.source_relative_directory,f.relative_path,j.identity_kind,j.recording_uuid,",
         "d.binding,e.binding,e.observation,d.observation,",
-        "c.area_identity,c.source_identity,p.stage_identity,m.object_identity,f.expected_size ",
+        "c.area_identity,c.source_identity,p.stage_identity,m.object_identity,f.expected_size,",
+        "p.root_identity,p.staging_directory_identity,",
+        "CASE WHEN a.kind=3 THEN (SELECT root_identity FROM transfers WHERE job_id=a.job_id ",
+        "AND file_index=0 ORDER BY attempt DESC LIMIT 1) END,",
+        "CASE WHEN a.kind=3 THEN (SELECT staging_directory_identity FROM transfers ",
+        "WHERE job_id=a.job_id AND file_index=0 ORDER BY attempt DESC LIMIT 1) END ",
         "FROM allocation_intents a CROSS JOIN jobs j ON j.job_id=a.job_id ",
         "LEFT JOIN files f ON f.job_id=a.job_id AND f.file_index=a.file_index ",
         "LEFT JOIN destination_bindings d ON d.job_id=a.job_id ",
@@ -355,11 +473,25 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
         "LEFT JOIN claims c ON c.job_id=a.job_id AND c.file_index=a.file_index ",
         "LEFT JOIN transfers p ON p.job_id=a.job_id AND p.file_index=a.file_index ",
         "AND p.attempt=a.attempt LEFT JOIN manifests m ON m.job_id=a.job_id ",
-        "ORDER BY a.job_id,a.allocation_id"
-    ))?;
-    let mut rows = statement.query([])?;
+    )
+    .to_owned();
+    if let Some(ids) = selected {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        sql.push_str("WHERE a.allocation_id IN (");
+        sql.push_str(&vec!["?"; ids.len()].join(","));
+        sql.push_str(") ");
+    }
+    sql.push_str("ORDER BY a.job_id,a.allocation_id");
+    let mut statement = c.prepare(&sql)?;
+    let mut rows = match selected {
+        Some(ids) => statement.query(rusqlite::params_from_iter(ids.iter()))?,
+        None => statement.query([])?,
+    };
     let mut directory_job = 0;
     let mut directories = std::collections::BTreeSet::new();
+    let mut directory_roots = std::collections::BTreeSet::new();
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let auth = AllocationAuthorization::decode(&row.get::<_, String>(7)?)?;
@@ -493,12 +625,15 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
                         AllocationKind::Directory => {
                             if directory_job != obs.job_id {
                                 directories.clear();
+                                directory_roots.clear();
                                 let mut q = c.prepare(concat!(
                                     "SELECT root_identity,area_identity,parent_identity,",
                                     "staging_directory_identity FROM transfers WHERE job_id=?1"
                                 ))?;
                                 let mut transfers = q.query([obs.job_id])?;
                                 while let Some(t) = transfers.next()? {
+                                    directory_roots
+                                        .insert(stable(&identity(&t.get::<_, String>(0)?)?));
                                     for column in 0..4 {
                                         directories.insert(stable(&identity(
                                             &t.get::<_, String>(column)?,
@@ -525,7 +660,9 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
                                 }
                                 directory_job = obs.job_id;
                             }
-                            if !directories.contains(&stable(&receipt.object)) {
+                            if !directories.contains(&stable(&receipt.object))
+                                || !directory_roots.contains(&stable(&obs.root))
+                            {
                                 return corrupt();
                             }
                         }
@@ -541,6 +678,25 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
                             // Mutable metadata changes legitimately after allocation.
                             if stable(&identity(&normal)?) != stable(&receipt.object) {
                                 return corrupt();
+                            }
+                            if kind != AllocationKind::Claim {
+                                let (root_column, parent_column) =
+                                    if kind == AllocationKind::Payload {
+                                        (27, 28)
+                                    } else {
+                                        (29, 30)
+                                    };
+                                let root = row
+                                    .get::<_, Option<String>>(root_column)?
+                                    .ok_or(StoreError::CorruptState)?;
+                                let parent = row
+                                    .get::<_, Option<String>>(parent_column)?
+                                    .ok_or(StoreError::CorruptState)?;
+                                if stable(&identity(&root)?) != stable(&obs.root)
+                                    || stable(&identity(&parent)?) != stable(&obs.parent)
+                                {
+                                    return corrupt();
+                                }
                             }
                             if kind == AllocationKind::Claim
                                 && row.get::<_, Option<String>>(23)?

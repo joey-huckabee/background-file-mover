@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const REQUEST_LIMIT: usize = 32768;
 const REPLY_LIMIT: u64 = 2048;
 const MANIFEST_LIMIT: usize = 393216;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManifestInput {
     job_id: i64,
@@ -23,7 +23,7 @@ struct ManifestInput {
     object: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Assignment {
     version: u32,
