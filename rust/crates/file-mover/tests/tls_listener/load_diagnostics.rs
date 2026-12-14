@@ -154,7 +154,9 @@ fn stop_excerpt(bytes: &[u8], root: &Path) -> String {
     for token in String::from_utf8_lossy(bounded).split_whitespace().take(64) {
         let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
         let word = if token == root.as_ref()
-            || token.strip_prefix(root.as_ref()).is_some_and(|rest| rest.starts_with('/'))
+            || token
+                .strip_prefix(root.as_ref())
+                .is_some_and(|rest| rest.starts_with('/'))
         {
             "<fixture>"
         } else {
@@ -226,7 +228,8 @@ fn stop_failure_excerpts_preserve_status_without_secrets_or_external_paths() {
         }))
         .unwrap(),
         stderr: b"file-mover: connection refused /tmp/native-test/operator/api.sock \
-            /tmp/native-testing/SECRET /etc/shadow PRIVATE_PASSWORD\x1b".to_vec(),
+            /tmp/native-testing/SECRET /etc/shadow PRIVATE_PASSWORD\x1b"
+            .to_vec(),
     };
     let text = stop_failure(&output, Path::new("/tmp/native-test"), Some(true), None);
     for secret in ["PRIVATE", "/etc", "/tmp", "credentials", "SECRET", "\u{1b}"] {
@@ -235,8 +238,18 @@ fn stop_failure_excerpts_preserve_status_without_secrets_or_external_paths() {
     let record: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(record["command_exit_code"], 2);
     assert_eq!(record["service_alive"], true);
-    assert!(record["stdout_excerpt"].as_str().unwrap().contains("ShutdownIncomplete"));
-    assert!(record["stderr_excerpt"].as_str().unwrap().contains("<fixture>"));
+    assert!(
+        record["stdout_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("ShutdownIncomplete")
+    );
+    assert!(
+        record["stderr_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("<fixture>")
+    );
 }
 
 #[test]
@@ -245,7 +258,10 @@ fn stop_failure_unknown_or_large_output_is_redacted_and_bounded() {
     let text = stop_excerpt(&raw, Path::new("/tmp/native-test"));
     assert!(text.len() <= 512);
     assert!(!text.contains("PRIVATE_VALUE"));
-    let text = stop_excerpt(b"{\"phase\":\"PRIVATE_PHASE\"}", Path::new("/tmp/native-test"));
+    let text = stop_excerpt(
+        b"{\"phase\":\"PRIVATE_PHASE\"}",
+        Path::new("/tmp/native-test"),
+    );
     assert!(!text.contains("PRIVATE_PHASE"));
     assert_eq!(stop_excerpt(&[], Path::new("/tmp/native-test")), "");
 }
