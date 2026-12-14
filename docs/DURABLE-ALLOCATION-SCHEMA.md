@@ -85,9 +85,10 @@ and contract-candidate checks passed. Python SQLite prepared the new schema and
 validation query; its plan uses the allocation journal as the outer cursor and
 indexed lookups into jobs/files. This is a SQL smoke check, not Rust qualification.
 
-Coordinator execution, fmt/clippy and both SLES gates are **pending**. Cargo is not
-available to the worker. New Rust files were formatted with standalone rustfmt;
-the coordinator must run the project's pinned formatter and full checks.
+Coordinator fmt/clippy are clean at `8a203ba9`; Rust suite results at `d98def7d`
+and the current performance measurements are recorded below. Both SLES gates,
+predecessor-artifact execution and sustained-load evidence remain pending here.
+Cargo is not available to the worker.
 
 From the WSL clone, retain the same gate SQLite flags/environment used for
 #140/#142. Then run:
@@ -119,11 +120,11 @@ streaming by job and bounds attachment-directory caching to one job, while
 #142 candidate filtering, writer yielding, retry operation budgets or pass-end
 discovery scheduling. No claims/receipts are written to this journal yet.
 
-Re-run the READ_STARTUP, retry-discovery benchmark and sustained-load controls
-above; record results before claiming #140/#142 performance preservation. Their
-previous results are baselines in [startup cost](STARTUP-PREFLIGHT-COST.md) and
-[retry discovery](RETRY-DISCOVERY.md), not results for this PR. Future allocation
-transactions must be measured separately during R04-2/R04-3 sustained load.
+Current READ_STARTUP and retry-discovery measurements are recorded below;
+sustained-load evidence remains pending. Prior baselines are in
+[startup cost](STARTUP-PREFLIGHT-COST.md) and [retry discovery](RETRY-DISCOVERY.md).
+Future allocation transactions must be measured separately during R04-2/R04-3
+sustained load.
 
 
 ## First coordinator run and test repairs
@@ -142,10 +143,13 @@ The three failures were new test assumptions, not established product defects:
   read-only after the migration command's full pre-publication verification.
   The live-state WAL requirement and original snapshot bytes are unchanged.
 
-Reruns of these repairs and full suites remain pending; these first partial
-suite counts are not passing qualification evidence.
+Repair reruns at `d98def7d` passed: mover-store **139/139**, mover-fs **81/81**,
+full API **164/164**. The first partial counts above are superseded, not counted
+as passing evidence. These are coordinator local results, not SLES qualification.
 
-| Measurement | Prior recorded result | R04-1 local result |
+The initial measurements below are superseded by the current results at the end.
+
+| Measurement | Prior recorded result | Initial R04-1 local result |
 | --- | --- | --- |
 | 10K×256 writer validation, release | #140: 16.1 s | 18.56 s (**+15.3%**) |
 | 10K×256 writer validation, debug | #140: 57.5 s | 61.0 s (**+6.1%**) |
@@ -153,18 +157,17 @@ suite counts are not passing qualification evidence.
 | Scope queued behind discovery, release | #142: 1.6 ms | 1.66 ms |
 | Accept queued behind discovery, release | #142: 93 ms | 82.6 ms |
 
-The startup increase is observed, not explained. Host variance is possible;
-the coordinator is rerunning main on the same host before attributing any
-regression. Empty-journal query shape alone is not proof of unchanged timing.
-Sustained-load and final SLES evidence remain pending.
+These initial results prompted the same-host investigation below; its current
+results replace the initial unattributed startup increase. Sustained-load and
+final SLES evidence remain pending.
 
 ## Same-host startup gap and phase investigation
 
 Coordinator same-host release baseline (10K×256, readers=1): main `91f01da`
 writer validation **16.73 s**, versus #157 **18.56 s**: **+1.83 s / +10.9%**.
-This supersedes host variance as an explanation; the gap remains an unresolved
-performance finding until the added measurements attribute it or a rerun proves
-it removed. The earlier #140 comparison above is retained as historical context.
+This historical gap prompted the empty-journal linkage fix in `8a203ba9`.
+The current results below show that cost removed and the residual within
+run-to-run noise. The earlier #140 comparison is retained as historical context.
 
 Code comparison finds no new per-job validation in the empty-journal path:
 `load_records` and the typed loop are unchanged. Added work is one allocation
@@ -180,8 +183,8 @@ Worker SQL-only experiment, ARM64 Python / SQLite 3.40.1 (not the qualified
 rusqlite 3.53.2 build): with the full empty schema and statement cache disabled,
 median over three batches of 1,000 calls was **73.795 µs/call** for the initial
 three probes plus empty linkage, versus **10.480 µs/call** for the new combined
-probe. This verifies removable constant work but **does not explain 1.83 seconds**
-on WSL. No claim that this optimization resolves the whole regression is made.
+probe. This supplemental SQL-only experiment did not explain the full WSL gap
+in isolation; use the actual Rust coordinator measurements below for the result.
 
 The ordinary READ_STARTUP test now prints `READ_STARTUP_PHASES` once, splitting
 aggregate invariant SQL, global FK checking, ID/instance collection, allocation
@@ -206,5 +209,44 @@ release measurement, not an ordinary unit test.
 
 This separates added SQL/schema work from total typed reconstruction. It does
 not emulate the old binary's compiler/code layout or qualify an old artifact.
-Coordinator phase/ABBA results are pending; retain the same-host main measurement
-when comparing them. Full reruns at `d98def7d` are also pending at this checkpoint.
+Current coordinator results follow. The full-suite passes at `d98def7d` predate
+the fast-path/timing change; no full-suite rerun at `8a203ba9` is claimed here.
+
+
+## Current coordinator measurements: 8a203ba9
+
+WSL, release, same host, gate SQLite flags; fmt/clippy clean. Removing the empty-
+journal linkage path removed the observed startup cost. The remaining difference
+is within run-to-run noise, supported by the same-binary ABBA control:
+
+| READ_STARTUP, readers=1 | Writer validation |
+| --- | --- |
+| Main `91f01da`, same host | 16.728 s |
+| #157 `8a203ba9` | 16.960 s (+0.232 s / **+1.4%**) |
+
+| READ_STARTUP phase at 8a203ba9 | Time |
+| --- | --- |
+| Aggregate invariants | 0.521 s |
+| Global foreign-key checks | 1.274 s |
+| ID/instance collection | 2.1 ms |
+| Allocation validation | **40.6 µs** |
+| Typed job reconstruction | 15.159 s |
+
+| Same-binary ABBA run | Schema | Validation |
+| --- | --- | --- |
+| 0 | 19 | 15.368 s |
+| 1 | 18 | 15.084 s |
+| 2 | 18 | 15.403 s |
+| 3 | 19 | 15.325 s |
+| Mean | 19 | **15.347 s** |
+| Mean | 18 | **15.244 s** |
+
+Schema-19 mean overhead is **+0.7%**. The allocation phase was **40.5 µs** for
+schema 19 versus approximately **0.1 µs** for schema 18. Typed reconstruction
+remains the dominant work; there is no added per-job allocation pass.
+
+Additional coordinator results at `d98def7d`: mover-store **139/139**, mover-fs
+**81/81**, full API **164/164**; retry discovery release **561 ms**, queued scope
+**1.72 ms**, queued accept **108 ms**. These supersede the earlier retry figures
+for this PR. They do not claim sustained-load, predecessor-artifact or SLES-gate
+qualification, and do not measure future journal-writing allocation integration.
