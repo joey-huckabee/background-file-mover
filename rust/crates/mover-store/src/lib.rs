@@ -1232,38 +1232,9 @@ impl Database {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let job = load(&tx, intent.job_id)?.ok_or(StoreError::InvalidContext)?;
-        validate_claim(&job, intent)?;
-        if let Some(clock) = admission
-            && load_claim(&tx, intent.job_id, intent.file_index)?.is_none()
-        {
-            // Sampled inside the transaction, immediately before the check.
-            let now = clock();
-            if now < 0 {
-                return Err(StoreError::InvalidContext);
-            }
-            if !missing_retry::admissible(&tx, intent.job_id, now)? {
-                tx.commit()?; // Keep the persisted block.
-                return Ok(false);
-            }
-        }
-        if cancellations::requested(&tx, intent.job_id)? {
-            return Err(StoreError::Cancelled);
-        }
-        if let Some((prior, _)) = load_claim(&tx, intent.job_id, intent.file_index)? {
-            if prior != *intent {
-                return Err(StoreError::CorruptState);
-            }
-        } else {
-            if let Some((_, bytes)) = self.limits {
-                check_retained_bytes(&tx, intent.source.size, bytes, false, 0)?;
-            }
-            tx.execute("INSERT INTO claims(job_id,file_index,root_path,source_name,private_name,root_identity,parent_identity,area_identity,source_identity) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![intent.job_id, intent.file_index as i64, intent.root_path, intent.source_name,
-                    intent.private_name, intent.root.encode(), intent.parent.encode(), intent.area.encode(), intent.source.encode()])?;
-        }
+        let admitted = begin_claim_in(&tx, intent, admission, self.limits)?;
         tx.commit()?;
-        Ok(true)
+        Ok(admitted)
     }
     fn claim_blocked(&mut self, job_id: i64, now: i64) -> Result<bool> {
         if now < 0 {
@@ -1926,4 +1897,60 @@ fn check_retained_bytes(
         return Err(StoreError::AdmissionFull);
     }
     Ok(())
+}
+
+fn begin_claim_in(
+    tx: &Connection,
+    intent: &ClaimIntent,
+    admission: Option<Box<dyn FnOnce() -> i64 + Send>>,
+    limits: Option<(u64, u64)>,
+) -> Result<bool> {
+    if allocations::unresolved(tx, intent.job_id)? {
+        return Err(StoreError::AllocationRecoveryRequired);
+    }
+    let job = load(tx, intent.job_id)?.ok_or(StoreError::InvalidContext)?;
+    validate_claim(&job, intent)?;
+    if let Some(clock) = admission
+        && load_claim(tx, intent.job_id, intent.file_index)?.is_none()
+    {
+        // Sampled inside the transaction, immediately before the check.
+        let now = clock();
+        if now < 0 {
+            return Err(StoreError::InvalidContext);
+        }
+        if !missing_retry::admissible(tx, intent.job_id, now)? {
+            return Ok(false);
+        }
+    }
+    if cancellations::requested(tx, intent.job_id)? {
+        return Err(StoreError::Cancelled);
+    }
+    if let Some((prior, _)) = load_claim(tx, intent.job_id, intent.file_index)? {
+        if prior != *intent {
+            return Err(StoreError::CorruptState);
+        }
+    } else {
+        if let Some((_, bytes)) = limits {
+            check_retained_bytes(tx, intent.source.size, bytes, false, 0)?;
+        }
+        tx.execute(
+            concat!(
+                "INSERT INTO claims(job_id,file_index,root_path,source_name,private_name,",
+                "root_identity,parent_identity,area_identity,source_identity) ",
+                "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+            ),
+            params![
+                intent.job_id,
+                intent.file_index as i64,
+                intent.root_path,
+                intent.source_name,
+                intent.private_name,
+                intent.root.encode(),
+                intent.parent.encode(),
+                intent.area.encode(),
+                intent.source.encode()
+            ],
+        )?;
+    }
+    Ok(true)
 }

@@ -1,5 +1,10 @@
-//! Schema foundation only. No allocation commands or filesystem authority yet.
+//! Typed allocation journal and claim transitions. Other classes remain schema-only.
+//! A name or descriptor never substitutes for guarded filesystem custody.
 use super::*;
+
+mod claims;
+pub(super) use claims::unresolved;
+pub use claims::{AllocationCheckpoint, ClaimAllocation, ClaimAllocationRetirement};
 
 const LIMIT: usize = 65536;
 
@@ -310,9 +315,11 @@ pub fn allocation_digest(
 }
 
 pub(super) fn require_inactive(c: &Connection) -> Result<()> {
-    if c.query_row("SELECT EXISTS(SELECT 1 FROM allocation_intents)", [], |r| {
-        r.get(0)
-    })? {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM allocation_intents WHERE phase IN (0,1,3))",
+        [],
+        |r| r.get(0),
+    )? {
         return Err(StoreError::AllocationRecoveryRequired);
     }
     Ok(())
@@ -378,6 +385,9 @@ pub(super) fn validate(c: &Connection, instance: &str) -> Result<()> {
             return corrupt();
         }
         if obs.kind == AllocationKind::Claim {
+            if phase != AllocationPhase::Attached && row.get::<_, Option<String>>(22)?.is_some() {
+                return corrupt();
+            }
             let relative: String = row.get(14)?;
             let file: String = row
                 .get::<_, Option<String>>(15)?

@@ -1679,3 +1679,13 @@ logs or start transfers. Paths may be absent and a configured port may already
 be occupied. It does not certify paths, mounts, enrollment, credentials or state;
 normal guarded startup still performs those checks. Use `--check-state` for the
 separate existing-state inspection. See [scope and evidence](CONFIG-ONLY-PREFLIGHT.md).
+
+
+### Pending claim allocations (R04-2)
+
+`AllocationRecoveryRequired` preserves unresolved allocation evidence and refuses
+startup before READY. Keep the original database, guards and every source/private
+object; never delete a row, lock or apparently empty area to bypass it. Attached
+claims use normal recovery. Protected pending reconciliation and the separately
+approved operator acknowledgement command are later R04-4/R04-5 work, not shipped
+repair commands in this slice. See [claim allocation limits](DURABLE-CLAIM-ALLOCATION.md).

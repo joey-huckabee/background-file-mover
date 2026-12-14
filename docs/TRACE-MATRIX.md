@@ -135,3 +135,15 @@ typed validation/guarded migration only. Claim allocation is unchanged. R04-2…
 the acknowledgement command/audit/recovery, four-class crash evidence and both
 SLES modes remain required. RC-06 stays Missing; all eight FR gates stay Open.
 No L2 disposition or coverage count changes in this foundation.
+
+
+## R17: R04-2 claim integration (2026-12-14)
+
+[R04-2](DURABLE-CLAIM-ALLOCATION.md) adds the writer-owned claim allocation
+ordering and authored rollback/crash cells. Attached evidence follows normal
+custody; unresolved allocation accounting blocks cancellation settlement/clear
+and remains fenced before READY pending R04-4. Coordinator execution, both SLES
+modes and review are pending. The other allocation classes, reconciliation,
+operator acknowledgement and exact-artifact ledger remain R04-3…6. RC-06 stays
+Missing for the complete four-class deliverable; no L2 disposition/count changes
+and no FR closure are claimed.

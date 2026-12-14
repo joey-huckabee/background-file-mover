@@ -149,7 +149,7 @@ impl Store {
                     [id],
                     |r| r.get(0),
                 )?;
-                if unfinished {
+                if unfinished || allocations::unresolved(&tx, id)? {
                     continue;
                 }
                 let job = load(&tx, id)?.ok_or(StoreError::CorruptState)?;

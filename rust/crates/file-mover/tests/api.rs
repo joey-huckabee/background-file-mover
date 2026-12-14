@@ -1,3 +1,6 @@
+#[path = "support/claim_allocations.rs"]
+mod claim_allocations;
+
 #[path = "support/cleanup_leftovers.rs"]
 mod cleanup_leftovers;
 
@@ -1875,7 +1878,13 @@ fn effect_child(
         .parent()
         .unwrap()
         .join("state/jobs.sqlite");
-    let instance = mover_fs::InstanceGuard::for_database(database.to_str().unwrap()).unwrap();
+    // Durable allocation fixtures retain the parent's exact worker epoch.
+    // Other direct-child fixtures still acquire their own disposable instance.
+    let instance = source.instance().cloned().unwrap_or_else(|_| {
+        std::sync::Arc::new(
+            mover_fs::InstanceGuard::for_database(database.to_str().unwrap()).unwrap(),
+        )
+    });
     instance.prepare_workers().unwrap();
     let child = isolation::OwnedChild::new(
         Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
@@ -1911,10 +1920,86 @@ fn child_reply(
         .write_all(&serde_json::to_vec(&body).unwrap())
         .unwrap();
     channel.shutdown(std::net::Shutdown::Write).unwrap();
-    assert!(child.wait().unwrap().success());
+    // stderr carries both the response and fatal child diagnostics. Drain it
+    // before wait so a failed child cannot block on a full channel.
+    const REPLY_LIMIT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
-    channel.read_to_end(&mut bytes).unwrap();
+    let read = channel.take(REPLY_LIMIT + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > REPLY_LIMIT as usize {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    assert!(
+        status.success() && read.is_ok() && bytes.len() <= REPLY_LIMIT as usize,
+        "{mode}: status={status}, read={:?}, bytes={}, stderr={}",
+        read.as_ref().err().map(std::io::Error::kind),
+        bytes.len(),
+        child_stderr_excerpt(&bytes),
+    );
     serde_json::from_slice(&bytes).unwrap()
+}
+// Never echo protocol JSON, paths, field values or arbitrary error strings.
+// Retain only fixed diagnostic vocabulary from bounded fatal stderr lines.
+fn child_stderr_excerpt(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    let allowed = [
+        "file-mover",
+        "missing",
+        "field",
+        "unknown",
+        "allocation",
+        "authorization",
+        "observation",
+        "claim",
+        "instance",
+        "worker",
+        "epoch",
+        "required",
+        "invalid",
+        "assignment",
+        "version",
+        "outcome",
+        "uncertain",
+        "refused",
+        "error",
+        "JSON",
+        "line",
+        "column",
+        "source",
+        "binding",
+        "mismatch",
+        "enrollment",
+    ];
+    text.lines()
+        .filter(|line| line.starts_with("file-mover:"))
+        .take(4)
+        .map(|line| {
+            line.split_whitespace()
+                .take(40)
+                .map(|word| {
+                    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
+                    if allowed.contains(&word) {
+                        word
+                    } else {
+                        "[redacted]"
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+#[test]
+fn child_stderr_diagnostic_is_bounded_and_does_not_echo_private_values() {
+    let text =
+        b"{\"secret\":\"CANARY\"}\nfile-mover: missing field `allocation` /private/key CANARY";
+    let excerpt = child_stderr_excerpt(text);
+    assert!(excerpt.contains("missing field allocation"));
+    assert!(!excerpt.contains("CANARY"));
+    assert!(!excerpt.contains("/private"));
+    assert!(!excerpt.contains("secret"));
+    assert!(child_stderr_excerpt(&vec![b'x'; 4096]).is_empty());
 }
 fn claim_from_wire(c: &Value) -> mover_core::ClaimIntent {
     let object =
@@ -1931,6 +2016,75 @@ fn claim_from_wire(c: &Value) -> mover_core::ClaimIntent {
         source: object(3),
     }
 }
+fn enrolled_claim_guard(f: &Fixture, store: &mover_store::Store) -> mover_fs::LocalClaimLock {
+    let instance = std::sync::Arc::new(
+        mover_fs::InstanceGuard::for_database(f.root.join("state/jobs.sqlite").to_str().unwrap())
+            .unwrap(),
+    );
+    instance.prepare_workers().unwrap();
+    let mut guard = mover_fs::LocalClaimLock::acquire_bound(
+        f.root.join("source").to_str().unwrap(),
+        &binding(),
+    )
+    .unwrap();
+    let ownership = store.source_ownership().unwrap().unwrap();
+    guard
+        .attach_enrollment(mover_fs::EnrollmentAuthorization {
+            receipt: ownership.receipt,
+            object: ownership.object.unwrap(),
+        })
+        .unwrap();
+    guard.attach_instance(instance).unwrap();
+    guard
+}
+fn prepare_child_allocation(
+    store: &mover_store::Store,
+    guard: &mover_fs::LocalClaimLock,
+    observed: &Value,
+) -> mover_store::allocations::ClaimAllocation {
+    use mover_store::allocations::{
+        AllocationAuthorization, AllocationKind, AllocationObservation,
+    };
+    let source = guard.source_authorization().unwrap();
+    let receipt: mover_fs::EnrollmentReceipt =
+        serde_json::from_str(&source.enrollment.as_ref().unwrap().receipt).unwrap();
+    receipt.validate(source).unwrap();
+    let claim = claim_from_wire(&observed["claim"]);
+    let authorization = AllocationAuthorization {
+        instance_id: receipt.state_instance_id,
+        worker_epoch: guard.instance().unwrap().worker_epoch().unwrap(),
+        binding: source.binding.encode(),
+        scope_pin: source.observation.clone(),
+    };
+    let observation = AllocationObservation {
+        kind: AllocationKind::Claim,
+        job_id: claim.job_id,
+        file_index: claim.file_index as i64,
+        attempt: 0,
+        root_path: claim.root_path,
+        relative_path: format!(".file-mover/{}", claim.private_name),
+        root: claim.root,
+        parent: claim.parent,
+        namespace: claim.area,
+        directory_modes: serde_json::from_value(observed["directory_modes"].clone()).unwrap(),
+        source_name: Some(claim.source_name),
+        source: Some(claim.source),
+        expected_size: None,
+        size_policy_enabled: false,
+    };
+    store
+        .prepare_claim_allocation(authorization, observation, false, || 0, |_| Ok(()))
+        .unwrap()
+        .unwrap()
+}
+fn child_allocation_assignment(record: &mover_store::allocations::ClaimAllocation) -> Value {
+    json!({"operation":"allocate", "version":1, "allocation":{
+        "id":record.id,
+        "authorization":record.authorization.encode().unwrap(),
+        "observation":record.observation.encode().unwrap(),
+        "receipt":null,
+    }})
+}
 #[test]
 fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
     if isolation::run("claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply") {
@@ -1942,7 +2096,7 @@ fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
     f.stop();
     f.write("data", b"claim data");
     let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
-    let guard = mover_fs::LocalClaimLock::acquire(f.root.join("source").to_str().unwrap()).unwrap();
+    let guard = enrolled_claim_guard(&f, &store);
     let observed = child_reply(
         &guard,
         &guard,
@@ -1961,17 +2115,57 @@ fn claim_children_preserve_intent_receipt_order_and_reconcile_lost_reply() {
     );
     assert!(store.claim_intent(1, 0).unwrap().is_none());
     assert!(!f.root.join("source/.file-mover/1-0").exists());
-    store.claim_capacity(10).unwrap();
+    let prepared = prepare_child_allocation(&store, &guard, &observed);
+    assert_eq!(
+        store.claim_allocation(1, 0).unwrap(),
+        Some(prepared.clone())
+    );
+    assert_eq!(
+        prepared.phase,
+        mover_store::allocations::AllocationPhase::Prepared
+    );
+    assert!(!f.root.join("source/.file-mover/1-0").exists());
     let allocated = child_reply(
         &guard,
         &guard,
         "--internal-claim-worker",
-        &json!({"operation":"allocate","version":1,"claim":observed["claim"],"directory_modes":observed["directory_modes"]}),
+        &child_allocation_assignment(&prepared),
     );
+    assert!(allocated["error"].is_null());
     let intent = claim_from_wire(&allocated["claim"]);
+    let receipt = mover_store::allocations::AllocationReceipt::decode(
+        allocated["allocation_receipt"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt.allocation_id, prepared.id);
+    assert_eq!(receipt.object, intent.area);
+    let receipted = store
+        .receipt_claim_allocation(&prepared, receipt, |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        receipted.phase,
+        mover_store::allocations::AllocationPhase::Receipted
+    );
+    assert_eq!(
+        store.claim_allocation(1, 0).unwrap(),
+        Some(receipted.clone())
+    );
     assert!(store.claim_intent(1, 0).unwrap().is_none());
     assert!(f.root.join("source/current/data").exists());
-    store.begin_claim(&intent).unwrap();
+    assert!(
+        store
+            .attach_claim_allocation(&receipted, false, || 0, |_| Ok(()))
+            .unwrap()
+    );
+    assert_eq!(
+        store.claim_allocation(1, 0).unwrap().unwrap().phase,
+        mover_store::allocations::AllocationPhase::Attached
+    );
+    assert_eq!(
+        store.claim_intent(1, 0).unwrap(),
+        Some((intent.clone(), false))
+    );
+    assert!(f.root.join("source/current/data").exists());
     let body = json!({"operation":"apply","version":1,"claim":allocated["claim"]});
     let first = child_reply(&guard, &guard, "--internal-claim-worker", &body);
     assert_eq!(claim_from_wire(&first["claim"]), intent);
@@ -2006,21 +2200,44 @@ fn claim_child_reports_missing_and_refuses_changed_observation_before_allocation
         return;
     }
     let mut f = Fixture::new(300);
+    assert_eq!(
+        f.post(&f.input("changed-observation", json!(["data"]))).0,
+        409
+    );
     f.stop();
-    let guard = mover_fs::LocalClaimLock::acquire(f.root.join("source").to_str().unwrap()).unwrap();
+    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    let guard = enrolled_claim_guard(&f, &store);
     let body = json!({"operation":"observe","version":1,"job_id":1,"file_index":0,"root_path":f.root.join("source"),"source_name":"current/data","expected_size":null});
     let missing = child_reply(&guard, &guard, "--internal-claim-worker", &body);
     assert_eq!(missing["error"], "missing_source");
     f.write("data", b"old");
     let observed = child_reply(&guard, &guard, "--internal-claim-worker", &body);
+    assert!(observed["error"].is_null());
+    let prepared = prepare_child_allocation(&store, &guard, &observed);
     f.write("data", b"changed size");
     let refused = child_reply(
         &guard,
         &guard,
         "--internal-claim-worker",
-        &json!({"operation":"allocate","version":1,"claim":observed["claim"],"directory_modes":observed["directory_modes"]}),
+        &child_allocation_assignment(&prepared),
     );
     assert_eq!(refused["error"], "observation_changed");
+    assert_eq!(refused["no_allocation_created"], true);
+    assert!(refused["allocation_receipt"].is_null());
+    assert!(store.claim_intent(1, 0).unwrap().is_none());
+    assert_eq!(
+        store.claim_allocation(1, 0).unwrap(),
+        Some(prepared.clone())
+    );
+    // child_reply has proved successful child exit, not merely received a reply.
+    store
+        .finish_claim_allocation_retirement(
+            &prepared,
+            mover_store::allocations::ClaimAllocationRetirement::NoCreate,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(store.claim_allocation(1, 0).unwrap().is_none());
     assert!(!f.root.join("source/.file-mover/1-0").exists());
     assert_eq!(
         std::fs::read(f.root.join("source/current/data")).unwrap(),

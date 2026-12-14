@@ -2,7 +2,8 @@
 //! store side. Discovery of jobs to visit, fresh admission before a new claim
 //! is authorized, and clock-anomaly lookups. No new state: the `missing` and
 //! `claims` tables already record first absence, deadlines, blocks and
-//! intents.
+//! intents. Unresolved allocation journals are also candidates, but never
+//! authorize another create or source effect without their own reconciliation.
 use super::*;
 
 /// Persist an expired deadline as a block and report whether the job may
@@ -36,7 +37,8 @@ pub(super) const DISCOVERY_CANDIDATE: &str = "SELECT EXISTS(SELECT 1 FROM jobs j
       AND r.job_id=j.job_id AND r.file_index=f.file_index \
      WHERE j.job_id=?1) AND \
      (EXISTS(SELECT 1 FROM missing WHERE job_id=?1) OR \
-      EXISTS(SELECT 1 FROM claims WHERE job_id=?1))";
+      EXISTS(SELECT 1 FROM claims WHERE job_id=?1) OR \
+      EXISTS(SELECT 1 FROM allocation_intents WHERE job_id=?1 AND phase!=2))";
 
 #[cfg(test)]
 pub(super) type PagePause = (mpsc::SyncSender<()>, mpsc::Receiver<()>);

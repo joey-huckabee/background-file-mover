@@ -22,7 +22,8 @@ fn eligible(tx: &Connection, id: i64) -> Result<Option<bool>> {
         (job.recording.is_committed()
             || cancellations::get(tx, id)?
                 .is_some_and(|c| c.state == cancellations::CancelState::Cancelled))
-            && !deletions::active(tx, id)?,
+            && !deletions::active(tx, id)?
+            && !allocations::unresolved(tx, id)?,
     ))
 }
 
@@ -31,6 +32,7 @@ fn eligible(tx: &Connection, id: i64) -> Result<Option<bool>> {
 /// No filesystem access: files stay in place and leave mover management.
 fn forget(tx: &Connection, id: i64) -> Result<u64> {
     for sql in [
+        "DELETE FROM allocation_intents WHERE job_id=?1",
         "DELETE FROM source_cleanups WHERE job_id=?1",
         "DELETE FROM destination_deletion_targets WHERE job_id=?1",
         "DELETE FROM deletion_targets WHERE job_id=?1",

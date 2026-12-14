@@ -111,6 +111,9 @@ impl InstanceGuard {
     pub(crate) fn epoch_identity(&self) -> String {
         self.object.encode()
     }
+    pub fn worker_epoch(&self) -> Result<String> {
+        crate::worker_epoch::identity(self)
+    }
     /// Persist group lifetime evidence before inheriting any NFS descriptor.
     pub fn prepare_workers(&self) -> Result<()> {
         crate::worker_epoch::prepare(self)

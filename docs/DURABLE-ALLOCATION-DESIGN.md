@@ -281,7 +281,8 @@ Approved implementation sequence (2026-12-14), separate small PRs from main:
 1. **R04-1:** schema/typed journal, fresh state, guarded offline 18→19 upgrade,
    validators and corruption/migration controls. No claim integration.
 2. **R04-2:** claim allocation prepare/create/receipt/attach, Retiring before rmdir,
-   and claim-class crash cells.
+   and claim-class crash cells. [Implementation/control scope](DURABLE-CLAIM-ALLOCATION.md)
+   is under review; pending startup reconciliation remains R04-4.
 3. **R04-3:** recording/layout, payload and manifest staging classes and their cells.
 4. **R04-4:** startup reconciliation/fencing and read-only pending inspection.
 5. **R04-5:** short command/audit/recovery design for option (a), then serialized
