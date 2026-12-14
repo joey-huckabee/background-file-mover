@@ -237,7 +237,7 @@ pub(crate) fn account_scope_from_inspected(
     instance: &mover_fs::InstanceGuard,
     state: &mover_store::StateInspection,
 ) -> Result<(String, Vec<String>)> {
-    if state.summary().schema_version != 18
+    if state.summary().schema_version != mover_store::SCHEMA_VERSION
         || mover_fs::validate_inspected_pairing(state)? != "RecordedActive"
     {
         return Err(

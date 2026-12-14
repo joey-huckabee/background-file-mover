@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 mod admin_retry;
+pub mod allocations;
 mod cancellations;
 mod deletions;
 pub mod liveness;
@@ -54,7 +55,7 @@ pub use retention::RetentionSnapshot;
 pub use source_ownership::SourceOwnership;
 
 const APPLICATION_ID: i64 = 0x42464d52;
-const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -67,6 +68,7 @@ pub enum StoreError {
     UnsupportedSqliteConfiguration,
     InvalidContext,
     CorruptState,
+    AllocationRecoveryRequired,
     SourceReserved,
     SourceRootChanged,
     SourceEnrollmentRequired,
@@ -94,7 +96,18 @@ impl fmt::Display for StoreError {
             Self::Io(error) => write!(f, "I/O: {error}"),
             Self::UnsupportedSchema => write!(
                 f,
-                "UnsupportedSchema: schema 18 mover state required; automatic upgrades are disabled. Preserve original state and use compatible software; do not reinitialize or restore a stale database."
+                concat!(
+                    "UnsupportedSchema: schema 19 mover state required; automatic upgrades are ",
+                    "disabled. Preserve original state and use compatible software; do not ",
+                    "reinitialize or restore a stale database."
+                )
+            ),
+            Self::AllocationRecoveryRequired => write!(
+                f,
+                concat!(
+                    "AllocationRecoveryRequired: allocation journal is fenced pending recovery ",
+                    "integration; preserve all state and objects; no automatic adoption or deletion"
+                )
             ),
             Self::Cancelled => write!(
                 f,
@@ -102,7 +115,11 @@ impl fmt::Display for StoreError {
             ),
             Self::MigrationRequired => write!(
                 f,
-                "MigrationRequired: older state is preserved; explicit offline migration to schema 18 is required (file-mover --migrate-state); normal startup never applies it. Do not reinitialize or replace original state."
+                concat!(
+                    "MigrationRequired: older state is preserved; explicit offline migration to ",
+                    "schema 19 is required (file-mover --migrate-state); normal startup never ",
+                    "applies it. Do not reinitialize or replace original state."
+                )
             ),
             Self::UnsupportedIdentity => write!(
                 f,
@@ -824,10 +841,17 @@ impl Drop for Store {
     }
 }
 
-/// Current schema (18): schema 17 plus move-mode source cleanups.
+/// Current schema (19): inactive durable allocation journal foundation.
 fn create_tables(connection: &Connection) -> Result<()> {
+    create_tables_v18(connection)?;
+    create_allocation_tables(connection)
+}
+fn create_tables_v18(connection: &Connection) -> Result<()> {
     create_tables_v17(connection)?;
     create_source_cleanup_tables(connection)
+}
+fn create_allocation_tables(connection: &Connection) -> Result<()> {
+    Ok(connection.execute_batch(include_str!("allocations.sql"))?)
 }
 /// Schema 17: schema 16 plus unfinished destination deletion targets.
 fn create_tables_v17(connection: &Connection) -> Result<()> {
@@ -932,7 +956,8 @@ fn validate_schema_for(connection: &Connection, version: i64) -> Result<()> {
         15 => create_tables_v15(&reference)?,
         16 => create_tables_v16(&reference)?,
         17 => create_tables_v17(&reference)?,
-        18 => create_tables(&reference)?,
+        18 => create_tables_v18(&reference)?,
+        19 => create_tables(&reference)?,
         _ => return Err(StoreError::UnsupportedSchema),
     }
     if schema_definitions(connection)? != schema_definitions(&reference)? {
@@ -992,6 +1017,9 @@ std::thread_local! {
     static JOB_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLAIM_POINT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CONTENT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Test-side phase attribution only: no production clocks or logging.
+    static VALIDATION_TIMES: std::cell::Cell<[Duration; 5]> =
+        const { std::cell::Cell::new([Duration::ZERO; 5]) };
 }
 fn validate_contents(connection: &Connection, version: i64) -> Result<String> {
     validate_contents_with(connection, version, |_, _, _, _| Ok(()))
@@ -1003,11 +1031,17 @@ fn validate_contents_with(
 ) -> Result<String> {
     #[cfg(test)]
     CONTENT_VALIDATIONS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let damaged: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.file_count != (SELECT count(*) FROM files f WHERE f.job_id=j.job_id) OR (SELECT count(*) FROM reservations r WHERE r.job_id=j.job_id) != CASE WHEN j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) THEN 0 ELSE j.file_count END) OR EXISTS(SELECT 1 FROM reservations r JOIN jobs j ON j.job_id=r.job_id JOIN files f ON f.job_id=r.job_id AND f.file_index=r.file_index WHERE r.source_root_id != j.source_root_id OR r.source_relative_path != CASE WHEN j.source_relative_directory='' THEN f.relative_path ELSE j.source_relative_directory || '/' || f.relative_path END)", [], |r| r.get(0))?;
+    #[cfg(test)]
+    let aggregates = started.elapsed();
     let foreign_key_errors: i64 =
         connection.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
         })?;
+    #[cfg(test)]
+    let foreign_keys = started.elapsed();
     if damaged || foreign_key_errors != 0 {
         return Err(StoreError::CorruptState);
     }
@@ -1027,6 +1061,13 @@ fn validate_contents_with(
     {
         return Err(StoreError::CorruptState);
     }
+    #[cfg(test)]
+    let identities = started.elapsed();
+    if version >= 19 {
+        allocations::validate(connection, &instance)?;
+    }
+    #[cfg(test)]
+    let allocations = started.elapsed();
     for id in ids {
         let loaded =
             load_records(connection, id, version != 11)?.ok_or(StoreError::CorruptState)?;
@@ -1037,6 +1078,16 @@ fn validate_contents_with(
             &instance,
         )?;
     }
+    #[cfg(test)]
+    VALIDATION_TIMES.with(|times| {
+        times.set([
+            aggregates,
+            foreign_keys - aggregates,
+            identities - foreign_keys,
+            allocations - identities,
+            started.elapsed() - allocations,
+        ]);
+    });
     Ok(instance)
 }
 
@@ -1097,7 +1148,7 @@ impl Database {
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let application: i64 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if (11..=17).contains(&version) && application == APPLICATION_ID {
+        if (11..SCHEMA_VERSION).contains(&version) && application == APPLICATION_ID {
             return Err(StoreError::MigrationRequired);
         }
         if history_clear && (version != SCHEMA_VERSION || application != APPLICATION_ID) {
@@ -1122,6 +1173,7 @@ impl Database {
             // load_records validates identities AND all typed file state in one
             // pass. Keep it before writable settings, as identity refusal was.
             validate_contents(&connection, SCHEMA_VERSION)?;
+            allocations::require_inactive(&connection)?;
         }
         if !read_only {
             connection.pragma_update(None, "journal_mode", "WAL")?;

@@ -173,10 +173,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ]);
         // Preview validates lexical/local placement, without creating output.
         mover_fs::BackupOutput::check_location(&output, &excluded)?;
-        if !confirm || version == 18 {
+        if !confirm || version == mover_store::SCHEMA_VERSION {
             println!(
                 "{}",
-                serde_json::json!({"schema_version":version,"target_schema":18,"conversion_required":version<18,"converted":false,"preview":!confirm,"backup_directory":output,"pairing_state":pairing,"payload_filesystem_inspected":false})
+                serde_json::json!({
+                    "schema_version": version,
+                    "target_schema": mover_store::SCHEMA_VERSION,
+                    "conversion_required": version < mover_store::SCHEMA_VERSION,
+                    "converted": false,
+                    "preview": !confirm,
+                    "backup_directory": output,
+                    "pairing_state": pairing,
+                    "payload_filesystem_inspected": false
+                })
             );
             return Ok(());
         }
@@ -297,14 +306,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             state
         };
-        // 17 -> 18 adds the empty move-mode source cleanup table.
+        // Preserve each guarded additive step and give its faults distinct names.
+        let state = if state.summary().schema_version == 17 {
+            state
+                .upgrade_source_cleanups(&config.state_database, |stage| {
+                    checkpoint(match stage {
+                        "before_create" => "source_cleanups_before_create",
+                        "after_create" => "source_cleanups_after_create",
+                        "before_commit" => "source_cleanups_before_commit",
+                        _ => "source_cleanups_after_commit",
+                    })
+                })
+                .map_err(failed)?;
+            mover_store::StateInspection::open(&config.state_database)?
+        } else {
+            state
+        };
         let summary = state
-            .upgrade_source_cleanups(&config.state_database, |stage| {
+            .upgrade_allocations(&config.state_database, |stage| {
                 checkpoint(match stage {
-                    "before_create" => "source_cleanups_before_create",
-                    "after_create" => "source_cleanups_after_create",
-                    "before_commit" => "source_cleanups_before_commit",
-                    _ => "source_cleanups_after_commit",
+                    "before_create" => "allocations_before_create",
+                    "after_create" => "allocations_after_create",
+                    "before_commit" => "allocations_before_commit",
+                    _ => "allocations_after_commit",
                 })
             })
             .map_err(failed)?;
