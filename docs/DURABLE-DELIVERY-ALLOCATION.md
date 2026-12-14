@@ -2,8 +2,9 @@
 
 Implementation candidate following [the approved design](DURABLE-ALLOCATION-DESIGN.md)
 and [R04-2](DURABLE-CLAIM-ALLOCATION.md), merged as #158 (`8fe7435a`). This
-adds recording/layout, payload staging and manifest staging. **Execution and
-independent review are pending.** No results from #158 qualify this change.
+adds recording/layout, payload staging and manifest staging. **Full API/load
+acceptance and the latest capacity controls remain pending.** No results from
+#158 qualify this change.
 RC-06 stays Missing and every FR gate stays Open. No deployment, operational
 state conversion, source-deletion enablement or release is authorized.
 
@@ -65,7 +66,11 @@ managed executable's allocation path. No legacy row is retroactively adopted.
 No schema/dependency change: the schema-19 tables/codecs introduced by R04-1
 already represent these classes. SQL remains confined to mover-store. Children
 never open SQLite. Prepared/Receipted payload allocations reserve the claimed
-file's measured size durably, replacing their in-memory capacity hold. Attachment
+file's measured size durably, replacing their optional in-memory capacity hold.
+Payload prepare checks other files' holds plus the full claimed size before any
+create, including a CLI first attempt with no hold. Directory/manifest prepares
+add no reserved payload bytes and do not apply the byte-capacity gate: a lowered
+limit must not prevent completion of an already charged manifest. Attachment
 converts that reservation to the normal transfer ledger in the same transaction,
 without double counting. Pending directory/manifest rows also block cancellation
 settlement and history clear through the existing unresolved-allocation gate.
@@ -171,7 +176,24 @@ cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib retry_
 FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --test api sustained_sender_load::timer_retries_do_not_starve_under_sustained_sender_load -- --nocapture --test-threads=1
 ```
 
-Run sustained load five times with logging OFF. No R04-3 numbers exist yet.
+Coordinator WSL results at `b471812e`: fmt/clippy clean, mover-store 154/154,
+mover-fs 81/81; release startup validation 17.55 s; retry discovery 581 ms,
+queued scope 1.89 ms and accept 82 ms. Full API was **175/177**: the current-size
+policy control hit its background-commit timeout and sustained load observed no
+timer-driven late handoff. Each passed alone; that does not establish a flake.
+Full-suite repetition and logging-OFF sustained load five times are pending.
+These numbers predate the prepare-capacity corrections and their new tests.
+
+The writer is one bounded shared command queue. The per-job layout mutex does
+not hold that writer or guard timer claims, and every prepare/receipt releases
+the writer before the next command. This rules out direct exclusion by that
+mutex, but does not prove acceptable throughput: a single-file flat recording
+adds six allocation commits before its normal transfer fact and two before its
+manifest fact, with filesystem syncs between them. Those writes compete with
+producer/timer claims and can delay commitment. No scheduler or deadline change
+is justified by the two failures alone; their cause remains unassigned pending
+repeat/load evidence. The new capacity changes do not claim to fix either timeout.
+
 [R04-2's last measurements](DURABLE-CLAIM-ALLOCATION.md) were startup 17.65 s
 versus same-host main 16.73 s; discovery 640 ms, scope 1.94 ms, accept 123 ms,
 with the discovery increase unattributed. Those are a predecessor, not evidence

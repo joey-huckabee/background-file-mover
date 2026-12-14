@@ -198,10 +198,58 @@ fn destination_prepared_never_authorizes_normal_facts_or_shared_children() {
     assert_eq!(phase(&store, r.id), 1);
 }
 #[test]
+fn destination_payload_prepare_reserves_claimed_size_without_an_in_memory_hold() {
+    let (_f, store, auth) = setup();
+    let obs = observation(AllocationKind::Payload, "1/.staging/1.part", 21);
+    store.configure_limits(10, 6).unwrap();
+    assert!(matches!(
+        store.prepare_destination_allocation(auth.clone(), obs.clone(), checkpoint),
+        Err(StoreError::AdmissionFull)
+    ));
+    let count = store
+        .call(|db| {
+            Ok(db
+                .connection
+                .query_row("SELECT count(*) FROM allocation_intents", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    store.configure_limits(10, 7).unwrap();
+    let row = prepare(&store, &auth, obs);
+    assert_eq!(row.id, 1);
+    assert_eq!(phase(&store, row.id), 0);
+    assert_eq!(
+        store
+            .retention(Some(1))
+            .unwrap()
+            .unwrap()
+            .destination_reserved_bytes,
+        7
+    );
+}
+#[test]
+fn destination_layout_prepare_does_not_gate_on_a_lowered_byte_limit() {
+    let (_f, store, auth) = setup();
+    store.configure_limits(10, 7).unwrap();
+    let _hold = store.transfer_capacity(1, 0).unwrap();
+    store.configure_limits(10, 1).unwrap();
+    let row = prepare(
+        &store,
+        &auth,
+        observation(AllocationKind::Directory, "1", 10),
+    );
+    assert_eq!(phase(&store, row.id), 0);
+}
+#[test]
 fn destination_receipts_attach_with_the_normal_fact_or_roll_back_together() {
     let (f, store, auth) = setup();
     store.configure_limits(10, 7).unwrap();
+    // Preparing the durable payload replaces this hold rather than charging twice.
+    let hold = store.transfer_capacity(1, 0).unwrap();
     let r = records(&store, &auth);
+    drop(hold);
     let t = transfer();
     assert_eq!(
         store
@@ -274,6 +322,9 @@ fn destination_manifest_allocation_attaches_before_any_manifest_write() {
     let t = transfer();
     store.save_allocated_transfer(&t, &r).unwrap();
     published(&store, &t);
+    // The published payload is already charged; empty manifest allocation
+    // must still finish after a configuration reload lowers the byte limit.
+    store.configure_limits(10, 1).unwrap();
     let mut m = ManifestRecord {
         job_id: 1,
         bytes: "manifest".into(),

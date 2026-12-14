@@ -91,7 +91,13 @@ impl Store {
         checkpoint: AllocationCheckpoint,
     ) -> Result<AllocationRecord> {
         self.call(move |db| {
-            let pending = db.pending_bytes(None);
+            // Replace this file's optional in-memory hold with its durable
+            // payload reservation. CLI first attempts may have no hold at all.
+            let pending = if observation.kind == AllocationKind::Payload {
+                db.pending_bytes(Some((observation.job_id, observation.file_index as usize)))
+            } else {
+                0
+            };
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -112,9 +118,6 @@ impl Store {
             if cancellations::requested(&tx, observation.job_id)? {
                 return Err(StoreError::Cancelled);
             }
-            if let Some((_, bytes)) = db.limits {
-                check_retained_bytes(&tx, 0, bytes, true, pending)?;
-            }
             let prior: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM allocation_intents WHERE job_id=?1 AND kind=?2 \
                  AND file_index=?3 AND attempt=?4 AND relative_path=?5)",
@@ -132,6 +135,13 @@ impl Store {
             }
             match observation.kind {
                 AllocationKind::Payload => {
+                    if let Some((_, bytes)) = db.limits {
+                        let claim =
+                            load_claim(&tx, observation.job_id, observation.file_index as usize)?
+                                .ok_or(StoreError::CorruptState)?
+                                .0;
+                        check_retained_bytes(&tx, claim.source.size, bytes, true, pending)?;
+                    }
                     match load_transfer(&tx, observation.job_id, observation.file_index as usize)? {
                         None if observation.attempt == 1 => (),
                         Some(t)
