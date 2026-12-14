@@ -494,6 +494,32 @@ SQLite lock error; no such Store pause exists in the inspected source. Test a
 separate disposable second connection holding a write lock beyond 250 ms only
 as an independent SQLITE_BUSY experiment, never against operational state.
 
+## 2026-12-14 same-host API baseline and R04-3 sustained regression
+
+Coordinator-reported local WSL namespace results, four API test threads. These
+are local libtest observations, not new SLES qualification or a cause proven by
+per-phase timing measurements:
+
+| Head / scope | Observed result | What remains unresolved |
+| --- | --- | --- |
+| Main `8fe7435a`, same-host full API rerun | **171/172**; `background_multi_file_delivery_commits_after_202_without_more_requests` failed; sustained load passed. | A background-commit timing failure also occurs without R04-3. The exact host/Store/filesystem cause is unassigned. No full panic or artifact ID was supplied for this observation. |
+| #159 `b471812e`, full API twice | Sustained load failed in **2/2** with `no timer-driven late handoff during load` (api.rs:8252); each full run also had one other timing failure: current-size policy background commitment (api.rs:4228), or nested empty delivery with source-space sampling (api.rs:5079). | Likely writer-throughput regression under concurrent suite load; not accepted as a flake. |
+| #159 `b471812e`, sustained alone | **6/6** passed, about 70 s each. | Isolation passes do not establish concurrent-suite acceptance. |
+| Coordinator's baseline sustained comparison (#157/#158/main full runs) | **3/3** passed, compared with #159's **0/2** full-run sustained passes above. | Baseline suite totals differ from #159. Compare the sustained test directly; do not claim every baseline full suite passed. |
+
+Both facts must stay visible: the main background-commit failure shows baseline
+timing noise, while the repeated sustained difference remains evidence against
+#159. Main's unrelated failure is not grounds to relax the sustained assertion,
+its deadlines, or any custody check. No root cause is inferred for the baseline
+failure merely from its name.
+
+R04-3 adds per-object prepare/receipt commits to the single writer's competing
+command stream. The [R04-3 report](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending)
+describes the repeated FIFO-wait mechanism and the fair-writer correction
+`5f905798`. Its deterministic owner-loop controls are authored; full API **2x**
+and logging-OFF sustained **5x** after that correction remain pending. No run in
+this section establishes that the correction resolves the throughput regression.
+
 ## Validation limits
 
 Read the named bodies and shared helpers, worker epoch/guard acquisition,

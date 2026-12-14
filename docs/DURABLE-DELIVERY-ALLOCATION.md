@@ -201,7 +201,20 @@ Coordinator follow-up at `b471812e`: sustained load failed in **both** full API
 runs with four test threads, while passing 6/6 alone (about 70 s each). The other
 full-run timeout was current-size commitment in one run and nested empty delivery
 with source-space sampling in the other. #157/#158 full suites passed, including
-172/172 twice on #158. This is a load regression, not accepted flaky evidence.
+172/172 twice on #158. The sustained failure remains a likely writer-throughput
+regression, not accepted flaky evidence.
+
+Same-host coordinator observation, **2026-12-14**, main `8fe7435a`: the full API
+suite with four test threads was **171/172**. Its sole failure was
+`background_multi_file_delivery_commits_after_202_without_more_requests`; sustained
+load **passed**. This shows some background-commit timing noise exists on the
+baseline too; its cause was not established. It does not explain away the
+sustained comparison: the coordinator reports sustained passing **3/3 baseline
+full-suite runs (#157/#158/main)** versus failing **2/2 #159 full-suite runs** at
+`b471812e`. Test totals differ between heads; this comparison is about that same
+sustained assertion, not an assertion that every baseline suite was clean.
+See [the dated observation](TEST-FLAKE-ANALYSIS.md#2026-12-14-same-host-api-baseline-and-r04-3-sustained-regression).
+`5f905798` adds the fair-writer correction below; its runtime outcome is pending.
 
 The old single 32-command FIFO gave no source-claim reservation. Each Store call
 from the serialized claim thread rejoined the queue behind already admitted
