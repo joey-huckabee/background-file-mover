@@ -91,7 +91,9 @@ CFG-011 moves from Open to **Inspection**: typed numeric defaults/bounds and the
 Serde inventory generate [CONFIGURATION-REFERENCE.md](CONFIGURATION-REFERENCE.md),
 with portable drift/parser checks. [Scope and pending runtime controls](SHARED-CONFIG-DEFINITIONS.md)
 retain explicit compound safety validators. The coordinator ran fmt/clippy, the config tests and the full
-API suite (161/161) locally; CI ran both SLES gates. Current mapped counts: **199/199** — Tested 34, Partly
+API suite (161/161) locally; #151 CI ran both SLES gates in
+[49147577062](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147577062) /
+[49147581524](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147581524). Current mapped counts: **199/199** — Tested 34, Partly
 tested 96, Inspection 43, Deviation 6, Out of scope 11, Open 9. Prior counts above
 are dated implementation checkpoints; L1 coverage review and all FR gates remain open.
 

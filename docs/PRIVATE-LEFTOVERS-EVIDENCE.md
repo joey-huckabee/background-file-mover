@@ -35,8 +35,8 @@ not a claim of a real supported-browser/HTTPS end-to-end run.
 ## R17 ledger and execution
 
 CLN-004 remains **Partly tested**: earlier measured store/manual-deletion evidence
-is preserved, Node checks pass locally, and the new automatic Rust control awaits
-the coordinator. No trace disposition count, L1 parent, RC family or FR gate is
+is preserved, Node checks pass locally, and the coordinator ran the new automatic Rust test 3/3 plus the Node checks
+at #148 head 7abdf1a. No trace disposition count, L1 parent, RC family or FR gate is
 promoted. Real-browser and actual target/NFS cleanup fault qualification remain
 separate. This PR is test/docs only, with no dependencies or deployment changes.
 
@@ -49,4 +49,4 @@ node scripts/admin-ui/private-leftovers.test.js
 
 Run fmt/clippy and applicable SLES gates; Rust test inputs changed, so old source
 archives cannot be relabelled as this test's evidence. Cargo/rustfmt/clippy were
-not available here. Record actual results before upgrading the trace claim.
+not available here. These local results do not upgrade the trace claim.

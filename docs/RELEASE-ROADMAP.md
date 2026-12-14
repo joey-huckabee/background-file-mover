@@ -144,14 +144,16 @@ is not permanent closure evidence.
   SD-TLS-ADMIN-SUBSET is subset-observed; the full Rust-suite adapter gap and
   user's scope decision remain open.
 - **R09 Partial — #147/#148/#150 merged:** [config-only preflight and shared
-  loader](CONFIG-ONLY-PREFLIGHT.md) are delivered (coordinator API 161/161 on
-  #150). [Automatic-cleanup warning controls](PRIVATE-LEFTOVERS-EVIDENCE.md)
+  loader](CONFIG-ONLY-PREFLIGHT.md) are delivered: full API 161/161 on #150 (31ae989) and on #151 merged with
+  main (includes #150's loader controls). [Automatic-cleanup warning controls](PRIVATE-LEFTOVERS-EVIDENCE.md)
   passed locally 3/3 with Node renderer checks. CLN-004 remains Partly tested;
   orphan allocation/destination staging scope and real-browser acceptance remain.
 - **R10 Done (bounded package) — #151 merged:** typed shared scalar definitions,
   generated reference and drift guards are implemented/reviewed; coordinator
-  fmt/clippy/config/API checks and both CI SLES gates are recorded in the
-  [R17 ledger](TRACE-MATRIX.md). CFG-011 remains Inspection; parent/release
+  fmt/clippy/config/API checks and both CI SLES gates
+  ([49147577062](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147577062),
+  [49147581524](https://github.com/joey-huckabee/background-file-mover/actions/runs/49147581524))
+  are recorded in the [R17 ledger](TRACE-MATRIX.md). CFG-011 remains Inspection; parent/release
   verification is not implied by package delivery.
 - **R11 Partial — R11a #153 merged:** [14-case authored corpus](JSON-CORPUS-TIER.md),
   exact per-decoder categories, per-case positive controls and no-effect/no-echo
