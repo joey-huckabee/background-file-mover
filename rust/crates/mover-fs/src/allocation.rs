@@ -566,7 +566,22 @@ mod tests {
     }
     #[test]
     fn exclusive_no_create_is_not_inferred_from_ambiguous_syscall_errors() {
-        let parent = root(std::env::temp_dir().to_str().unwrap()).unwrap();
+        use std::os::unix::fs::DirBuilderExt;
+        // The shared temp directory is sticky and world-writable, so custody
+        // refuses it; use a private, owned scratch directory instead.
+        let scratch = std::env::temp_dir().join(format!(
+            "mover-fs-no-create-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch)
+            .unwrap();
+        let parent = root(scratch.to_str().unwrap()).unwrap();
         assert_ne!(fs::fstatfs(&parent).unwrap().f_type, 0x6969);
         for (error, expected) in [
             (Errno::EXIST, 1),
@@ -597,6 +612,8 @@ mod tests {
             sink.0, 0,
             "successful create never permits NoCreate retirement"
         );
+        drop(parent);
+        let _ = std::fs::remove_dir(&scratch);
     }
     #[cfg(feature = "nfs-qualification")]
     #[test]
