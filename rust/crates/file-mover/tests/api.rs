@@ -25,12 +25,12 @@ mod isolation {
 use serde_json::{Value, json};
 #[path = "support/account_cli.rs"]
 mod account_tests;
-#[path = "support/stop_diagnostics.rs"]
-mod stop_diagnostics;
 #[path = "support/load_diagnostics.rs"]
 mod load_diagnostics;
 #[path = "support/producer_clients.rs"]
 mod producer_clients;
+#[path = "support/stop_diagnostics.rs"]
+mod stop_diagnostics;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
