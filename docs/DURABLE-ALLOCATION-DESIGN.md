@@ -256,6 +256,9 @@ allocation class. A finite four-class/cut ledger is the implementation acceptanc
 Implementation of this reviewed design is authorized in the six increments below.
 The command/audit/recovery design precedes R04-5 implementation. This does not
 approve real-state migration, real-host operations, adoption or deletion.
+The proposed command, transaction, audit lifetime and crash matrix are in
+[R04-5 operator-acknowledged retirement](ALLOCATION-RETIREMENT-DESIGN.md). That
+document is design-only for review; it does not implement the command.
 
 The alternatives and their consequences remain recorded:
 
