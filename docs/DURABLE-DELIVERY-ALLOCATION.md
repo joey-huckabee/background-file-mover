@@ -982,7 +982,78 @@ python3 scripts/analyze-delivery-timings.py rust/validation/nested-chain.log > r
 
 Retain the `DELIVERY_COMMIT_BUDGET`, `NESTED_DELIVERY`, phase rows and summaries
 from both runs. Follow with full API/TLS, sustained-load, startup/discovery
-benchmarks and both fresh SLES modes. **After latency and Rust execution are
-pending coordinator runs**; Cargo is unavailable in this workspace. Portable
-analyzer tests pass, and available rustfmt parses the changed Rust. No release,
+benchmarks and both fresh SLES modes. At the initial batching push, after latency
+and Rust execution were pending; the coordinator results below supersede that
+pending local-execution status. Portable analyzer tests pass. No release,
 performance acceptance or trace status is closed by the implementation.
+
+
+## Batched-chain local results at 60741a52 (2026-12-15)
+
+Coordinator reported these same-host release results after two corrections:
+`792787e` fixes ChildChain/module visibility (the batching push did not compile)
+and applies cargo fmt; `60741a52` fixes the exclusive-NoCreate control to use its
+own private 0700 scratch directory. The shared 1777 temporary directory correctly
+failed custody validation; that control failed both locally and in CI before the
+fixture fix. Neither correction is credited as a passed run of its predecessor.
+
+| Local check | Result at corrected head |
+| --- | --- |
+| mover-store library | 176/176 passed |
+| mover-fs library | 83/83 passed |
+| TLS suite | 39/39 passed |
+| READ_STARTUP writer validation, release | 16.71 s |
+| Retry discovery, release | 591 ms |
+| Three full API runs | In progress at this report; no result credited yet |
+
+Nested two-file latency means, **six samples per executable**, release on the
+same host (coordinator-provided means; individual samples were not supplied):
+
+| Measurement | Actual main | Batched candidate | Difference |
+| --- | ---: | ---: | ---: |
+| Post-202 → Committed | 2166 ms | 2512 ms | +346 ms, +16.0% |
+| Total submission → Committed | 3590 ms | 3764 ms | +174 ms, +4.8% |
+
+The post-202 increment is down from the earlier +977.5 ms comparison to +346 ms,
+about 65% less additional latency. Those are separate measurement batches, not
+paired phase-level attribution. By subtraction, admission/claim averaged about
+1424 ms on main and 1252 ms on the candidate in this batch; it is not the remaining
+slow phase. Do not infer loaded acceptance from these alone measurements.
+
+### Assessment of the residual
+
+For this nested job, main has three corresponding normal attach commits (two
+transfer Intents and one manifest attachment). The chain protocol has six:
+three durable prepares plus three combined receipt/normal attaches. The old
+per-object protocol had seventeen. All later normal phase commits are outside
+this setup count. The three additional prepare commits are required **by this
+protocol** to persist authority before creates; removing them without another
+durable boundary would weaken the ordering. The final three commits persist
+synced identities and normal authority before copy/manifest writing. Intermediate
+receipt acknowledgements cannot substitute for either boundary.
+
+Using the predecessor's roughly 70 ms/commit as a rough model gives about 210 ms
+for those three extra commits, versus the observed 346 ms residual. That supports
+a substantial durability cost but does **not** prove that all 346 ms is inherent:
+current-head COMMIT brackets were not supplied, filesystem/queue spans can overlap,
+and about 136 ms remains unassigned by that simple model. No cost exemption or
+acceptance-bound change is proposed.
+
+Recommendation: retain these two commits per supported chain and await the three
+full API results, especially sustained retries and the unchanged nested 10 s
+bound. Do not start another speculative protocol change for this residual. If a
+loaded regression remains, use the existing current-head phase capture to separate
+owner commit/queue time, object syncs and dispatch gaps before selecting another
+fix. A further reduction in commit count would need a separate ordering/recovery
+argument, rather than treating the observed +16% as permission to remove a barrier.
+
+### Compile-check correction
+
+The initial push's rustfmt parse check was not a compile check and missed the
+ChildChain visibility error. Coordinator's correction and successful suites above
+are the actual compilation/runtime evidence. Cargo/rustc remain unavailable in
+this worker workspace. Future Rust handoffs must have a real CI-equivalent compile
+check for production **and** nfs-qualification, including test targets; parser-only
+checks must not be presented as a substitute. This result-recording change is
+documentation only and does not change Rust inputs or invalidate the ongoing API
+runs. Both final SLES gate reports and independent review remain required.
