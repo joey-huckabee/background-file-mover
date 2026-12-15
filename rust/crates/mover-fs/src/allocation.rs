@@ -1,8 +1,8 @@
 //! One-object destination creates. The journal lives in the coordinator, not here.
 use super::*;
 use mover_store::allocations::{
-    allocation_checkpoint, allocation_digest, AllocationBoundary, AllocationKind,
-    AllocationObservation, AllocationPhase, AllocationReceipt, AllocationRecord,
+    AllocationBoundary, AllocationKind, AllocationObservation, AllocationPhase, AllocationReceipt,
+    AllocationRecord, allocation_checkpoint, allocation_digest,
 };
 pub type AllocationResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait AllocationSink {

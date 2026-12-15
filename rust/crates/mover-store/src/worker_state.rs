@@ -27,7 +27,9 @@ impl Store {
     pub fn claim_start_state(&self, job: i64, index: usize) -> Result<Option<ClaimStartState>> {
         self.call(move |db| {
             let c = &db.connection;
-            let Some(job) = load(c, job)? else { return Ok(None) };
+            let Some(job) = load(c, job)? else {
+                return Ok(None);
+            };
             if index >= job.recording.submission().files().len() {
                 return Err(StoreError::InvalidContext);
             }

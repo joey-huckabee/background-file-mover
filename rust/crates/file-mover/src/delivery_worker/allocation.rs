@@ -356,9 +356,11 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
         actual: &ObjectIdentity,
         mode: u32,
     ) -> Result<bool> {
-        let Some(proof) = self.known_directories.iter().find(|proof|
-            proof.job_id == observation.job_id && proof.relative_path == observation.relative_path)
-            else { return Ok(false) };
+        let Some(proof) = self.known_directories.iter().find(|proof| {
+            proof.job_id == observation.job_id && proof.relative_path == observation.relative_path
+        }) else {
+            return Ok(false);
+        };
         let expected =
             ObjectIdentity::decode(&proof.object).ok_or("invalid attached directory proof")?;
         if observation.kind != AllocationKind::Directory

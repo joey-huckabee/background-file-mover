@@ -1,8 +1,8 @@
 //! SQL transition controls; actual filesystem crash cells are in the API suite.
 use super::*;
 use crate::allocations::{
-    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
-    AllocationReceipt, AllocationRecord,
+    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationReceipt,
+    AllocationRecord, allocation_digest,
 };
 fn checkpoint(_: &'static str) -> std::io::Result<()> {
     Ok(())
@@ -677,10 +677,12 @@ fn delivery_snapshot_batches_reads_and_only_caches_attached_directory_receipts()
     assert!(store.claim_intent(1, 1).unwrap().unwrap().1);
     assert!(store.transfer(1, 1).unwrap().is_none());
     assert!(store.transfer(1, 0).unwrap().is_some());
-    assert!(store
-        .validate_destination_directory(1, "1/nest", &object(22))
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .validate_destination_directory(1, "1/nest", &object(22))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(allocation_commands(&store) - start - 1, 5);
     let start = allocation_commands(&store);
     let state = store.delivery_file_state(1, 1, paths.clone()).unwrap();

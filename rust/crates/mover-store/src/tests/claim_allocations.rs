@@ -580,9 +580,11 @@ fn claim_turn_sample(combined: bool, checked: bool, retry: bool) -> (usize, Dura
         let receipt = store
             .receipt_claim_allocation(&prepared, proof, checkpoint)
             .unwrap();
-        assert!(store
-            .attach_claim_allocation(&receipt, retry, || 0, checkpoint)
-            .unwrap());
+        assert!(
+            store
+                .attach_claim_allocation(&receipt, retry, || 0, checkpoint)
+                .unwrap()
+        );
         let intent = receipt.intent().unwrap();
         assert_eq!(
             store.claim_intent(1, 0).unwrap(),
