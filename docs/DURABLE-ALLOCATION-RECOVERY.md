@@ -287,11 +287,12 @@ The empty-journal checks explicitly select the phase index. A SQLite VM-step
 control seeds **100,000 Attached rows plus 75 pending rows**: pending pages remain
 bounded and an empty-pending query does not traverse Attached history.
 
-The reported READ_STARTUP release result **18.69 s** versus #159 **16.71 s** is
-recorded as a possible regression, not attributed to the daemon discovery scan:
-READ_STARTUP times Store::open, not pre-READY daemon reconciliation. The
-coordinator's alternating same-host comparison remains pending. No performance
-bound, corruption validation, crash deadline or release/trace status is relaxed.
+The coordinator's alternating same-host READ_STARTUP release comparison found
+**no startup regression**: main **16.96 / 16.78 s**, candidate **17.12 / 16.78 s**
+(about **+0.5%** in the means). The earlier **18.69 s** single result was noise;
+this item is closed as an investigation, not a release gate. READ_STARTUP times
+Store::open, not pre-READY daemon reconciliation. No performance bound,
+corruption validation, crash deadline or release/trace status is relaxed.
 
 Worker verification of this correction (supplemental):
 
@@ -311,5 +312,6 @@ Worker verification of this correction (supplemental):
   credited as executed.
 
 These checks do not qualify the SLES artifact, native WSL load or startup cost.
-Coordinator/CI reruns of qualification API and the same-host startup comparison
-remain required; all existing release gates and trace classifications stay open.
+Coordinator/CI reruns of qualification API remain required. The same-host startup
+comparison above resolves the suspected performance regression; all existing
+release gates and trace classifications stay open.
