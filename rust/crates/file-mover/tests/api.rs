@@ -190,22 +190,9 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             assert!(!log.contains("private recording contents"), "{fault}");
             assert!(!log.contains(f.root.to_str().unwrap()), "{fault}");
             if !recoverable {
-                if matches!(fault, "staging_allocate" | "manifest_allocate") {
-                    // Before-create failure left a trustworthy local absence.
-                    // The new pre-READY pass can finish the original allocation.
-                    f.start();
-                    let current = status(&f, "1").1;
-                    assert_eq!(current["details"]["condition"], "ReviewRequired");
-                    assert_eq!(
-                        current["details"]["delivery_retry"],
-                        reviewed["details"]["delivery_retry"]
-                    );
-                    // Recovery does not clear the prior I/O review decision.
-                    assert_eq!(resume(&f, "1", &resume_body(0)).0, 200);
-                    wait_manifest(&f, "1");
-                    f.stop();
-                    continue;
-                }
+                // Batched staging leaves a whole P1 group unreceipted even
+                // when this member's create never ran. Preserve that group;
+                // planned earlier children are not durable ownership proof.
                 claim_allocations::start_fenced(&mut f);
                 assert_eq!(committed.exists(), committed_name);
                 assert_eq!(

@@ -93,20 +93,27 @@ fn pending_fixture() -> (Fixture, Store) {
 #[test]
 fn pending_allocation_pages_are_bounded_read_only_and_exclude_attached_rows() {
     let (f, store) = pending_fixture();
-    let first = store.pending_allocations(0, 1).unwrap();
+    let first = store.pending_allocation_objects(0, 1).unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].id, 2);
     assert_eq!(first[0].phase, AllocationPhase::Prepared);
     drop(store);
     let inspected = StateInspection::open(f.db()).unwrap();
-    let second = inspected.pending_allocations(first[0].id, 2).unwrap();
+    let second = inspected
+        .pending_allocation_objects(first[0].id, 2)
+        .unwrap();
     assert_eq!(second.iter().map(|r| r.id).collect::<Vec<_>>(), vec![3, 4]);
     assert_eq!(second[0].phase, AllocationPhase::Receipted);
     assert_eq!(second[1].phase, AllocationPhase::Retiring);
-    assert!(inspected.pending_allocations(4, 64).unwrap().is_empty());
+    assert!(
+        inspected
+            .pending_allocation_objects(4, 64)
+            .unwrap()
+            .is_empty()
+    );
     for (after, limit) in [(-1, 1), (0, 0), (0, 65)] {
         assert!(matches!(
-            inspected.pending_allocations(after, limit),
+            inspected.pending_allocation_objects(after, limit),
             Err(StoreError::InvalidContext)
         ));
     }
@@ -136,7 +143,7 @@ fn pending_facts_fence_effects_not_reads_other_jobs_or_exact_replay() {
     let page = store.pending_allocation_jobs(0, None).unwrap();
     assert_eq!(page.jobs, vec![2, 3, 4]);
     assert!(page.complete);
-    let record = store.pending_allocations(0, 1).unwrap().remove(0);
+    let record = store.pending_allocation_objects(0, 1).unwrap().remove(0);
     store
         .mark_allocation_fence(&record, "present without receipt", 1)
         .unwrap();
@@ -190,7 +197,7 @@ fn pending_facts_fence_effects_not_reads_other_jobs_or_exact_replay() {
     )
     .unwrap();
     assert_eq!(store.accept(&input, &context()).unwrap().job_id, 2);
-    assert_eq!(store.pending_allocations(0, 64).unwrap().len(), 3);
+    assert_eq!(store.pending_allocation_objects(0, 64).unwrap().len(), 3);
 }
 
 #[test]
@@ -198,7 +205,7 @@ fn recovered_claim_attachment_rolls_back_and_cannot_bypass_cancellation() {
     for cancel in [false, true] {
         let (f, store) = pending_fixture();
         let record = store
-            .pending_allocations_for_job(3, 0, 64)
+            .pending_allocation_objects_for_job(3, 0, 64)
             .unwrap()
             .remove(0);
         store
@@ -218,7 +225,7 @@ fn recovered_claim_attachment_rolls_back_and_cannot_bypass_cancellation() {
             .expect_err("injected transaction failure");
         assert!(error.to_string().contains("injected recovery attach"));
         assert_eq!(
-            store.pending_allocations_for_job(3, 0, 64).unwrap(),
+            store.pending_allocation_objects_for_job(3, 0, 64).unwrap(),
             vec![record.clone()]
         );
         assert!(store.claim_intent(3, 0).unwrap().is_none());
@@ -240,7 +247,7 @@ fn recovered_claim_attachment_rolls_back_and_cannot_bypass_cancellation() {
         );
         if cancel {
             assert_eq!(
-                store.pending_allocations_for_job(3, 0, 64).unwrap(),
+                store.pending_allocation_objects_for_job(3, 0, 64).unwrap(),
                 vec![record]
             );
             assert_eq!(
@@ -250,7 +257,7 @@ fn recovered_claim_attachment_rolls_back_and_cannot_bypass_cancellation() {
         } else {
             assert!(
                 store
-                    .pending_allocations_for_job(3, 0, 64)
+                    .pending_allocation_objects_for_job(3, 0, 64)
                     .unwrap()
                     .is_empty()
             );
@@ -284,7 +291,7 @@ fn pending_paging_uses_three_bounded_phase_indexes_and_never_attached_history() 
     let mut after = 0;
     let mut ids = Vec::new();
     loop {
-        let page = store.pending_allocations(after, 1).unwrap();
+        let page = store.pending_allocation_objects(after, 1).unwrap();
         let Some(row) = page.first() else { break };
         assert!(row.id > after);
         after = row.id;
@@ -317,7 +324,7 @@ fn failed_delivery_with_pending_journal_requires_review_without_repeated_dispatc
     );
     assert!(!store.is_delivery_candidate(3, i64::MAX).unwrap());
     let record = store
-        .pending_allocations_for_job(3, 0, 64)
+        .pending_allocation_objects_for_job(3, 0, 64)
         .unwrap()
         .remove(0);
     assert!(
@@ -360,7 +367,7 @@ fn cold_claim_attachment_distinguishes_rollback_from_applied_acknowledgement_los
     ] {
         let (f, store) = pending_fixture();
         let record = store
-            .pending_allocations_for_job(3, 0, 64)
+            .pending_allocation_objects_for_job(3, 0, 64)
             .unwrap()
             .remove(0);
         let error = store

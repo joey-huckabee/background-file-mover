@@ -79,6 +79,14 @@ pub(super) fn start_fenced(f: &mut Fixture) {
     assert_eq!(reply.0, 202);
     assert_eq!(reply.1["job_id"], "2");
     wait_status(f, "2", 30, |v| v["source_paths_released"] == true);
+    if f.root
+        .join("destination/.file-mover/destination-binding.json")
+        .exists()
+    {
+        // Do not stop an unrelated delivery midway through a fresh allocation
+        // and accidentally manufacture a second, legitimate pending fence.
+        wait_manifest(f, "2");
+    }
     f.stop();
     let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
     assert!(store.allocation_fenced(1).unwrap());
@@ -104,7 +112,7 @@ fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
         ("claim_allocation_before_receipt", true, false),
         ("claim_allocation_receipt_before_commit", true, false),
         ("claim_allocation_receipt_after_commit", true, true),
-        ("claim_allocation_attach_before_commit", true, true),
+        ("claim_allocation_attach_before_commit", true, false),
         ("claim_allocation_attach_after_commit", true, true),
         ("claim_allocation_receipted", true, true),
         ("claim_allocation_attached", true, true),

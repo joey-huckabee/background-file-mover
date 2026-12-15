@@ -4,7 +4,7 @@ use super::*;
 pub const PENDING_PAGE_LIMIT: u32 = 64;
 // Three bounded index ranges. A global ORDER BY/LIMIT after phase filtering
 // alone could visit/sort every pending row, or scan all Attached history.
-const PAGE_SQL: &str = concat!(
+pub(super) const PAGE_SQL: &str = concat!(
     "SELECT allocation_id FROM (",
     "SELECT allocation_id FROM (SELECT allocation_id FROM allocation_intents ",
     "INDEXED BY allocation_pending WHERE phase=0 AND allocation_id>?1 ",
@@ -33,6 +33,9 @@ pub(super) fn read_record(c: &Connection, id: i64) -> Result<AllocationRecord> {
     )
     .map_err(StoreError::from)
     .and_then(|(authorization, observation, phase, receipt)| {
+        if observation.starts_with("P1;") {
+            return Err(StoreError::AllocationRecoveryRequired);
+        }
         Ok(AllocationRecord {
             id,
             authorization: AllocationAuthorization::decode(&authorization)?,
@@ -66,14 +69,22 @@ pub(super) fn page(c: &Connection, after: i64, limit: u32) -> Result<Vec<Allocat
 impl Store {
     /// Serialized journal page, not an effect permit. Startup is finite while
     /// admission/workers are stopped; online callers must recheck current rows.
-    pub fn pending_allocations(&self, after: i64, limit: u32) -> Result<Vec<AllocationRecord>> {
+    pub fn pending_allocation_objects(
+        &self,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<AllocationRecord>> {
         self.call(move |db| page(&db.connection, after, limit))
     }
 }
 impl StateInspection {
     /// Guarded offline inspection: no writer, payload lookup, adoption or cleanup.
     /// Caller keeps InstanceGuard/worker exclusion until the inspection closes.
-    pub fn pending_allocations(&self, after: i64, limit: u32) -> Result<Vec<AllocationRecord>> {
+    pub fn pending_allocation_objects(
+        &self,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<AllocationRecord>> {
         if self.summary.schema_version != SCHEMA_VERSION {
             return Err(StoreError::UnsupportedSchema);
         }
@@ -287,7 +298,7 @@ impl Store {
     /// Read-only bounded keyset page of one job's pending records. Attached
     /// layout is read separately by the direct-child inventory, not retained
     /// in a growing whole-history recovery list.
-    pub fn pending_allocations_for_job(
+    pub fn pending_allocation_objects_for_job(
         &self,
         job: i64,
         after: i64,
@@ -338,30 +349,14 @@ impl Store {
                 return Err(StoreError::InvalidContext);
             }
             let o = &row.observation;
-            let diagnostic = format!("allocation {}: {reason}; preserve objects", row.id);
-            let stage = if o.kind == AllocationKind::Claim {
-                "claim"
-            } else {
-                "delivery"
-            };
-            tx.execute(
-                "INSERT INTO job_problems VALUES(?1,?2,?3,?4,?5) \
-                 ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,\
-                 diagnostic=excluded.diagnostic,file_index=excluded.file_index,\
-                 recorded_at=excluded.recorded_at",
-                params![
-                    o.job_id,
-                    stage,
-                    diagnostic,
-                    (o.file_index >= 0).then_some(o.file_index),
-                    now
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO delivery_failures VALUES(?1,3,?2,'delivery_requires_review') \
-                 ON CONFLICT(job_id) DO UPDATE SET failures=3,\
-                 retry_after=excluded.retry_after,code=excluded.code",
-                params![o.job_id, now],
+            mark_fence_in(
+                &tx,
+                o.job_id,
+                o.kind,
+                row.id,
+                reason,
+                now,
+                (o.file_index >= 0).then_some(o.file_index),
             )?;
             tx.commit()?;
             Ok(())
@@ -403,4 +398,35 @@ impl Store {
             Ok(())
         })
     }
+}
+
+pub(super) fn mark_fence_in(
+    tx: &Connection,
+    job: i64,
+    kind: AllocationKind,
+    id: i64,
+    reason: &'static str,
+    now: i64,
+    file: Option<i64>,
+) -> Result<()> {
+    let diagnostic = format!("allocation {}: {reason}; preserve objects", id);
+    let stage = if kind == AllocationKind::Claim {
+        "claim"
+    } else {
+        "delivery"
+    };
+    tx.execute(
+        "INSERT INTO job_problems VALUES(?1,?2,?3,?4,?5) \
+                 ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,\
+                 diagnostic=excluded.diagnostic,file_index=excluded.file_index,\
+                 recorded_at=excluded.recorded_at",
+        params![job, stage, diagnostic, file, now],
+    )?;
+    tx.execute(
+        "INSERT INTO delivery_failures VALUES(?1,3,?2,'delivery_requires_review') \
+                 ON CONFLICT(job_id) DO UPDATE SET failures=3,\
+                 retry_after=excluded.retry_after,code=excluded.code",
+        params![job, now],
+    )?;
+    Ok(())
 }

@@ -93,10 +93,7 @@ fn authority(
             if receipt.allocation_id == record.id
                 && receipt.synced
                 && receipt.descriptor_sha256
-                    == allocation_digest(&record.authorization, &record.observation)? =>
-        {
-            ()
-        }
+                    == allocation_digest(&record.authorization, &record.observation)? => {}
         _ => return Err("invalid pending allocation proof".into()),
     }
     validate_worker_source(source_root, Some(source_auth))?;
@@ -179,7 +176,10 @@ fn locations(o: &AllocationObservation) -> AllocationResult<Locations> {
 }
 fn claim_source(record: &AllocationRecord) -> AllocationResult<()> {
     let o = &record.observation;
-    if o.kind == AllocationKind::Claim {
+    // Retiring proves only the fate of an already refused empty claim area.
+    // Original source availability is not authority for metadata retirement;
+    // cancellation/producer reuse may legitimately have removed or changed it.
+    if o.kind == AllocationKind::Claim && record.phase != AllocationPhase::Retiring {
         let observed = observe_claim(
             o.job_id,
             o.file_index as usize,

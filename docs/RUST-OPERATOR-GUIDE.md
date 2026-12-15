@@ -1708,3 +1708,14 @@ validation still runs before any page is returned; corrupt/unsupported state
 continues to refuse startup. See [R04-4](DURABLE-ALLOCATION-RECOVERY.md) for the
 recovery table, exact limits and pending qualification. Operator-acknowledged
 retirement is R04-5, not an implemented command here.
+
+
+P1 pending chain batches are displayed as one Chain entry with complete members
+and a last-allocation cursor. A limit counts groups, not child rows; never invent
+a cursor within a batch. Prepared chain names, even our own partially created
+children, remain unowned evidence and fence that job as a unit. This view does
+not adopt them or grant retry permission. A refused fully synced attach can retain
+positive Receipted rows without normal copy/manifest authority. Retiring metadata
+proofs do not require the original producer leaf to remain present, but still
+require the original directory/root/namespace authority and reliable local
+absence of the receipted area. Preserve present or renamed areas for R04-5.

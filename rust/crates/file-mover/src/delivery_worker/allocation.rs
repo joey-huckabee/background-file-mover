@@ -711,6 +711,7 @@ mod tests {
             chain_attempted: false,
             channel: &mut child,
             sequence: 1,
+            recovery: false,
             authorization: r.authorization,
             known_directories: vec![KnownDirectory {
                 job_id: 1,
@@ -760,6 +761,7 @@ mod tests {
             },
             source_authorization: None,
             journal_allocations: true,
+            recovering_allocations: false,
             known_directories: Vec::new(),
         };
         let without = request_bytes(&mut request).unwrap();
@@ -801,6 +803,7 @@ mod tests {
             let mut sink = ChildSink {
                 channel: &mut child,
                 sequence: 0,
+                recovery: false,
                 authorization: record().authorization,
                 known_directories: Vec::new(),
                 chain: None,

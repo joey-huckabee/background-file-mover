@@ -1471,35 +1471,60 @@ impl Database {
         records: &[allocations::AllocationRecord],
         checkpoint: Option<allocations::AllocationCheckpoint>,
     ) -> Result<()> {
-        // Other files' reservations count; this file's own does not (this save
-        // is what it reserved for).
         let pending = self.pending_bytes(Some((t.job_id, t.file_index)));
-        let tx = self
+        let limits = self.limits;
+        let mut tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let chain = allocations::chain::resolve(&tx, records)?;
-        allocations::destination::guard_transfer(&tx, t, records)?;
-        if !records.is_empty() && cancellations::requested(&tx, t.job_id)? {
+        let refusal = if chain {
+            let mut attach = tx.savepoint()?;
+            match Self::attach_transfer_in(&attach, t, records, limits, pending) {
+                Ok(()) => {
+                    attach.commit()?;
+                    None
+                }
+                Err(error @ (StoreError::Cancelled | StoreError::AdmissionFull)) => {
+                    attach.rollback()?;
+                    attach.commit()?;
+                    Some(error)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            Self::attach_transfer_in(&tx, t, records, limits, pending)?;
+            None
+        };
+        finish_destination_chain_commit(tx, chain, refusal, checkpoint)
+    }
+    fn attach_transfer_in(
+        tx: &Connection,
+        t: &Transfer,
+        records: &[allocations::AllocationRecord],
+        limits: Option<(u64, u64)>,
+        pending: u128,
+    ) -> Result<()> {
+        allocations::destination::guard_transfer(tx, t, records)?;
+        if !records.is_empty() && cancellations::requested(tx, t.job_id)? {
             return Err(StoreError::Cancelled);
         }
-        allocations::destination::promote(&tx, t.job_id, records, false)?;
-        let job = load(&tx, t.job_id)?.ok_or(StoreError::InvalidContext)?;
+        allocations::destination::promote(tx, t.job_id, records, false)?;
+        let job = load(tx, t.job_id)?.ok_or(StoreError::InvalidContext)?;
         validate_transfer(&job, t)?;
-        let prior = load_transfer(&tx, t.job_id, t.file_index)?;
+        let prior = load_transfer(tx, t.job_id, t.file_index)?;
         if prior.as_ref().is_none_or(|p| p.attempt != t.attempt)
-            && let Some((_, bytes)) = self.limits
+            && let Some((_, bytes)) = limits
         {
-            let claim = load_claim(&tx, t.job_id, t.file_index)?
+            let claim = load_claim(tx, t.job_id, t.file_index)?
                 .ok_or(StoreError::CorruptState)?
                 .0;
-            check_retained_bytes(&tx, claim.source.size, bytes, true, pending)?;
+            check_retained_bytes(tx, claim.source.size, bytes, true, pending)?;
         }
         if let Some(p) = &prior {
             if p == t {
                 if !records.is_empty() {
                     return Err(StoreError::CorruptState);
                 }
-                tx.commit()?;
                 return Ok(());
             }
             let mut unchanged = t.clone();
@@ -1530,14 +1555,7 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO transfers VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(job_id,file_index,attempt) DO UPDATE SET stage_identity=excluded.stage_identity,sha256=excluded.sha256,phase=excluded.phase",params![t.job_id,t.file_index as i64,t.attempt,t.destination_root,t.relative_name,t.root.encode(),t.area.encode(),t.parent.encode(),t.staging_directory.encode(),t.stage.encode(),t.sha256,t.phase as i64])?;
-        allocations::destination::validate_attached(&tx, records)?;
-        if chain && let Some(checkpoint) = checkpoint {
-            checkpoint("destination_chain_attach_before_commit")?;
-        }
-        tx.commit()?;
-        if chain && let Some(checkpoint) = checkpoint {
-            checkpoint("destination_chain_attach_after_commit")?;
-        }
+        allocations::destination::validate_attached(tx, records)?;
         Ok(())
     }
     fn save_manifest(&mut self, m: &ManifestRecord) -> Result<()> {
@@ -1556,28 +1574,52 @@ impl Database {
         records: &[allocations::AllocationRecord],
         checkpoint: Option<allocations::AllocationCheckpoint>,
     ) -> Result<()> {
-        let tx = self
+        let mut tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let chain = allocations::chain::resolve(&tx, records)?;
-        allocations::destination::guard_manifest(&tx, m, records)?;
-        if !records.is_empty() && cancellations::requested(&tx, m.job_id)? {
+        let refusal = if chain {
+            let mut attach = tx.savepoint()?;
+            match Self::attach_manifest_in(&attach, m, records) {
+                Ok(()) => {
+                    attach.commit()?;
+                    None
+                }
+                Err(error @ (StoreError::Cancelled | StoreError::AdmissionFull)) => {
+                    attach.rollback()?;
+                    attach.commit()?;
+                    Some(error)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            Self::attach_manifest_in(&tx, m, records)?;
+            None
+        };
+        finish_destination_chain_commit(tx, chain, refusal, checkpoint)
+    }
+    fn attach_manifest_in(
+        tx: &Connection,
+        m: &ManifestRecord,
+        records: &[allocations::AllocationRecord],
+    ) -> Result<()> {
+        allocations::destination::guard_manifest(tx, m, records)?;
+        if !records.is_empty() && cancellations::requested(tx, m.job_id)? {
             return Err(StoreError::Cancelled);
         }
-        allocations::destination::promote(&tx, m.job_id, records, true)?;
-        let job = load(&tx, m.job_id)?.ok_or(StoreError::InvalidContext)?;
+        allocations::destination::promote(tx, m.job_id, records, true)?;
+        let job = load(tx, m.job_id)?.ok_or(StoreError::InvalidContext)?;
         if (0..job.recording.submission().files().len())
             .any(|i| job.recording.file_phase(i) != Some(mover_core::FilePhase::Published))
         {
             return Err(StoreError::InvalidContext);
         }
         validate_manifest(m)?;
-        if let Some(p) = load_manifest(&tx, m.job_id)? {
+        if let Some(p) = load_manifest(tx, m.job_id)? {
             if p == *m {
                 if !records.is_empty() {
                     return Err(StoreError::CorruptState);
                 }
-                tx.commit()?;
                 return Ok(());
             }
             if m.bytes != p.bytes || m.sha256 != p.sha256 || m.phase != p.phase + 1 {
@@ -1598,15 +1640,39 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO manifests VALUES(?1,?2,?3,?4,?5) ON CONFLICT(job_id) DO UPDATE SET phase=excluded.phase,object_identity=excluded.object_identity",params![m.job_id,m.bytes,m.sha256,m.phase,m.object.as_ref().map(ObjectIdentity::encode)])?;
-        allocations::destination::validate_attached(&tx, records)?;
-        if chain && let Some(checkpoint) = checkpoint {
-            checkpoint("destination_chain_attach_before_commit")?;
-        }
-        tx.commit()?;
-        if chain && let Some(checkpoint) = checkpoint {
-            checkpoint("destination_chain_attach_after_commit")?;
-        }
+        allocations::destination::validate_attached(tx, records)?;
         Ok(())
+    }
+}
+
+// Resolve lives outside the attach savepoint: a policy refusal preserves synced
+// positive receipts, never a normal permission. SQL/corruption errors drop the
+// outer transaction. Successful chains still use one receipt/attach COMMIT.
+fn finish_destination_chain_commit(
+    tx: rusqlite::Transaction<'_>,
+    chain: bool,
+    refusal: Option<StoreError>,
+    checkpoint: Option<allocations::AllocationCheckpoint>,
+) -> Result<()> {
+    let refused = refusal.is_some();
+    if chain && let Some(checkpoint) = checkpoint {
+        checkpoint(if refused {
+            "destination_chain_receipt_refused_before_commit"
+        } else {
+            "destination_chain_attach_before_commit"
+        })?;
+    }
+    tx.commit()?;
+    if chain && let Some(checkpoint) = checkpoint {
+        checkpoint(if refused {
+            "destination_chain_receipt_refused_after_commit"
+        } else {
+            "destination_chain_attach_after_commit"
+        })?;
+    }
+    match refusal {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 

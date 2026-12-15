@@ -2,7 +2,9 @@
 
 Implementation authored; coordinator execution, fresh SLES gates and independent
 review pending. This is not RC-06 closure or release/deployment authorization.
-Schema 19 and the existing dependency graph are unchanged. The parent is #159.
+Schema 19 and the existing dependency graph are unchanged. Rebased onto main
+`e104499c` after #159 merged; its original published head is retained as an
+ancestry-only merge parent, so the branch can be pushed without force.
 
 ## Before READY
 
@@ -14,15 +16,20 @@ journal* refusal does not remove any corruption checks.
 After enrollment, current limits and InstanceGuard/old-worker exclusion, but
 before readers, claim/delivery/observer workers and READY, the startup supervisor
 runs one finite reconciliation pass. It visits at most 32 retained job headers
-per writer command. Journal pages contain at most 64 pending rows, keyed by
-allocation ID; the three phase-index ranges avoid scanning Attached history.
+per writer command. Journal pages contain at most 64 pending units, keyed by
+allocation ID; an O1 object is one unit, and a complete P1 batch is one unit
+(up to 16 members, hence at most 1024 physical members per page). The three
+phase-index ranges avoid scanning Attached history; batches never split pages.
 With an empty pending journal the pass returns immediately. Pages release the
 writer. A genuinely unfinished backlog still costs its pending descriptors,
 positive direct-child inventories and supervised observations; this is not a
 constant-time recovery promise.
 
-Each affected job's complete pending set is observed read-only before any create
-for that job. Filesystem access runs in supervised, one-shot children (destination
+Each affected job's complete pending set is read and validated before any create
+for that job. A P1 group without positive ownership receipts is fenced as a unit
+without filesystem traversal, even if every planned name appears absent. Planned
+parent/child names are not observed identities or ownership. Other O1 pending
+objects are observed read-only before continuation. Filesystem access runs in supervised, one-shot children (destination
 continuation uses the ordinary supervised delivery session). Fresh InstanceGuard,
 source enrollment, binding/pin, inherited custody, root/immediate parent/private
 namespace identity and exact modes are checked, including named rechecks. The
@@ -33,11 +40,12 @@ or API deadline, listener, watchdog setting or unit change is introduced.
 
 | Durable / observed state | This implementation |
 | --- | --- |
-| Prepared; trustworthy local absence; original scope/source unchanged | Repeat the original exclusive create, sync and receipt; preserve original allocation ID, authorization and descriptor. Apply current cancellation/deadline/size/capacity policy first. |
-| Prepared; object present (including an apparently empty owned directory) | Fence the job. Intent/name/UID never substitutes for a positive receipt. |
+| P1 Prepared batch; zero/some/all names present, including its own planned children | Decode/validate/count the complete group, retain every member and reservation, fence its job. No decomposition into guessed O1 parents, replay, adoption or deletion. Even all-absent P1 batches remain fenced; O1 local-absence continuation below does not apply to them. |
+| O1 Prepared; trustworthy local absence; original scope/source unchanged | Repeat the original exclusive create, sync and receipt; preserve original allocation ID, authorization and descriptor. Apply current cancellation/deadline/size/capacity policy first. |
+| O1 Prepared; object present (including an apparently empty owned directory) | Fence the job. Intent/name/UID never substitutes for a positive receipt. |
 | Receipted; exact inode/owner/mode and required scope/source match | Resume normal atomic attachment. Directories may contain only positively receipted or normal-custody children. Mutable directory metadata is not inode identity. No source link/removal, copy, manifest write or publication occurs in the startup continuation. |
 | Receipted; absent/replaced/changed/nonempty with unproven content | Fence the job; preserve rows, reservations and objects. |
-| Retiring claim; reliably absent locally after actual old-worker exit | Reopen/recheck, scan the private namespace for the positively receipted inode under another name, sync namespace/root and recheck absence. Only then retire metadata. No filesystem removal. |
+| Retiring claim; reliably absent locally after actual old-worker exit | The producer leaf may now be missing/replaced: no source-observe/size/content check is required for metadata-only retirement. Root/parent/namespace authority and receipt remain required. Reopen/recheck, scan the private namespace for the positively receipted inode under another name, sync namespace/root and recheck absence. Only then retire metadata. No filesystem removal. |
 | Retiring; same empty object still present, changed object, or observed renamed inode | Fence and preserve. The design permits a narrowly identity-checked empty rmdir, but R04-4 deliberately performs **no deletion**, following the coordinator's explicit “never delete/adopt” boundary. Operator acknowledgement/removal is R04-5. |
 | Historical Prepared/Retiring; NFS negative lookup | Fence. Repeated lookup/fsync is not evidence of remote durable absence. No new target-visibility guarantee is asserted. |
 | Receipted; positive matching NFS observation | Same positive proof/attachment checks, subject to the existing qualification-only NFS/root/binding boundary; no new production qualification. |
@@ -45,7 +53,14 @@ or API deadline, listener, watchdog setting or unit change is introduced.
 | Missing row; foreign or legacy name | No reconstruction, adoption or deletion. Existing exclusive-create refusal remains. |
 
 Creation that succeeds but loses sync/receipt stays Prepared and fences that job
-on the next observation. Recovery itself is crash-repeatable: its new receipts
+on the next observation. A fully synced chain whose normal attach loses to
+Cancelled or AdmissionFull now retains every positive receipt: resolve runs in
+the outer transaction, with guard/promotion/normal-fact insert in a savepoint.
+On those two policy refusals only the savepoint rolls back, then the outer
+transaction commits Receipted O1 rows and returns the original refusal. SQL or
+corrupt-state errors before COMMIT roll back the entire transaction. No copy or
+manifest write permission is persisted on refusal. Success still has one
+combined receipt/attach commit; no per-member owner round trips return. Recovery itself is crash-repeatable: its new receipts
 use the original digest; source attachment is transactional, and destination
 attachment uses the existing normal-fact transaction. A new pre-READY crash after
 create but before receipt conservatively leaves uncertainty, never a guessed
@@ -93,8 +108,14 @@ file-mover --inspect-allocations CONFIG.json --after 0 --limit 32
 The default cursor is 0 and limit 32; limit is 1–64. Use `next_after` as the next
 cursor until null (a full final page may require one empty page). Output lists
 only pending allocation/job IDs, class, phase, file/attempt, root/relative paths,
-and whether a positive receipt exists. It omits authorization/worker nonces,
-binding/pin bytes, payload data and receipt object details. `fenced: true` means
+and whether a positive receipt exists. P1 entries have kind Chain, codec P1,
+member_count, members (slots, paths, known-parent identities or prior-slot
+references), and last_allocation_id; page member_count/group_count distinguish
+physical rows from units. The cursor is the last member ID. A cursor inside a
+batch is refused, never rounded or used to return a partial batch. Once a full
+batch resolves to O1 positive receipts, those independently typed receipts use
+ordinary object entries. The output omits authorization/worker nonces,
+binding/pin bytes, payload data and positive receipt object details. `fenced: true` means
 that unresolved row prevents effects, not that filesystem ownership was proved.
 
 This uses existing guarded offline SQLite inspection, full typed validation and
@@ -146,7 +167,9 @@ measurements and sustained load as documented in
 Worker checks: both portable trace checks pass; a Python SQLite smoke check
 prepared/executed the three-index pending page and scoped diagnostic cleanup.
 The available rustfmt parsed changed Rust files; this is not compilation.
-Cargo is unavailable to the worker; no Rust execution or qualification is claimed.
+Those initial authoring checks were not compilation or execution evidence.
+The rebase's pinned-toolchain compile/unit checks are recorded below and do not
+qualify the coordinator's native SLES/runtime/target cases.
 
 ## Release and remaining work
 
@@ -159,3 +182,70 @@ operator-acknowledged retirement and R04-6 exact-artifact four-class/target evid
 are still outstanding. No automatic unknown-content deletion/adoption, repair,
 real-state migration, production NFS/source deletion or target qualification is
 added by this slice.
+
+
+## Post-#159 review corrections and controls (2026-12-15)
+
+- Refused transfer and manifest chain attaches preserve Receipted rows across
+  reopen while normal facts remain absent/phase 0. Cancel-during-chain,
+  AdmissionFull, SQL rollback, corrupt/missing receipts and both COMMIT sides
+  remain distinct controls; success keeps two total commits per chain.
+- P1 decode/count/graph validation cross-checks each stored member against its
+  complete contiguous group; inspection reads each group indivisibly. It counts groups, resumes at the last member, refuses mid-group
+  cursors and detects count/missing-member/partial-phase/nonpositive-batch corruption. Mixed
+  P1/O1 paging must neither duplicate nor skip a member.
+- Batched create/sync crash cells now require whole-group metadata inspection,
+  per-job fencing and an independent handoff. Own Prepared children do not make
+  the database corrupt, do not require an empty-child inventory, and never become
+  positive ownership evidence. Legacy O1 crash cells retain their separate safe
+  absence/positive-receipt continuation expectations. Claim attach-before-COMMIT
+  remains unreceipted after #159's fused transaction and is correctly fenced.
+- Retiring claim controls vary missing/replaced producer leaves and
+  absent/present/renamed areas. Only reliable excluded local absence can retire
+  metadata; a present or renamed inode remains fenced and untouched. The source
+  observation is still mandatory for O1 Prepared/Receipted claim continuation.
+- Recovery retains the historical worker epoch. NoCreate's strict authorization
+  equality may refuse a recovered descriptor; that remains deliberate, and NFS
+  Prepared replay stays forbidden. No new warm-path writer command, discovery
+  schedule or API deadline is introduced.
+
+Coordinator commands remain those above, followed by the full production and
+qualification API suites, store/fs/TLS and the READ_STARTUP/discovery/sustained
+benchmarks. In addition, run these focused Store controls:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib cancel_during_chain
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib cancelled_manifest_chain
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib prepared_chain
+cargo test --manifest-path rust/Cargo.toml -p file-mover --test api retiring_claim_metadata
+```
+
+Worker checks on the rebased implementation (supplemental, not qualification):
+
+- Pinned Rust 1.99.0, x86_64 target and gate LIBSQLITE3_FLAGS: all workspace
+  library/executable/API/TLS test targets compile with --no-run in production
+  and nfs-qualification. Workspace/all-target clippy with -D warnings passes in
+  both modes; pinned cargo fmt, added-Rust-line <=100 check, diff whitespace and
+  both trace checks pass.
+- Under x86_64 user emulation: Store allocation controls **54 passed, 3 ignored**;
+  file-mover allocation/recovery controls **12/12 in each mode**. This includes
+  refused-chain receipts, paging/count/cursor/corrupt-group controls, the restored
+  claim COMMIT expectations and the four-command claim and two-COMMIT chain budget controls.
+- The initial broad emulated Store run was **183 passed / 4 failed / 6 ignored**,
+  not a full pass. Two tests still expected global Store-open refusal; they were
+  corrected to assert unchanged journal facts and the authoritative per-job
+  effect fence, and pass in the focused rerun. The other two self-exec subprocess
+  tests (abrupt_exit_recovers_committed_work_from_uncheckpointed_wal and
+  separate_process_reopens_committed_acceptance) cannot execute their child
+  binary through this emulator setup. They are unchanged and require native
+  execution. A first corruption-control attempt also hit SQLite's phase/receipt
+  CHECK before the validator; the fixture now supplies a non-null receipt,
+  producing SQLite-legal but semantically mixed P1 phases, and the refusal test
+  passes. No database constraint or runtime assertion was relaxed.
+
+The cross compiler uses a Debian glibc 2.36 sysroot, not the SLES/cargo-libc
+2.22 runtime, and unit execution is emulated. Native API fault cells (including
+Retiring-source and real batched-create cuts), full store/fs/TLS suites, actual
+SLES gates, performance and independent review remain coordinator/CI work. No
+full-suite, target qualification, release gate or performance result is credited
+from source inspection, these cross builds or the focused emulated controls.

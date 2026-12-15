@@ -247,3 +247,15 @@ crash-cell controls require coordinator execution, both fresh SLES modes and
 independent review. Only the validated merge supersedes the interim R04-2→4
 implementation hold. R04-5/6 remain; RC-06 is Missing and all eight FR gates are
 Open. No L2 disposition/count changes or target qualification are claimed.
+
+
+R17 update (2026-12-15, #160 rebase onto `e104499c`): preserve #159 batching,
+NoCreate diagnostics and writer-lane/snapshot optimizations. Policy-refused chain
+attach now commits positive Receipted facts outside the rolled-back normal-fact
+savepoint; SQL/corruption rolls back the whole transaction. P1 groups are decoded,
+counted, fenced and paged indivisibly (last-member cursor); Prepared children
+never become ownership. Retiring metadata proofs omit producer-leaf observation
+while retaining authority/namespace/local-absence checks. [Controls and limits](DURABLE-ALLOCATION-RECOVERY.md#post-159-review-corrections-and-controls-2026-12-15)
+are authored for coordinator native suites/perf. No L2 count, FR gate or RC-06
+status changes; the interim implementation hold lifts only on validated review
+and merge, and R04-5/6 plus release authorization remain outstanding.

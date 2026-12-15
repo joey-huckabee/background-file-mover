@@ -5,7 +5,7 @@ use mover_fs::LocalClaimLock;
 use mover_fs::allocation::recovery::Probe;
 use mover_store::allocations::{
     AllocationAuthorization, AllocationChild, AllocationKind, AllocationObservation,
-    AllocationPhase, AllocationReceipt, AllocationRecord, allocation_digest,
+    AllocationPhase, AllocationReceipt, AllocationRecord, PendingAllocation, allocation_digest,
 };
 use mover_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -273,36 +273,85 @@ pub fn inspect_pending(config: Config, after: i64, limit: u32) -> Result<()> {
     let rows = state.pending_allocations(after, limit)?;
     instance.validate_reader_database(&config.state_database)?;
     let next_after = if rows.len() == limit as usize {
-        rows.last().map(|r| r.id)
+        rows.last().map(PendingAllocation::last_id)
     } else {
         None
     };
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            serde_json::json!({
-                "allocation_id":row.id,"job_id":row.observation.job_id.to_string(),
-                "kind":format!("{:?}",row.observation.kind),"phase":format!("{:?}",row.phase),
-                "file_index":row.observation.file_index,"attempt":row.observation.attempt,
-                "root_path":row.observation.root_path,"relative_path":row.observation.relative_path,
-                "positive_receipt":row.receipt.is_some(),"fenced":true
-            })
-        })
-        .collect::<Vec<_>>();
+    let member_count = rows
+        .iter()
+        .map(PendingAllocation::member_count)
+        .sum::<usize>();
+    let rows = rows.into_iter().map(inspection_unit).collect::<Vec<_>>();
     println!(
         "{}",
         serde_json::json!({"schema_version":state.summary().schema_version,
         "allocations":rows,"after":after,"next_after":next_after,"page_limit":limit,
+        "member_count":member_count,"group_count":rows.len(),
         "read_only":true,"payload_filesystem_inspected":false,"reconciliation_applied":false})
     );
     Ok(())
+}
+
+fn inspection_unit(unit: PendingAllocation) -> serde_json::Value {
+    match unit {
+        PendingAllocation::Object(row) => serde_json::json!({
+            "allocation_id":row.id,"last_allocation_id":row.id,"member_count":1,
+            "job_id":row.observation.job_id.to_string(),
+            "kind":format!("{:?}",row.observation.kind),"phase":format!("{:?}",row.phase),
+            "file_index":row.observation.file_index,"attempt":row.observation.attempt,
+            "root_path":row.observation.root_path,"relative_path":row.observation.relative_path,
+            "positive_receipt":row.receipt.is_some(),"fenced":true
+        }),
+        PendingAllocation::Chain(chain) => {
+            let first = &chain.plans[0];
+            let members = chain
+                .plans
+                .iter()
+                .map(|plan| {
+                    let parent = match &plan.parent {
+                        mover_store::allocations::chain::ChainParent::Known(object, mode) => {
+                            serde_json::json!({"observed_identity":object.encode(),"mode":mode})
+                        }
+                        mover_store::allocations::chain::ChainParent::Prior(slot) => {
+                            serde_json::json!({"prior_slot":slot,
+                            "prior_allocation_id":chain.plans[*slot].id()})
+                        }
+                    };
+                    serde_json::json!({"allocation_id":plan.id(),"slot":plan.slot,
+                    "kind":format!("{:?}",plan.kind),"file_index":plan.file_index(),
+                    "attempt":plan.attempt,"relative_path":plan.relative_path,
+                    "parent":parent,"positive_receipt":false})
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"allocation_id":first.id(),
+                "last_allocation_id":chain.plans.last().unwrap().id(),
+                "job_id":first.job.to_string(),"kind":"Chain","phase":"Prepared",
+                "codec":"P1","member_count":members.len(),"members":members,
+                "root_path":first.root_path,"positive_receipt":false,"fenced":true})
+        }
+    }
+}
+fn pending_units(store: &Store, job: i64) -> Result<Vec<PendingAllocation>> {
+    let mut after = 0;
+    let mut out = Vec::new();
+    loop {
+        let page = store.pending_allocations_for_job(job, after, 64)?;
+        let complete = page.len() < 64;
+        if let Some(last) = page.last() {
+            after = last.last_id();
+        }
+        out.extend(page);
+        if complete {
+            return Ok(out);
+        }
+    }
 }
 
 fn pending_job(store: &Store, job: i64) -> Result<Vec<AllocationRecord>> {
     let mut after = 0;
     let mut out = Vec::new();
     loop {
-        let page = store.pending_allocations_for_job(job, after, 64)?;
+        let page = store.pending_allocation_objects_for_job(job, after, 64)?;
         let complete = page.len() < 64;
         if let Some(last) = page.last() {
             after = last.id
@@ -376,6 +425,32 @@ fn reconcile_job(
     source: &LocalClaimLock,
     stop: &AtomicBool,
 ) -> Result<()> {
+    let units = pending_units(store, job)?;
+    if units
+        .iter()
+        .any(|unit| matches!(unit, PendingAllocation::Chain(_)))
+    {
+        // P1 parent identities have not been positively receipted. Names of
+        // planned children are not ownership; neither empty nor populated
+        // groups are decomposed into invented O1 descriptors or replayed.
+        // In particular, our own partially created child names do not cause a
+        // startup corruption/global refusal: preserve and fence the whole job.
+        for unit in &units {
+            store.mark_pending_allocation_fence(
+                unit,
+                "Prepared chain has no durable ownership receipts",
+                crate::now(),
+            )?;
+            eprintln!(
+                "Allocation group fenced: first={} last={} job={} members={}",
+                unit.first_id(),
+                unit.last_id(),
+                job,
+                unit.member_count()
+            );
+        }
+        return Ok(());
+    }
     let records = pending_job(store, job)?;
     if records.is_empty() {
         return Ok(());

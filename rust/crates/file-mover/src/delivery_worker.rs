@@ -1541,7 +1541,7 @@ pub(crate) fn recover_allocations(
         {
             return Err("manifest allocation recovery receipt changed".into());
         }
-        allocation::save_manifest(store, &next, &mut session.allocations)?;
+        allocation::save_manifest(store, &next, &mut session)?;
     }
     Ok(())
 }

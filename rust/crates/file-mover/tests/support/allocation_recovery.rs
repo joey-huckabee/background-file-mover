@@ -2,7 +2,7 @@
 use super::*;
 use mover_store::allocations::{AllocationPhase, AllocationReceipt};
 
-fn inspect(f: &Fixture, after: &str, limit: &str) -> std::process::Output {
+pub(super) fn inspect(f: &Fixture, after: &str, limit: &str) -> std::process::Output {
     Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap())
         .args(["--inspect-allocations"])
         .arg(f.root.join("config.json"))
@@ -135,7 +135,7 @@ fn cold_source_recovery_repeats_only_absent_creates_or_positive_receipts() {
         if let Some(inode) = inode {
             assert_eq!(attached.receipt.unwrap().object.inode, inode);
         }
-        assert!(store.pending_allocations(0, 64).unwrap().is_empty());
+        assert!(store.pending_allocation_objects(0, 64).unwrap().is_empty());
         assert_eq!(
             std::fs::read(f.root.join("source/current/data")).unwrap(),
             b"producer reused original name"
@@ -338,7 +338,10 @@ fn interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early(
         .unwrap();
         excluded.prepare_workers().unwrap();
         let state = mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
-        assert_eq!(state.pending_allocations(0, 64).unwrap(), vec![record]);
+        assert_eq!(
+            state.pending_allocation_objects(0, 64).unwrap(),
+            vec![record]
+        );
         drop(state);
         drop(excluded);
         f.retire_test_epoch();
@@ -355,6 +358,63 @@ fn interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early(
                 std::fs::read(f.root.join("source/current/data")).unwrap(),
                 b"preserve cold original"
             );
+        }
+    }
+}
+
+#[test]
+fn retiring_claim_metadata_does_not_require_the_original_source_to_still_exist() {
+    if isolation::run(concat!(
+        "allocation_recovery::",
+        "retiring_claim_metadata_does_not_require_the_original_source_to_still_exist"
+    )) {
+        return;
+    }
+    for source in ["missing", "changed"] {
+        for area_state in ["absent", "present", "renamed"] {
+            let mut f = Fixture::new(300);
+            assert_eq!(f.post(&f.input("retiring-source", json!(["data"]))).0, 409);
+            f.stop();
+            f.write("data", b"original not handed off");
+            let receipted = pending(&f, "receipted");
+            let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+            let retiring = store
+                .retire_claim_allocation(&receipted, |_| Ok(()))
+                .unwrap();
+            // Prevent new claims after the metadata-only retirement proof.
+            store.admin_cancel(1, "operator", 1).unwrap();
+            drop(store);
+            let area = f.root.join("source/.file-mover/1-0");
+            let renamed = f.root.join("source/.file-mover/renamed-retiring-area");
+            match area_state {
+                "absent" => std::fs::remove_dir(&area).unwrap(),
+                "renamed" => std::fs::rename(&area, &renamed).unwrap(),
+                _ => (),
+            }
+            let original = f.root.join("source/current/data");
+            if source == "missing" {
+                std::fs::remove_file(&original).unwrap();
+            } else {
+                std::fs::write(&original, b"producer replacement").unwrap();
+            }
+            f.start();
+            f.stop();
+            let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+            assert!(store.claim_intent(1, 0).unwrap().is_none());
+            if area_state == "absent" {
+                assert!(store.claim_allocation(1, 0).unwrap().is_none());
+                assert!(!store.allocation_fenced(1).unwrap());
+            } else {
+                assert_eq!(store.claim_allocation(1, 0).unwrap(), Some(retiring));
+                assert!(store.allocation_fenced(1).unwrap());
+            }
+            assert_eq!(area.exists(), area_state == "present");
+            assert_eq!(renamed.exists(), area_state == "renamed");
+            if source == "changed" {
+                assert_eq!(std::fs::read(&original).unwrap(), b"producer replacement");
+            } else {
+                assert!(!original.exists());
+            }
         }
     }
 }

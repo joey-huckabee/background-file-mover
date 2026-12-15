@@ -682,8 +682,11 @@ fn combined_claim_commit_preserves_refusal_receipts_and_transaction_rollback() {
         }
         assert!(store.claim_intent(1, 0).unwrap().is_none());
         drop(store);
+        let reopened = Store::open(f.db()).unwrap();
+        assert!(reopened.claim_allocation(1, 0).unwrap().is_some());
+        assert!(reopened.claim_intent(1, 0).unwrap().is_none());
         assert!(matches!(
-            Store::open(f.db()),
+            reopened.get_for_effect(1),
             Err(StoreError::AllocationRecoveryRequired)
         ));
     }
@@ -738,8 +741,10 @@ fn combined_claim_commit_cuts_never_expose_a_half_attached_normal_intent() {
         if applied {
             drop(reopened.unwrap());
         } else {
+            let reopened = reopened.unwrap();
+            assert_eq!(reopened.claim_allocation(1, 0).unwrap(), Some(row));
             assert!(matches!(
-                reopened,
+                reopened.get_for_effect(1),
                 Err(StoreError::AllocationRecoveryRequired)
             ));
         }

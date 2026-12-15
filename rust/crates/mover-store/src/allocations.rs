@@ -5,7 +5,9 @@ use super::*;
 pub mod chain;
 mod claims;
 mod pending;
+mod pending_group;
 pub use pending::{AllocationChild, PENDING_PAGE_LIMIT, PendingJobsPage};
+pub use pending_group::PendingAllocation;
 pub(super) mod destination;
 /// Shared canonical envelope; retain the R04-2 name for claim-only transitions.
 pub type AllocationRecord = ClaimAllocation;
@@ -520,6 +522,8 @@ fn validate_selected(c: &Connection, instance: &str, selected: Option<&[i64]>) -
         let auth = AllocationAuthorization::decode(&row.get::<_, String>(7)?)?;
         let raw_observation: String = row.get(8)?;
         if raw_observation.starts_with("P1;") {
+            // Preserve the full per-member group cross-check. In particular,
+            // a later orphan cannot hide behind an earlier valid batch ID.
             chain::validate_pending(c, instance, id)?;
             continue;
         }

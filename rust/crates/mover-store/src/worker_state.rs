@@ -27,6 +27,9 @@ impl Store {
     pub fn claim_start_state(&self, job: i64, index: usize) -> Result<Option<ClaimStartState>> {
         self.call(move |db| {
             let c = &db.connection;
+            if allocations::unresolved(c, job)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
             let Some(job) = load(c, job)? else {
                 return Ok(None);
             };
