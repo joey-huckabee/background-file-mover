@@ -64,8 +64,8 @@ mod output {
     use std::{
         os::unix::net::UnixDatagram,
         sync::{
-            atomic::{AtomicUsize, Ordering},
             OnceLock,
+            atomic::{AtomicUsize, Ordering},
         },
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -115,7 +115,9 @@ mod output {
         started: u64,
         elapsed: Option<u64>,
     ) {
-        let Some(sink) = sink() else { return; };
+        let Some(sink) = sink() else {
+            return;
+        };
         let row = ROWS.fetch_add(1, Ordering::Relaxed);
         if row > LIMIT {
             return;

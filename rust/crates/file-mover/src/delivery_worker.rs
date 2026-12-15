@@ -2,7 +2,7 @@
 mod allocation;
 use super::payload::{Assignment, Supervised};
 use mover_core::{ClaimIntent, Handoff, ManifestRecord, ObjectIdentity, Transfer, TransferPhase};
-use mover_fs::{delivery_timing::span, LocalClaimLock};
+use mover_fs::{LocalClaimLock, delivery_timing::span};
 use mover_store::Store;
 use serde::{Deserialize, Serialize};
 use std::{
