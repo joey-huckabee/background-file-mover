@@ -866,7 +866,7 @@ fn chain_records_at(
     chain: &crate::allocations::chain::PreparedChain,
     first_inode: u64,
 ) -> Vec<AllocationRecord> {
-    use crate::allocations::{chain::ChainParent, AllocationPhase};
+    use crate::allocations::{AllocationPhase, chain::ChainParent};
     let mut result: Vec<AllocationRecord> = Vec::new();
     for p in &chain.plans {
         let (parent, mode) = match &p.parent {
@@ -1091,9 +1091,11 @@ fn destination_chain_no_create_is_exact_and_keeps_sequence_consumed() {
         .unwrap();
     let mut wrong = chain.clone();
     wrong.authorization.worker_epoch = "wrong".into();
-    assert!(store
-        .retire_destination_chain_no_create(&wrong, checkpoint)
-        .is_err());
+    assert!(
+        store
+            .retire_destination_chain_no_create(&wrong, checkpoint)
+            .is_err()
+    );
     assert_whole_chain_prepared(&store);
     let maximum = chain.plans.last().unwrap().id();
     store
@@ -1274,9 +1276,11 @@ fn destination_chain_manifest_resolution_rolls_back_with_normal_fact() {
     let error = store
         .save_destination_chain_manifest(&m, &chain_records_at(&chain, 40), checkpoint)
         .expect_err("normal manifest write must roll back resolved chain");
-    assert!(error
-        .to_string()
-        .contains("injected manifest chain rollback"));
+    assert!(
+        error
+            .to_string()
+            .contains("injected manifest chain rollback")
+    );
     assert_eq!(store.manifest(1).unwrap().unwrap().phase, 0);
     store
         .call(|db| {

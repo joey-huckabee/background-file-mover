@@ -1,8 +1,8 @@
 //! Bounded rendezvous on the inherited delivery channel. No child SQLite access.
 use super::*;
-mod chain;
+pub(super) mod chain;
 use mover_fs::delivery_timing::span;
-use mover_store::allocations::chain::{ChainParent, ChainPlan, PreparedChain, CHAIN_LIMIT};
+use mover_store::allocations::chain::{CHAIN_LIMIT, ChainParent, ChainPlan, PreparedChain};
 use mover_store::allocations::{
     AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
     AllocationReceipt, AllocationRecord,
@@ -474,11 +474,7 @@ fn store_error(error: mover_store::StoreError) -> Box<dyn std::error::Error> {
         Box::new(error)
     }
 }
-pub(super) fn save_transfer(
-    store: &Store,
-    t: &Transfer,
-    session: &mut Session,
-) -> Result<()> {
+pub(super) fn save_transfer(store: &Store, t: &Transfer, session: &mut Session) -> Result<()> {
     let records = std::mem::take(&mut session.allocations);
     let _timing = span(
         "allocation_transfer_attach",
@@ -785,7 +781,11 @@ mod tests {
             let error = sink
                 .exchange(Event::ChainNoCreate { batch: 1 })
                 .expect_err("ordinary path must not accept a chain acknowledgement");
-            assert!(error.to_string().contains("unexpected deferred acknowledgement"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("unexpected deferred acknowledgement")
+            );
             server.join().unwrap();
         }
     }

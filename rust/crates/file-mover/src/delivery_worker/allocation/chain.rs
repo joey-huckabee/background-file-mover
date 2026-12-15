@@ -1,6 +1,6 @@
 //! One durable chain permission, buffered positive outcomes, one atomic attach.
 use super::*;
-pub(super) struct ChildChain {
+pub(crate) struct ChildChain {
     prepared: PreparedChain,
     completed: Vec<AllocationRecord>,
 }
