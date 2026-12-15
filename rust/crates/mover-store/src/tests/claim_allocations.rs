@@ -527,3 +527,218 @@ fn claim_allocation_attach_preserves_cancel_and_capacity_refusals() {
         assert!(store.claim_intent(obs.job_id, 0).unwrap().is_none());
     }
 }
+
+fn allocation_receipt(record: &ClaimAllocation) -> AllocationReceipt {
+    let mut object = record.observation.namespace.clone();
+    object.inode = 20;
+    AllocationReceipt {
+        allocation_id: record.id,
+        descriptor_sha256: allocation_digest(&record.authorization, &record.observation).unwrap(),
+        object,
+        mode: 0o700,
+        synced: true,
+    }
+}
+fn commands(store: &Store) -> usize {
+    store
+        .call(|_| Ok(OWNER_COMMANDS.with(std::cell::Cell::get)))
+        .unwrap()
+}
+fn claim_turn_sample(combined: bool, checked: bool, retry: bool) -> (usize, Duration) {
+    use crate::allocations::ClaimAttachOutcome;
+    let (_f, store, auth, obs) = setup();
+    let start = commands(&store);
+    let clock = std::time::Instant::now();
+    if combined {
+        let snapshot = store.claim_start_state(1, 0).unwrap().unwrap();
+        assert!(snapshot.claim.is_none() && !snapshot.allocation_exists);
+    } else {
+        // The exact pre-optimization owner-call sequence in claim_file.
+        store.get(1).unwrap().unwrap();
+        if checked {
+            assert!(store.claim_intent(1, 0).unwrap().is_none());
+        }
+        assert!(store.claim_intent(1, 0).unwrap().is_none());
+        assert!(store.claim_allocation(1, 0).unwrap().is_none());
+        if retry {
+            assert!(store.claim_admissible(1, || 0).unwrap());
+        }
+    }
+    let prepared = store
+        .prepare_claim_allocation(auth, obs, retry, || 0, checkpoint)
+        .unwrap()
+        .unwrap();
+    let proof = allocation_receipt(&prepared);
+    let intent = if combined {
+        let result = store
+            .receipt_and_attach_claim_allocation(&prepared, proof, retry, || 0, checkpoint)
+            .unwrap();
+        assert_eq!(result.outcome, ClaimAttachOutcome::Attached);
+        assert_eq!(result.record.phase, AllocationPhase::Attached);
+        result.record.intent().unwrap()
+    } else {
+        let receipt = store
+            .receipt_claim_allocation(&prepared, proof, checkpoint)
+            .unwrap();
+        assert!(
+            store
+                .attach_claim_allocation(&receipt, retry, || 0, checkpoint)
+                .unwrap()
+        );
+        let intent = receipt.intent().unwrap();
+        assert_eq!(
+            store.claim_intent(1, 0).unwrap(),
+            Some((intent.clone(), false))
+        );
+        intent
+    };
+    store.finish_claim(&intent).unwrap();
+    let elapsed = clock.elapsed();
+    let count = commands(&store) - start - 1; // Exclude the trailing counter read.
+    assert_eq!(store.claim_intent(1, 0).unwrap(), Some((intent, true)));
+    (count, elapsed)
+}
+#[test]
+fn fresh_claim_writer_turn_budget_is_four_without_redundant_admission_or_lookup() {
+    for checked in [false, true] {
+        for retry in [false, true] {
+            let (before, _) = claim_turn_sample(false, checked, retry);
+            let (after, _) = claim_turn_sample(true, checked, retry);
+            assert_eq!(before, 8 + usize::from(checked) + usize::from(retry));
+            assert_eq!(after, 4);
+        }
+    }
+}
+#[test]
+#[ignore = "store-only command/timing microbenchmark; coordinator runs with gate SQLite flags"]
+fn allocation_writer_commands_per_file_benchmark() {
+    for combined in [false, true] {
+        let mut count = 0;
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..16 {
+            let sample = claim_turn_sample(combined, false, true);
+            count += sample.0;
+            elapsed += sample.1;
+        }
+        eprintln!(
+            "ALLOCATION_WRITER_CLAIM combined={combined} files=16 commands={count} \
+            commands_per_file={} elapsed_ms={} filesystem_effects=false",
+            count / 16,
+            elapsed.as_millis()
+        );
+        assert_eq!(count, if combined { 64 } else { 144 });
+    }
+}
+#[test]
+fn combined_claim_commit_preserves_refusal_receipts_and_transaction_rollback() {
+    use crate::allocations::ClaimAttachOutcome;
+    for refusal in ["cancel", "deadline", "capacity", "sql"] {
+        let (f, store, auth, obs) = setup();
+        let p = prepared(&store, auth, obs);
+        match refusal {
+            "cancel" => {
+                store.admin_cancel(1, "operator", 1).unwrap();
+            }
+            "deadline" => {
+                store.note_missing(1, 0, 0).unwrap();
+            }
+            "capacity" => store.configure_limits(10, 1).unwrap(),
+            _ => store
+                .call(|db| {
+                    db.connection.execute_batch(
+                        "CREATE TRIGGER fail_fused BEFORE INSERT ON claims \
+                     BEGIN SELECT RAISE(ABORT,'injected fused claim rollback'); END;",
+                    )?;
+                    Ok(())
+                })
+                .unwrap(),
+        }
+        let retry = refusal == "deadline";
+        let result = store.receipt_and_attach_claim_allocation(
+            &p,
+            allocation_receipt(&p),
+            retry,
+            || i64::MAX,
+            checkpoint,
+        );
+        if refusal == "sql" {
+            let error = result.expect_err("injected SQL refusal");
+            assert!(error.to_string().contains("injected fused claim rollback"));
+            assert_eq!(store.claim_allocation(1, 0).unwrap(), Some(p));
+        } else {
+            let result = result.unwrap();
+            let expected = match refusal {
+                "cancel" => ClaimAttachOutcome::Cancelled,
+                "deadline" => ClaimAttachOutcome::Refused,
+                _ => ClaimAttachOutcome::Capacity,
+            };
+            assert_eq!(result.outcome, expected);
+            assert_eq!(result.record.phase, AllocationPhase::Receipted);
+            assert!(result.record.receipt.is_some());
+            assert_eq!(store.claim_allocation(1, 0).unwrap(), Some(result.record));
+        }
+        assert!(store.claim_intent(1, 0).unwrap().is_none());
+        drop(store);
+        assert!(matches!(
+            Store::open(f.db()),
+            Err(StoreError::AllocationRecoveryRequired)
+        ));
+    }
+}
+
+fn combined_before_commit(stage: &'static str) -> std::io::Result<()> {
+    if stage == "claim_allocation_attach_before_commit" {
+        return Err(std::io::Error::other("injected combined before COMMIT"));
+    }
+    Ok(())
+}
+fn combined_after_commit(stage: &'static str) -> std::io::Result<()> {
+    if stage == "claim_allocation_receipt_after_commit" {
+        return Err(std::io::Error::other("injected combined after COMMIT"));
+    }
+    Ok(())
+}
+#[test]
+fn combined_claim_commit_cuts_never_expose_a_half_attached_normal_intent() {
+    use crate::allocations::AllocationCheckpoint;
+    for (point, applied, text) in [
+        (
+            combined_before_commit as AllocationCheckpoint,
+            false,
+            "injected combined before COMMIT",
+        ),
+        (
+            combined_after_commit as AllocationCheckpoint,
+            true,
+            "injected combined after COMMIT",
+        ),
+    ] {
+        let (f, store, auth, obs) = setup();
+        let p = prepared(&store, auth, obs);
+        let error = store
+            .receipt_and_attach_claim_allocation(&p, allocation_receipt(&p), false, || 0, point)
+            .expect_err("injected combined commit boundary");
+        assert!(error.to_string().contains(text));
+        let row = store.claim_allocation(1, 0).unwrap().unwrap();
+        assert_eq!(
+            row.phase,
+            if applied {
+                AllocationPhase::Attached
+            } else {
+                AllocationPhase::Prepared
+            }
+        );
+        assert_eq!(row.receipt.is_some(), applied);
+        assert_eq!(store.claim_intent(1, 0).unwrap().is_some(), applied);
+        drop(store);
+        let reopened = Store::open(f.db());
+        if applied {
+            drop(reopened.unwrap());
+        } else {
+            assert!(matches!(
+                reopened,
+                Err(StoreError::AllocationRecoveryRequired)
+            ));
+        }
+    }
+}

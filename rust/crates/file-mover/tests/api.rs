@@ -1,3 +1,6 @@
+#[path = "support/destination_allocations.rs"]
+mod destination_allocations;
+
 #[path = "support/claim_allocations.rs"]
 mod claim_allocations;
 
@@ -26,6 +29,8 @@ mod account_tests;
 mod load_diagnostics;
 #[path = "support/producer_clients.rs"]
 mod producer_clients;
+#[path = "support/stop_diagnostics.rs"]
+mod stop_diagnostics;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -174,10 +179,31 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             let mut log = String::new();
             stderr.read_to_string(&mut log).unwrap();
             let errno = 5;
-            assert!(log.contains(&format!("{fault} errno={errno};")), "{log}");
-            assert!(log.contains("preserve source/state"), "{log}");
-            assert!(!log.contains("private recording contents"));
-            assert!(!log.contains(f.root.to_str().unwrap()));
+            assert!(
+                log.contains(&format!("{fault} errno={errno};")),
+                "{fault}: missing native error diagnostic: {log}"
+            );
+            assert!(log.contains("preserve source/state"), "{fault}: {log}");
+            assert!(!log.contains("private recording contents"), "{fault}");
+            assert!(!log.contains(f.root.to_str().unwrap()), "{fault}");
+            if !recoverable {
+                // R04-3 journals every exclusive destination create. Until R04-4,
+                // an uncertain allocation now fences startup, not just retry.
+                assert!(
+                    refused_start(&f.root.join("config.json"))
+                        .contains("AllocationRecoveryRequired")
+                );
+                assert_eq!(committed.exists(), committed_name);
+                assert_eq!(
+                    std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+                    b"private recording contents"
+                );
+                assert_eq!(
+                    std::fs::read(f.root.join("source/current/data")).unwrap(),
+                    b"producer reused path"
+                );
+                continue;
+            }
             // Removing the fixture fault does not itself clear review.
             f.start();
             assert_eq!(status(&f, "1").1, reviewed);
@@ -190,11 +216,6 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
                 std::fs::read(f.root.join("source/current/data")).unwrap(),
                 b"producer reused path"
             );
-            if !recoverable {
-                // Existing exclusive-allocation refusal survives restart; no repair here.
-                f.stop();
-                continue;
-            }
             assert_eq!(resume(&f, "1", &resume_body(0)).0, 200);
             assert_eq!(
                 resume(&f, "1", &resume_body(0)).1["details"]["replay"],
@@ -2649,32 +2670,50 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    #[track_caller]
     fn stop(&mut self) {
         let mut child = self.child.take().unwrap();
+        let requested = if NEXT.load(Ordering::Relaxed).is_multiple_of(2) {
+            "-INT"
+        } else {
+            "-TERM"
+        };
+        let sent = Command::new("/bin/kill")
+            .args([requested, &child.id().to_string()])
+            .status()
+            .unwrap();
         assert!(
-            Command::new("/bin/kill")
-                .args([
-                    if NEXT.load(Ordering::Relaxed).is_multiple_of(2) {
-                        "-INT"
-                    } else {
-                        "-TERM"
-                    },
-                    &child.id().to_string()
-                ])
-                .status()
-                .unwrap()
-                .success()
+            sent.success(),
+            "signal sender failed: pid={} requested={requested} status={sent}",
+            child.id()
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
+                assert!(
+                    status.success(),
+                    "{}",
+                    stop_diagnostics::failure(
+                        &mut child,
+                        requested,
+                        status,
+                        self.diagnostics.as_deref()
+                    )
+                );
                 break;
             }
             if Instant::now() >= deadline {
                 child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("graceful shutdown timeout");
+                let status = child.wait().unwrap();
+                panic!(
+                    "graceful shutdown timeout: {}",
+                    stop_diagnostics::failure(
+                        &mut child,
+                        requested,
+                        status,
+                        self.diagnostics.as_deref()
+                    )
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -7683,6 +7722,7 @@ fn retries_respect_deadlines_cancellation_and_reset() {
 /// Real loopback service/claim-thread load, without qualification-only hooks.
 mod sustained_sender_load {
     use super::*;
+    use load_diagnostics::LoadPhase;
     use std::{
         collections::BTreeSet,
         os::unix::fs::MetadataExt,
@@ -7949,6 +7989,13 @@ mod sustained_sender_load {
         let finish_load = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let load_until = started + LOAD;
+        let _load_window = diagnostics.load_window(
+            started,
+            load_until,
+            first_missing,
+            Duration::from_secs(1),
+            logging_level == "off",
+        );
         // Handoff must be observed before load_until. Keep producers alive
         // beyond the latest possible confirmation deadline; finish_load ends
         // them once the load window and all confirmations have completed.
@@ -8062,6 +8109,7 @@ mod sustained_sender_load {
                 }));
             }
             released.store(true, Ordering::Release);
+            diagnostics.load_event(LoadPhase::SendersReleased, Instant::now(), None, None);
             let mut confirmation_sender = Sender {
                 address,
                 finish_by: sender_until,
@@ -8079,6 +8127,8 @@ mod sustained_sender_load {
             let mut late_claim = None;
             let mut late_age = None;
             let mut claimed_files = 0;
+            let mut claimed_seen = [[false; LATE_FILES]; LATE_JOBS];
+            let mut last_probe_seen = [[None; LATE_FILES]; LATE_JOBS];
             let mut last_claim_progress = None;
             let (mut health_count, mut health_max) = (0_u64, Duration::ZERO);
             let mut next_thread_sample = started;
@@ -8104,12 +8154,25 @@ mod sustained_sender_load {
                 if written.is_none() && started.elapsed() >= Duration::from_secs(2) {
                     // Conservative clock: includes writing every late file.
                     written = Some(Instant::now());
-                    for (_, input) in &expected {
-                        for name in input["files"].as_array().unwrap() {
+                    diagnostics.load_event(LoadPhase::LateWriteStarted, Instant::now(), None, None);
+                    for (id, input) in &expected {
+                        for (file, name) in input["files"].as_array().unwrap().iter().enumerate() {
                             let name = name.as_str().unwrap();
                             f.write(name, name.as_bytes());
+                            diagnostics.load_event(
+                                LoadPhase::LateFileWritten,
+                                Instant::now(),
+                                Some(id.parse().unwrap()),
+                                Some(file),
+                            );
                         }
                     }
+                    diagnostics.load_event(
+                        LoadPhase::LateWriteFinished,
+                        Instant::now(),
+                        None,
+                        None,
+                    );
                 }
                 if written.is_some() && late_age.is_none() {
                     let age = first_missing.elapsed();
@@ -8120,8 +8183,8 @@ mod sustained_sender_load {
                     // remove these freshly written source names. Fail on
                     // lookup errors rather than mistaking them for claims.
                     let mut claimed = 0;
-                    for (_, input) in &expected {
-                        for name in input["files"].as_array().unwrap() {
+                    for (job, (id, input)) in expected.iter().enumerate() {
+                        for (file, name) in input["files"].as_array().unwrap().iter().enumerate() {
                             if !f
                                 .root
                                 .join("source/current")
@@ -8130,6 +8193,15 @@ mod sustained_sender_load {
                                 .unwrap()
                             {
                                 claimed += 1;
+                                if !claimed_seen[job][file] {
+                                    claimed_seen[job][file] = true;
+                                    diagnostics.load_event(
+                                        LoadPhase::SourceClaimObserved,
+                                        Instant::now(),
+                                        Some(id.parse().unwrap()),
+                                        Some(file),
+                                    );
+                                }
                             }
                         }
                     }
@@ -8167,7 +8239,35 @@ mod sustained_sender_load {
                             }
                             assert_eq!(code, 200, "{body}");
                             assert_ne!(body["details"]["condition"], "ReviewRequired", "{body}");
+                            if let Some(missing) = body["details"]["missing"].as_array() {
+                                for row in missing.iter().take(LATE_FILES) {
+                                    let file = row["file_id"]
+                                        .as_str()
+                                        .and_then(|id| id.parse::<usize>().ok());
+                                    let Some(file) = file.filter(|i| *i < LATE_FILES) else {
+                                        continue;
+                                    };
+                                    let seen = row["last_seen_at"].as_i64();
+                                    if seen != last_probe_seen[index][file] {
+                                        last_probe_seen[index][file] = seen;
+                                        diagnostics.load_event(
+                                            LoadPhase::ProbeStateChangeObserved,
+                                            Instant::now(),
+                                            Some(id.parse().unwrap()),
+                                            Some(file),
+                                        );
+                                    }
+                                }
+                            }
                             observed[index] = handed_off(&body);
+                            if observed[index] {
+                                diagnostics.load_event(
+                                    LoadPhase::HandoffObserved,
+                                    Instant::now(),
+                                    Some(id.parse().unwrap()),
+                                    None,
+                                );
+                            }
                         }
                     }
                     if late_claim.is_none() && observed.iter().all(|ready| *ready) {
@@ -8232,6 +8332,10 @@ mod sustained_sender_load {
                 );
                 health_count += 1;
                 std::thread::sleep(Duration::from_millis(100));
+            }
+            diagnostics.load_event(LoadPhase::WindowExit, Instant::now(), None, None);
+            if late_claim.is_none() {
+                diagnostics.load_event(LoadPhase::NoTimerHandoff, Instant::now(), None, None);
             }
             let late_claim = late_claim.expect("no timer-driven late handoff during load");
             // The load window ends after confirmations, never in their

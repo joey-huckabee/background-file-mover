@@ -149,6 +149,46 @@ pub(crate) fn unresolved(c: &Connection, id: i64) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimAttachOutcome {
+    Attached,
+    Refused,
+    Cancelled,
+    Capacity,
+}
+#[derive(Debug)]
+pub struct ClaimAllocationCommit {
+    pub record: ClaimAllocation,
+    pub outcome: ClaimAttachOutcome,
+}
+fn receipt_in(
+    c: &Connection,
+    expected: &ClaimAllocation,
+    receipt: AllocationReceipt,
+) -> Result<ClaimAllocation> {
+    let mut found = exact(c, expected)?;
+    let o = &found.observation;
+    receipt.encode()?;
+    if found.phase != AllocationPhase::Prepared
+        || receipt.allocation_id != found.id
+        || receipt.descriptor_sha256 != allocation_digest(&found.authorization, o)?
+        || receipt.mode != 0o700
+        || receipt.object.device != o.root.device
+        || receipt.object.uid != o.root.uid
+        || [&o.root, &o.parent, &o.namespace]
+            .iter()
+            .any(|v| v.inode == receipt.object.inode)
+    {
+        return corrupt();
+    }
+    c.execute(
+        "UPDATE allocation_intents SET phase=1,receipt=?2 WHERE allocation_id=?1",
+        params![found.id, receipt.encode()?],
+    )?;
+    found.phase = AllocationPhase::Receipted;
+    found.receipt = Some(receipt);
+    Ok(found)
+}
 impl Store {
     pub fn claim_allocation(&self, job: i64, index: usize) -> Result<Option<ClaimAllocation>> {
         self.call(move |db| read(&db.connection, job, index))
@@ -240,31 +280,82 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut found = exact(&tx, &expected)?;
-            let o = &found.observation;
-            receipt.encode()?;
-            if found.phase != AllocationPhase::Prepared
-                || receipt.allocation_id != found.id
-                || receipt.descriptor_sha256 != allocation_digest(&found.authorization, o)?
-                || receipt.mode != 0o700
-                || receipt.object.device != o.root.device
-                || receipt.object.uid != o.root.uid
-                || [&o.root, &o.parent, &o.namespace]
-                    .iter()
-                    .any(|v| v.inode == receipt.object.inode)
-            {
-                return Err(StoreError::CorruptState);
-            }
-            tx.execute(
-                "UPDATE allocation_intents SET phase=1,receipt=?2 WHERE allocation_id=?1",
-                params![found.id, receipt.encode()?],
-            )?;
+            let found = receipt_in(&tx, &expected, receipt)?;
             checkpoint("claim_allocation_receipt_before_commit")?;
             tx.commit()?;
             checkpoint("claim_allocation_receipt_after_commit")?;
-            found.phase = AllocationPhase::Receipted;
-            found.receipt = Some(receipt);
             Ok(found)
+        })
+    }
+    /// One owner command/COMMIT on success: receipt and normal intent become
+    /// durable together, before Apply can use the area. Refusal commits only
+    /// Receipted, so the original identity-checked Retiring path still applies.
+    pub fn receipt_and_attach_claim_allocation(
+        &self,
+        expected: &ClaimAllocation,
+        receipt: AllocationReceipt,
+        retry: bool,
+        clock: impl FnOnce() -> i64 + Send + 'static,
+        checkpoint: AllocationCheckpoint,
+    ) -> Result<ClaimAllocationCommit> {
+        let expected = expected.clone();
+        self.call(move |db| {
+            let mut tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut record = receipt_in(&tx, &expected, receipt)?;
+            authority(&tx, &record.authorization, &record.observation)?;
+            checkpoint("claim_allocation_receipt_before_commit")?;
+            let mut outcome = if retry {
+                let now = clock();
+                if now < 0 {
+                    return Err(StoreError::InvalidContext);
+                }
+                if missing_retry::admissible(&tx, record.observation.job_id, now)? {
+                    ClaimAttachOutcome::Attached
+                } else {
+                    ClaimAttachOutcome::Refused
+                }
+            } else if cancellations::requested(&tx, record.observation.job_id)? {
+                ClaimAttachOutcome::Cancelled
+            } else {
+                ClaimAttachOutcome::Attached
+            };
+            if outcome == ClaimAttachOutcome::Attached {
+                let mut attach = tx.savepoint()?;
+                attach.execute(
+                    "UPDATE allocation_intents SET phase=2 WHERE allocation_id=?1",
+                    [record.id],
+                )?;
+                match begin_claim_in(&attach, &record.intent()?, None, db.limits) {
+                    Ok(true) => {
+                        attach.commit()?;
+                        record.phase = AllocationPhase::Attached;
+                    }
+                    Err(error @ (StoreError::AdmissionFull | StoreError::Cancelled)) => {
+                        // Roll back only the attempted normal intent. The
+                        // positive allocation receipt must survive refusal.
+                        attach.rollback()?;
+                        attach.commit()?;
+                        outcome = if matches!(error, StoreError::Cancelled) {
+                            ClaimAttachOutcome::Cancelled
+                        } else {
+                            ClaimAttachOutcome::Capacity
+                        };
+                    }
+                    Ok(false) => return corrupt(),
+                    Err(error) => return Err(error),
+                }
+            }
+            if outcome == ClaimAttachOutcome::Attached {
+                checkpoint("claim_allocation_attach_before_commit")?;
+            }
+            tx.commit()?;
+            checkpoint("claim_allocation_receipt_after_commit")?;
+            if outcome == ClaimAttachOutcome::Attached {
+                checkpoint("claim_allocation_attach_after_commit")?;
+            }
+            Ok(ClaimAllocationCommit { record, outcome })
         })
     }
     /// Atomic normal custody + Attached. Admission refusal leaves Receipted intact.

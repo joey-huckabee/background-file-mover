@@ -147,3 +147,88 @@ modes and review are pending. The other allocation classes, reconciliation,
 operator acknowledgement and exact-artifact ledger remain R04-3…6. RC-06 stays
 Missing for the complete four-class deliverable; no L2 disposition/count changes
 and no FR closure are claimed.
+
+
+## R17: R04-3 destination classes (2026-12-14)
+
+[R04-2](DURABLE-CLAIM-ALLOCATION.md) is merged as #158; its coordinator results
+are predecessor evidence only. [R04-3](DURABLE-DELIVERY-ALLOCATION.md) authors
+per-object destination allocation events, serialized writer transitions and
+normal-fact/receipt attachment for recording/layout, payload and manifest staging.
+The authored controls include 48 local death cuts across all directory roles and
+file classes, rollback, collision/symlink refusal, sync failure, parallel nested
+files and restart/replay. Execution, fresh SLES modes and independent review are
+pending; these are not qualified cells or an RC-06 closure. R04-4 reconciliation,
+R04-5 operator acknowledgement and R04-6 exact-artifact/target evidence remain.
+Pending rows still fence startup, and the no-release/deployment interim rule
+remains. No L2 disposition/count or FR gate is changed by this ledger entry.
+
+R04-3 writer-contention correction (PR #159, execution pending): the serialized
+claim dispatcher now uses reserved, alternating SQLite-owner access alongside
+ordinary delivery/admin commands. The authored actual-owner regression fills the
+ordinary lane, verifies claim admission/order and ordinary progress with real
+commits. See [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending).
+No requirement disposition or release gate changes; full-suite/load repeats,
+SLES modes and review remain required.
+
+
+R04-3 NoCreate correction (PR #159, execution pending): explicit authenticated
+no-create outcomes retire only the exact Prepared destination row; foreign
+content and consumed IDs stay intact. Pre-syscall/EEXIST proof is distinct from
+lost/ambiguous/post-create outcomes, which remain fenced. The added store/API/TLS
+controls and CI failure provenance are recorded in
+[DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#definite-nocreate-correction-pr-159-execution-pending).
+This does not deliver R04-4 or change any L2/FR/RC disposition.
+
+
+R04-3 throughput correction (2026-12-15, execution pending): coordinator's
+post-claim-lane sustained tally is 2/9 failures versus baseline 0/6. The authored
+fresh-claim owner budget is reduced from 8–10 turns to four, with positive receipt
+and normal attachment in one commit; refusals keep Receipted and Retiring rules.
+Delivery state/proof reads are batched; only Attached directory proofs can skip
+redundant Existing exchanges after fresh inode/mode/scope checks. New-directory
+pre-effect/receipt barriers remain. Store command-count/microbenchmark, rollback,
+ack-loss, cache refusal and updated crash controls are described in
+[DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending).
+Runtime success, fresh SLES modes and independent review remain pending. No L2,
+FR or RC disposition, R04-4 scope or release authorization is changed.
+
+
+R17 update (2026-12-15, #159 review correction): destination EEXIST authorizes
+NoCreate only after a successful non-NFS parent-FD filesystem-type check. NFS
+EEXIST/unknown type remains Prepared/fenced; pre-syscall NoCreate remains valid.
+See [the controls and #160 rebase obligation](DURABLE-DELIVERY-ALLOCATION.md#non-nfs-only-eexist-proof-review-correction-2026-12-15).
+This records a guard correction, not qualification or a trace-status change.
+
+
+R17 update (2026-12-15, #159 signal-stop investigation): record coordinator's
+`3febffd9` three full-run sustained passes, Store command microbenchmarks and the
+new load-only destination-fence signal-stop failure separately. Test-only bounded
+stop diagnostics preserve exit-0 assertions and deadlines; root cause remains
+unresolved. See [the current evidence](DURABLE-DELIVERY-ALLOCATION.md#writer-batching-results-and-signal-stop-investigation-2026-12-15).
+No release/trace status changes.
+
+
+R17 update (2026-12-15, #159 nested latency): record the `629077d3` source-space
+nested/empty delivery commitment miss separately from the signal-stop finding.
+Add a main-equivalent Store command control and actual-main/candidate alone
+latency measurement; retain parent-receipt-before-child durability and the 10 s
+assertion. [Measurement/evidence status](DURABLE-DELIVERY-ALLOCATION.md#nested-delivery-residual-latency-controls-not-a-relaxed-bound-2026-12-15)
+is pending, with no gate/status closure.
+
+
+R17 update (2026-12-15, #159 nested profile): record alternating actual-main/
+candidate release measurements (+977.5 ms mean post-202 latency). Add opt-in
+qualification-only nonblocking timing telemetry and a bounded test collector/
+analyzer; no custody barrier, timeout, product setting or gate status changes.
+[Attribution remains pending](DURABLE-DELIVERY-ALLOCATION.md#measured-nested-delivery-regression-and-phase-profiling-2026-12-15),
+not fixed by assertion or accepted as an inherent-cost exemption.
+
+
+R17 update (2026-12-15, #159 chain batching): coordinator profile attributes the
+nested delivery increment to seven prepare plus seven receipt owner commits.
+Implement bounded complete-chain prepare and atomic receipt+normal attach;
+intermediate acks are non-durable and interrupted chains remain Prepared/fenced.
+[Protocol amendment, commit budgets, crash controls and pending run commands](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15)
+record 17→6 setup commits for the nested fixture, without claiming after latency.
+No trace/release status changes; #160 must preserve P1 group fences on rebase.

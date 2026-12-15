@@ -1,4 +1,4 @@
-//! R04-1 uses SQL only to construct journal fixtures: no product allocation API yet.
+//! R04-1 SQL corruption/compatibility fixtures; runtime transitions have separate controls.
 use super::*;
 use crate::allocations::{
     AllocationAuthorization, AllocationKind, AllocationObservation, AllocationReceipt,

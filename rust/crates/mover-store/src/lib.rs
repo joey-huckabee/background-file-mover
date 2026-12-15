@@ -23,11 +23,15 @@ mod deletions;
 pub mod liveness;
 mod private_leftovers;
 mod source_cleanups;
+mod worker_state;
 pub use deletions::{
     DeleteKind, DeleteTarget, DeletionScope, DeletionStart, DeletionView, DestinationWork,
 };
 pub use private_leftovers::{PRIVATE_LEFTOVERS, PrivateLeftover};
 pub use source_cleanups::{CleanupWork, SourceCleanupView, backoff_seconds};
+pub use worker_state::{
+    ClaimStartState, DeliveryFileState, KNOWN_DIRECTORY_LIMIT, KnownAllocationDirectory,
+};
 mod pre_effect_retry;
 pub use pre_effect_retry::retry_pre_effect;
 mod problems;
@@ -49,10 +53,12 @@ mod operators;
 pub mod read;
 mod retention;
 mod source_ownership;
+mod writer_queue;
 pub use missing_resets::{MissingResetAudit, MissingResetReceipt, MissingResetRequest};
 pub use operators::{ResumeAudit, ResumeReceipt, ResumeRequest};
 pub use retention::RetentionSnapshot;
 pub use source_ownership::SourceOwnership;
+pub use writer_queue::ClaimTurn;
 
 const APPLICATION_ID: i64 = 0x42464d52;
 pub const SCHEMA_VERSION: i64 = 19;
@@ -323,7 +329,7 @@ fn status_in(tx: &rusqlite::Transaction<'_>, job_id: i64) -> Result<Option<JobSt
 /// Dedicated connection owner. Queue capacity bounds admitted commands, not
 /// external request allocation. Never call blocking methods on Tokio's executor.
 pub struct Store {
-    commands: mpsc::SyncSender<Command>,
+    commands: writer_queue::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
     listener: ChangeListener,
     hints: Arc<std::sync::atomic::AtomicUsize>,
@@ -493,8 +499,14 @@ impl Store {
     pub fn set_change_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(listener));
     }
+    /// Reserve fair SQLite-owner access for the serialized runtime claim loop.
+    /// All calls on this thread use the claim lane until the guard is dropped.
+    /// Do not use from delivery, discovery workers or external request threads.
+    pub fn claim_turn(&self) -> ClaimTurn {
+        ClaimTurn::enter()
+    }
     fn start(path: PathBuf, read_only: bool, history_clear: bool) -> Result<Self> {
-        let (commands, receiver) = mpsc::sync_channel(32);
+        let (commands, mut receiver) = writer_queue::channel();
         let listener: ChangeListener = Arc::new(std::sync::Mutex::new(None));
         let worker_listener = listener.clone();
         let (startup, ready) = mpsc::sync_channel(1);
@@ -518,7 +530,7 @@ impl Store {
                         return;
                     }
                 };
-                while let Ok(command) = liveness::receive(&receiver) {
+                while let Ok(command) = receiver.receive() {
                     liveness::pulse();
                     match command {
                         Command::Run(operation) => {
@@ -834,7 +846,7 @@ impl Store {
 }
 impl Drop for Store {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Stop);
+        let _ = self.commands.send_in(Command::Stop, false);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -1400,12 +1412,33 @@ impl Database {
         })
     }
     fn save_transfer(&mut self, t: &Transfer) -> Result<()> {
+        self.save_transfer_allocations(t, &[])
+    }
+    fn save_transfer_allocations(
+        &mut self,
+        t: &Transfer,
+        records: &[allocations::AllocationRecord],
+    ) -> Result<()> {
+        self.save_transfer_allocations_checked(t, records, None)
+    }
+    fn save_transfer_allocations_checked(
+        &mut self,
+        t: &Transfer,
+        records: &[allocations::AllocationRecord],
+        checkpoint: Option<allocations::AllocationCheckpoint>,
+    ) -> Result<()> {
         // Other files' reservations count; this file's own does not (this save
         // is what it reserved for).
         let pending = self.pending_bytes(Some((t.job_id, t.file_index)));
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let chain = allocations::chain::resolve(&tx, records)?;
+        allocations::destination::guard_transfer(&tx, t, records)?;
+        if !records.is_empty() && cancellations::requested(&tx, t.job_id)? {
+            return Err(StoreError::Cancelled);
+        }
+        allocations::destination::promote(&tx, t.job_id, records, false)?;
         let job = load(&tx, t.job_id)?.ok_or(StoreError::InvalidContext)?;
         validate_transfer(&job, t)?;
         let prior = load_transfer(&tx, t.job_id, t.file_index)?;
@@ -1419,6 +1452,9 @@ impl Database {
         }
         if let Some(p) = &prior {
             if p == t {
+                if !records.is_empty() {
+                    return Err(StoreError::CorruptState);
+                }
                 tx.commit()?;
                 return Ok(());
             }
@@ -1450,13 +1486,41 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO transfers VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(job_id,file_index,attempt) DO UPDATE SET stage_identity=excluded.stage_identity,sha256=excluded.sha256,phase=excluded.phase",params![t.job_id,t.file_index as i64,t.attempt,t.destination_root,t.relative_name,t.root.encode(),t.area.encode(),t.parent.encode(),t.staging_directory.encode(),t.stage.encode(),t.sha256,t.phase as i64])?;
+        allocations::destination::validate_attached(&tx, records)?;
+        if chain && let Some(checkpoint) = checkpoint {
+            checkpoint("destination_chain_attach_before_commit")?;
+        }
         tx.commit()?;
+        if chain && let Some(checkpoint) = checkpoint {
+            checkpoint("destination_chain_attach_after_commit")?;
+        }
         Ok(())
     }
     fn save_manifest(&mut self, m: &ManifestRecord) -> Result<()> {
+        self.save_manifest_allocations(m, &[])
+    }
+    fn save_manifest_allocations(
+        &mut self,
+        m: &ManifestRecord,
+        records: &[allocations::AllocationRecord],
+    ) -> Result<()> {
+        self.save_manifest_allocations_checked(m, records, None)
+    }
+    fn save_manifest_allocations_checked(
+        &mut self,
+        m: &ManifestRecord,
+        records: &[allocations::AllocationRecord],
+        checkpoint: Option<allocations::AllocationCheckpoint>,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let chain = allocations::chain::resolve(&tx, records)?;
+        allocations::destination::guard_manifest(&tx, m, records)?;
+        if !records.is_empty() && cancellations::requested(&tx, m.job_id)? {
+            return Err(StoreError::Cancelled);
+        }
+        allocations::destination::promote(&tx, m.job_id, records, true)?;
         let job = load(&tx, m.job_id)?.ok_or(StoreError::InvalidContext)?;
         if (0..job.recording.submission().files().len())
             .any(|i| job.recording.file_phase(i) != Some(mover_core::FilePhase::Published))
@@ -1466,6 +1530,9 @@ impl Database {
         validate_manifest(m)?;
         if let Some(p) = load_manifest(&tx, m.job_id)? {
             if p == *m {
+                if !records.is_empty() {
+                    return Err(StoreError::CorruptState);
+                }
                 tx.commit()?;
                 return Ok(());
             }
@@ -1487,7 +1554,14 @@ impl Database {
             return Err(StoreError::InvalidContext);
         }
         tx.execute("INSERT INTO manifests VALUES(?1,?2,?3,?4,?5) ON CONFLICT(job_id) DO UPDATE SET phase=excluded.phase,object_identity=excluded.object_identity",params![m.job_id,m.bytes,m.sha256,m.phase,m.object.as_ref().map(ObjectIdentity::encode)])?;
+        allocations::destination::validate_attached(&tx, records)?;
+        if chain && let Some(checkpoint) = checkpoint {
+            checkpoint("destination_chain_attach_before_commit")?;
+        }
         tx.commit()?;
+        if chain && let Some(checkpoint) = checkpoint {
+            checkpoint("destination_chain_attach_after_commit")?;
+        }
         Ok(())
     }
 }

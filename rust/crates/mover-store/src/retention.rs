@@ -46,7 +46,22 @@ fn reserved_bytes_checked(
             .checked_add(u128::from(size))
             .ok_or(StoreError::CorruptState)?;
     }
-    if !destination {
+    if destination {
+        let mut pending = c.prepare(concat!(
+            "SELECT c.source_identity FROM allocation_intents a JOIN claims c ",
+            "ON c.job_id=a.job_id AND c.file_index=a.file_index ",
+            "WHERE a.kind=2 AND a.phase IN (0,1) AND (?1 IS NULL OR a.job_id=?1)"
+        ))?;
+        for row in pending.query_map([id], |r| r.get::<_, String>(0))? {
+            check()?;
+            let size = ObjectIdentity::decode(&row?)
+                .ok_or(StoreError::CorruptState)?
+                .size;
+            total = total
+                .checked_add(u128::from(size))
+                .ok_or(StoreError::CorruptState)?;
+        }
+    } else {
         let mut pending = c.prepare(concat!(
             "SELECT observation FROM allocation_intents WHERE kind=0 AND phase IN (0,1,3) ",
             "AND (?1 IS NULL OR job_id=?1)"

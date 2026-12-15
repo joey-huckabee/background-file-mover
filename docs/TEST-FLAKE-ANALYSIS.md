@@ -494,6 +494,68 @@ SQLite lock error; no such Store pause exists in the inspected source. Test a
 separate disposable second connection holding a write lock beyond 250 ms only
 as an independent SQLITE_BUSY experiment, never against operational state.
 
+## 2026-12-14 same-host API baseline and R04-3 sustained regression
+
+Coordinator-reported local WSL namespace results, four API test threads. The
+valid reruns use per-worktree Cargo target directories. These are local libtest
+observations, not new SLES qualification or an attribution established by
+per-phase runtime timing measurements. No run/artifact IDs were supplied.
+
+| Head / scope | Observed result | Interpretation / remaining limit |
+| --- | --- | --- |
+| Main `8fe7435a`, initial same-host full rerun | **171/172**; background multi-file commit failed; sustained passed. | Preserve this first result; the cumulative background observation has its own entry below. |
+| #159 `b471812e`, full API twice (pre-fix) | Sustained failed **2/2** with `no timer-driven late handoff during load` (api.rs:8252); each full run also had one other timing failure: current-size background commitment (api.rs:4228), or nested empty delivery with source-space sampling (api.rs:5079). | Likely writer-throughput regression under concurrent suite load, not an accepted flake. |
+| #159 `b471812e`, sustained alone | **6/6** passed, about 70 s each. | Isolation did not establish concurrent-suite acceptance. |
+| #159 `5b1be2d1`, full run A (fair claim lane) | FAILED: sustained plus `background_multi_file_delivery_commits_after_202_without_more_requests`. | The first post-fix sustained failure remains valid evidence. |
+| #159 `5b1be2d1`, full run B | **177/177**; sustained passed. | Valid run. |
+| #159 `5b1be2d1`, full run C | **177/177**; sustained passed. | One additional valid run. |
+| #159 `5b1be2d1`, sustained alone | **5/5**, about **59–62 s** (previously roughly 70 s). | Improved isolated duration is not proof of full-suite reliability. |
+| #159 `1ce31068`, full run 1 (test-only timeline) | **179/180**; only background multi-file commit failed; sustained passed. | No writer-policy change from the diagnostic commit. |
+| #159 `1ce31068`, full run 2 | **180/180**; sustained passed. | Valid run. |
+| #159 `1ce31068`, full run 3 | **180/180**; sustained passed. | Valid run. |
+| #159 `1ce31068`, full run 4 | **180/180**; sustained passed. | Sustained **4/4** across this head's full runs. |
+
+Two further attempts were **invalidated by a shared Cargo target directory
+between #159 and main**. Exclude them entirely: they are neither passes nor
+failures. Do not count them as additional attempts supporting a comparison.
+
+Through `1ce31068`, the tally was **pre-fix 2/2; post-claim-lane 1/7;
+baseline main/#157/#158 0/6**. Adding the two `ae09e357` full runs reported
+2026-12-15 gives the current **post-claim-lane 2 failures / 9 valid full runs**:
+`5b1be2d1` A/B/C (one failure, two passes), `1ce31068` (four passes), then
+`ae09e357` (one pass, one failure). Both invalid shared-target attempts stay excluded.
+
+At `5b1be2d1`, mover-store was **160/160**, mover-fs **81/81**; release startup
+**17.03 s**, retry discovery **584 ms**, queued scope **1.72 ms**, accept **80 ms**.
+See the [R04-3 report](DURABLE-DELIVERY-ALLOCATION.md#writer-contention-correction-execution-pending)
+for the repeated FIFO-wait mechanism and fair-writer change. The later full-run
+passes are evidence of improvement; they do not erase the first post-fix failure
+or prove why that failure occurred. No sustained deadline or assertion changes.
+
+**Follow-up, outside #159:** add runtime instrumentation for retry due times,
+discovery-pass times/outcomes and writer queue depths/waits. With logging OFF,
+these values are not exposed by the current service; the diagnostic timeline
+marks them unavailable rather than inventing them. The follow-up is needed for
+attribution of any future sustained failure, not a reason to weaken the test.
+
+## 2026-12-14 main background multi-file commit timing flake
+
+Test: `background_multi_file_delivery_commits_after_202_without_more_requests`.
+Coordinator's same-host main `8fe7435a` full API runs (WSL namespace, four test
+threads, **2026-12-14**) failed this test in **2/4** runs; it **passed alone**.
+The initial reported full-run result was 171/172 with this as its only failure.
+This establishes a **pre-existing main timing flake**, independent of #159's
+new destination journal. Exact Store/fsync/scheduling attribution remains open;
+no additional per-phase trace or artifact ID was provided.
+
+The same test failed alongside sustained in #159 `5b1be2d1` run A and was the
+sole failure in `1ce31068` run 1 (179/180). Keep it separate from the sustained
+regression: baseline sustained had **0/6 failures** in the reported comparison,
+while #159 had repeated pre-fix sustained failures and now two valid post-claim-lane failures.
+A baseline background-commit flake does not explain those sustained failures.
+Preserve the test's 202/commit/custody checks and deadlines; no relaxation or
+new cause is approved by this observation.
+
 ## Validation limits
 
 Read the named bodies and shared helpers, worker epoch/guard acquisition,
@@ -502,3 +564,94 @@ unit helpers and the SLES runner. Relative links and whitespace are checked.
 No local Cargo, timing experiment, fixture generation, installation, process
 kill, product edit or SLES execution was performed. All release restrictions
 and independent review requirements remain in force.
+
+
+## 2026-12-15 R04-3 slow late-claim completion under concurrent suite load
+
+At `ae09e357`, coordinator reports store 163/163, fs 82/82, TLS 39/39
+(admin retry 3/3), startup 16.85 s and retry discovery 554 ms. Full API run 1
+passed 182/182; run 2 missed sustained's complete timer handoff before 45 s.
+The failure-only timeline saw the late files written near +2 s, probe changes
++2.1–5.6 s, and continuing source claims through +44.7 s (roughly 2.4 s spacing).
+This is slow completion, not proof of a lost job or a stopped timer loop.
+The log is retained locally by the coordinator; no artifact/run ID was supplied.
+
+Code comparison against main `8fe7435a` confirms owner-turn amplification from
+the new destination journal, while each source claim still consumed 8–10 separate
+owner turns depending on size/timer checks. The authored optimization reduces
+fresh claims to four turns, fuses receipt/normal attachment, batches delivery
+reads and caches only Attached directory proofs. New-directory durability
+barriers remain. See the [counts, controls and commands](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending).
+Per-command wait/commit latencies under that failed load are not measured; this
+structural reduction is not yet proof that the runtime regression is resolved.
+Three full-suite reruns and the original sustained assertions/deadlines remain
+required. Do not relabel the two failures as accepted baseline noise.
+
+
+## 2026-12-15 destination sync-failure fixture: non-zero signal stop under load
+
+At #159 `3febffd9`, sustained passed **3/3 full API runs**. Run 1 failed only the
+previously observed main background-multi-file timing test; run 2 passed 182/182;
+run 3 failed `destination_allocations::destination_sync_failure_fences_without_copy_and_production_ignores_selectors`
+at the shared fixture's signal-stop `status.success()` assertion. The requested
+signal was SIGINT or SIGTERM; the old failure did not print which, the exit code,
+termination signal or service stderr. At `629077d3` the destination test passed
+**5/5 alone** (~15 s). No run/artifact ID was provided for these local observations.
+
+A pending destination allocation is a custody fence, not by itself a service
+failure. Healthy requested drain should exit 0; a separately recorded lifecycle
+failure remains exit 1, including real persistence failures or worker panics
+encountered during drain. See [the code-path analysis and bounded diagnostics](DURABLE-DELIVERY-ALLOCATION.md#writer-batching-results-and-signal-stop-investigation-2026-12-15).
+The cause is unproven. Preserve the exact success assertion and deadline. New
+test-only diagnostics report requested/observed signals, code and a sanitized
+bounded stderr tail without waiting for EOF from surviving descendants. Do not
+classify the failure as harmless timing noise or change the exit expectation.
+
+
+## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
+
+At `629077d3`, coordinator's full API run 1 passed **183/183**; run 2 missed the
+10 s Committed bound in `enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`.
+The same test failed once at `b471812`; coordinator reports no occurrence on
+main in approximately eight full runs. No run ID or detailed failed-job timing
+was provided. Treat the difference as a possible regression, not a proven flake.
+
+The test delivers a nested `sub/data` and an empty file. The retained directory
+journal adds real prepare/receipt barriers. A same-binary main-equivalent nested
+setup control now exposes **6 main-equivalent vs 14 pre-batching vs 12 current
+owner commands/file**; real-main and candidate end-to-end measurements use the
+same ignored harness test with separate selected service binaries. See [the
+commands, safety limits and pending measurements](DURABLE-DELIVERY-ALLOCATION.md#nested-delivery-residual-latency-controls-not-a-relaxed-bound-2026-12-15).
+The 10 s assertion, polling and original test remain unchanged. Preserve the
+per-parent durability proof; do not infer regression resolution from alone
+measurements or erase these observations because the sustained test now passes.
+
+
+## 2026-12-15 nested alone comparison confirms additional delivery latency
+
+Coordinator compared main `8fe7435a` and #159 `1d93b62e` on the same release host,
+alternating two rounds of three samples. Post-202→Committed means were **2174.5 ms
+main vs 3152.0 ms candidate (+977.5 ms / +45.0%)**; admission+claim was slightly
+faster on the candidate (~1276 vs ~1339 ms). This supports a real delivery latency
+regression, separately from loaded test failure attribution. All raw reported
+samples and qualification-only phase profiling commands are in
+[DURABLE-DELIVERY-ALLOCATION](DURABLE-DELIVERY-ALLOCATION.md#measured-nested-delivery-regression-and-phase-profiling-2026-12-15).
+No phase cause or post-fix residual has been measured yet. Preserve the 10 s
+bound, compare profiler on/off overhead, and use writer/IPC/fsync/phase evidence
+before selecting a fix. Do not classify the additional latency as noise or claim
+it resolved because the sustained test passed three full runs.
+
+
+## 2026-12-15 nested profile: SQLite commit cost and pending chain fix
+
+Coordinator's qualification samples at `743c4000` / fmt `04060938` attribute
+about 1000 ms to seven prepare plus seven receipt owner commits (~70 ms each),
+matching the +977.5 ms same-host nested delivery regression. Object sync cost was
+403 ms; other listed create/postcheck/sync work ~2.5 ms. Profile-on/off samples
+show no material telemetry cost. [Exact values and the batching controls](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15)
+are recorded separately from earlier full-suite failures. The implementation
+reduces the measured layout's allocation/normal-attach budget from 17 to 6
+commits, preserving object fsyncs and whole-Prepared fencing on interruption.
+After latency, loaded API/TLS and sustained-load results are pending; this is not
+an attributed fix for every timing failure or the separate signal-stop symptom.
+No test assertion, retry window or 10 s deadline is relaxed.

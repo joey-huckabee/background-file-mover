@@ -290,3 +290,21 @@ Approved implementation sequence (2026-12-14), separate small PRs from main:
 6. **R04-6:** exact-artifact crash/evidence ledger and operator recovery evidence.
 
 Keep each PR auditable; no RC/FR closure until the entire approved scope has evidence.
+
+
+## Managed delivery chain amendment (2026-12-15, #159)
+
+The coordinator's measured ~70 ms SQLite COMMIT cost and explicit batching
+instruction amend the per-parent receipt-before-dependent-create rule **only**
+for the bounded, fully prepared managed destination graph described in
+[DURABLE-DELIVERY-ALLOCATION](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15).
+One durable permission transaction names every slot and known/prior parent before
+any create. Per-object create/sync/identity checks remain; intermediate receipt
+acks are explicitly non-durable. One final transaction persists the complete
+positive receipt set and normal attachment before copy, manifest write or
+publication. An interruption anywhere between commits leaves the whole batch
+Prepared and fenced, never adoptable/deletable. P1 pending descriptors require
+full-group validation; old O1-only binaries refuse them. SQL schema stays 19.
+The existing per-object protocol remains the bounded fallback and guarded CLI
+path. #160 must incorporate this group refusal on rebase; this amendment does
+not authorize replay, automatic orphan cleanup or release of the interim hold.

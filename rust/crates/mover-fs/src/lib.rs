@@ -174,6 +174,9 @@ pub fn destination_unavailable(path: &str) -> bool {
         Err(ClaimError::Io(Errno::NOENT))
     )
 }
+pub mod allocation;
+pub mod delivery_timing;
+pub use manifest::manifest_step_effect_journaled;
 pub use manifest::publish_manifest_effect;
 pub use manifest::{expected_manifest, manifest_step_effect};
 pub use transfer::transfer_one_with_guard;
@@ -187,7 +190,10 @@ pub use transfer::{
 pub use transfer::{copy_effect, deliver_recording_with_payload, verify_effect};
 pub use transfer::{deliver_recording, deliver_recording_with_guard, prepare_transfer_file};
 pub use transfer::{deliver_recording_with_workers, publish_effect};
-pub use transfer::{prepare_transfer_effect, published_custody_effect, restart_transfer_effect};
+pub use transfer::{
+    prepare_transfer_effect, prepare_transfer_effect_journaled, published_custody_effect,
+    restart_transfer_effect, restart_transfer_effect_journaled,
+};
 
 fn observation(s: &Stat) -> ObjectIdentity {
     ObjectIdentity {
