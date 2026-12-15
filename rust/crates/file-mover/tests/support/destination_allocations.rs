@@ -556,3 +556,60 @@ fn destination_no_create_commit_cuts_preserve_foreign_content_and_unknown_outcom
         }
     }
 }
+
+#[test]
+fn nfs_eexist_policy_fences_but_pre_syscall_no_create_remains_valid() {
+    for before_syscall in [false, true] {
+        let mut f = Fixture::new(300);
+        f.stop();
+        provision_destination(&f);
+        f.write("data", b"owned source");
+        let input = f.input("nfs-eexist-policy", json!(["data"]));
+        let collision = f
+            .root
+            .join("destination")
+            .join(input["recording_id"].as_str().unwrap());
+        std::fs::create_dir(&collision).unwrap();
+        std::fs::set_permissions(&collision, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(collision.join("foreign"), b"preserve foreign").unwrap();
+        let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+        command.env("FILE_MOVER_QUALIFICATION_DESTINATION_NFS_EEXIST", "1");
+        if before_syscall {
+            command.env(
+                "FILE_MOVER_QUALIFICATION_EFFECT_FAULT",
+                "staging_directory_create",
+            );
+        }
+        f.start_command(command);
+        assert_eq!(f.post(&input).0, 202);
+        wait_status(&f, "1", 30, |v| {
+            v["details"]["delivery_retry"]["failures"]
+                .as_u64()
+                .is_some_and(|n| n >= 1)
+        });
+        f.stop();
+        assert_eq!(
+            std::fs::read(collision.join("foreign")).unwrap(),
+            b"preserve foreign"
+        );
+        assert!(!collision.join(".staging").exists());
+        assert_eq!(
+            std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+            b"owned source"
+        );
+        let opened = mover_store::Store::open(f.root.join("state/jobs.sqlite"));
+        if cfg!(feature = "nfs-qualification") && !before_syscall {
+            assert!(matches!(
+                opened,
+                Err(mover_store::StoreError::AllocationRecoveryRequired)
+            ));
+            assert!(
+                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
+            );
+        } else {
+            // Pre-syscall proof works on any filesystem; production ignores
+            // both qualification selectors and uses its real local EEXIST.
+            drop(opened.unwrap());
+        }
+    }
+}

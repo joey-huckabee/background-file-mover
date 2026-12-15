@@ -192,3 +192,10 @@ ack-loss, cache refusal and updated crash controls are described in
 [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending).
 Runtime success, fresh SLES modes and independent review remain pending. No L2,
 FR or RC disposition, R04-4 scope or release authorization is changed.
+
+
+R17 update (2026-12-15, #159 review correction): destination EEXIST authorizes
+NoCreate only after a successful non-NFS parent-FD filesystem-type check. NFS
+EEXIST/unknown type remains Prepared/fenced; pre-syscall NoCreate remains valid.
+See [the controls and #160 rebase obligation](DURABLE-DELIVERY-ALLOCATION.md#non-nfs-only-eexist-proof-review-correction-2026-12-15).
+This records a guard correction, not qualification or a trace-status change.

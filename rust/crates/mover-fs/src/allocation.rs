@@ -11,7 +11,8 @@ pub trait AllocationSink {
         observation: &AllocationObservation,
     ) -> AllocationResult<AllocationRecord>;
     /// Positive child outcome: no create syscall ran, or its exclusive create
-    /// returned EEXIST. Unknown/after-create failures must never call this.
+    /// returned EEXIST on a proven non-NFS parent. Unknown/after-create failures
+    /// and NFS EEXIST must never call this.
     fn no_create(&mut self, record: &AllocationRecord) -> AllocationResult<()>;
     fn receipt(
         &mut self,
@@ -96,7 +97,24 @@ fn path_snapshot(
     )?;
     Ok(chain)
 }
+fn local_eexist(parent: &OwnedFd) -> bool {
+    // NFS MKDIR can succeed, lose its reply, then return EEXIST on replay
+    // after a duplicate-request-cache miss. Neither that nor failed fstatfs
+    // proves non-creation. Inspect the pinned parent, never a pathname.
+    let local = fs::fstatfs(parent).is_ok_and(|s| s.f_type != 0x6969);
+    #[cfg(feature = "nfs-qualification")]
+    if std::env::var("FILE_MOVER_QUALIFICATION_DESTINATION_NFS_EEXIST")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        // Fail-closed policy injection only; never converts NFS to local.
+        return false;
+    }
+    local
+}
 fn exclusive<T>(
+    parent: &OwnedFd,
     sink: &mut dyn AllocationSink,
     record: &AllocationRecord,
     operation: &'static str,
@@ -104,11 +122,11 @@ fn exclusive<T>(
 ) -> AllocationResult<T> {
     let mut no_create = true;
     let result = payload_io::native(operation, || {
-        // Clear BEFORE entering the syscall. Only its definite EEXIST response
-        // restores NoCreate. A failed/lost/ambiguous result is not rollback.
+        // Clear BEFORE entering the syscall. Only non-NFS EEXIST restores
+        // NoCreate. A failed/lost/ambiguous result is not rollback.
         no_create = false;
         let result = call();
-        if matches!(&result, Err(Errno::EXIST)) {
+        if matches!(&result, Err(Errno::EXIST)) && local_eexist(parent) {
             no_create = true;
         }
         result
@@ -214,7 +232,7 @@ pub(super) fn create(
         return Err(error);
     }
     let fd = if directory {
-        exclusive(sink, &prepared, "staging_directory_create", || {
+        exclusive(parent, sink, &prepared, "staging_directory_create", || {
             fs::mkdirat(parent, name, Mode::RWXU)
         })?;
         qualification_pause(allocation_checkpoint(
@@ -229,7 +247,7 @@ pub(super) fn create(
         } else {
             "staging_allocate"
         };
-        let fd = exclusive(sink, &prepared, operation, || {
+        let fd = exclusive(parent, sink, &prepared, operation, || {
             fs::openat(
                 parent,
                 name,
@@ -493,6 +511,8 @@ mod tests {
     }
     #[test]
     fn exclusive_no_create_is_not_inferred_from_ambiguous_syscall_errors() {
+        let parent = root(std::env::temp_dir().to_str().unwrap()).unwrap();
+        assert_ne!(fs::fstatfs(&parent).unwrap().f_type, 0x6969);
         for (error, expected) in [
             (Errno::EXIST, 1),
             (Errno::IO, 0),
@@ -502,15 +522,40 @@ mod tests {
         ] {
             let mut sink = Sink(0);
             assert!(
-                exclusive::<()>(&mut sink, &record(), "no_create_control", || Err(error)).is_err()
+                exclusive::<()>(&parent, &mut sink, &record(), "no_create_control", || Err(
+                    error
+                ))
+                .is_err()
             );
             assert_eq!(sink.0, expected, "{error}");
         }
         let mut sink = Sink(0);
-        exclusive(&mut sink, &record(), "no_create_control", || Ok(())).unwrap();
+        exclusive(
+            &parent,
+            &mut sink,
+            &record(),
+            "no_create_control",
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(
             sink.0, 0,
             "successful create never permits NoCreate retirement"
         );
+    }
+    #[cfg(feature = "nfs-qualification")]
+    #[test]
+    #[ignore = "requires FILE_MOVER_TEST_NFS_DIRECTORY on a disposable mounted NFS fixture"]
+    fn nfs_exclusive_eexist_never_reports_no_create() {
+        let path = std::env::var("FILE_MOVER_TEST_NFS_DIRECTORY").unwrap();
+        let parent = root(&path).unwrap();
+        assert_eq!(fs::fstatfs(&parent).unwrap().f_type, 0x6969);
+        let mut sink = Sink(0);
+        let error = exclusive::<()>(&parent, &mut sink, &record(), "no_create_control", || {
+            Err(Errno::EXIST)
+        })
+        .expect_err("NFS EEXIST is ambiguous even with a live child");
+        assert!(error.to_string().contains("errno=17"));
+        assert_eq!(sink.0, 0, "NFS collision must keep Prepared/fenced");
     }
 }

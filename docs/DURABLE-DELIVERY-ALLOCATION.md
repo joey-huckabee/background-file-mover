@@ -29,8 +29,11 @@ Each exclusive create now has its own durable allocation ID and descriptor:
    (0700 directory / 0600 empty file). Commit the digest-bound positive receipt
    as Receipted through the same channel before returning to the filesystem
    caller. A dependent directory/file creation cannot use a merely Prepared
-   parent. EEXIST, EIO, lost acknowledgement and unknown outcomes keep the row;
-   neither name nor apparent absence proves ownership or durable removal.
+   parent. Pre-syscall refusal can retire Prepared with NoCreate on any filesystem.
+   EEXIST can do so only after the pinned parent is proven non-NFS by fstatfs.
+   NFS EEXIST, failed filesystem-type observation, EIO, lost acknowledgement and
+   unknown outcomes keep the row; neither name nor apparent absence proves ownership
+   or durable removal.
 4. The child returns its existing normal transfer/manifest receipt after its
    existing custody rechecks. In one writer transaction, validate all matching
    Receipted records, write the normal transfer Intent / manifest phase 1 and
@@ -365,8 +368,12 @@ prove that suite passed.
 The destination journal now accepts an explicit **NoCreate** event, bound to the
 current child/session sequence, exact preparation and allocation scope. After a
 valid preparation acknowledgement, a pre-syscall refusal (including the existing
-qualification-only before-effect fault) or an exclusive mkdir/openat returning
-EEXIST can report NoCreate. A local flag is cleared **before** invoking the syscall;
+qualification-only before-effect fault) can report NoCreate on any filesystem.
+An exclusive mkdir/openat returning EEXIST can do so **only on a proven non-NFS
+parent** (`fstatfs(parent).f_type != 0x6969`). On NFS, lost MKDIR replies plus replay
+after a duplicate-request-cache miss can return EEXIST for our own creation; that
+is uncertain, not NoCreate. Failed fstatfs also retains Prepared. A local flag is
+cleared **before** invoking the syscall;
 EIO, timeout, interruption, lost replies, failure opening a directory after mkdir,
 and any sync/receipt failure after successful creation cannot produce this proof.
 The writer atomically retires only that exact Prepared row with no receipt and
@@ -526,3 +533,43 @@ elapsed time; it performs no payload I/O and cannot replace the concurrent load
 runs. Cargo is unavailable to the worker. New Rust execution, timing improvements
 and resolution of the 2/9 sustained failure remain **unverified** until those runs.
 R04-4 remains a separate branch; no gate, RC-06 or interim release hold is closed.
+
+
+## Non-NFS-only EEXIST proof (review correction, 2026-12-15)
+
+`exclusive()` now inspects the held parent FD after EEXIST. Only a successful
+non-NFS filesystem-type observation permits that negative receipt. NFS (`0x6969`)
+and an unobservable type preserve Prepared and the interim startup fence. This
+applies to all destination classes, including exclusive files. Pre-syscall
+failure is still definite on either filesystem because no create call ran.
+There is no name-based inference, cleanup, adoption or extra successful-create
+writer turn. Earlier local collision/TLS results do not qualify NFS NoCreate.
+
+The qualification-only `FILE_MOVER_QUALIFICATION_DESTINATION_NFS_EEXIST=1`
+selector forces the conservative NFS policy for a local EEXIST. It cannot relax
+a real NFS refusal and production does not read it. The API control checks that
+the collision and original source bytes survive, startup refuses after EEXIST,
+and pre-syscall failure still retires its Prepared row. Production runs check
+that the selector is ignored. An additional ignored qualification filesystem
+control requires an explicit disposable NFS directory, verifies its real fstatfs
+type and checks that a supplied EEXIST never calls NoCreate. It performs no create
+or delete on that mount; this tests classification, not RPC/DRC loss reproduction.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-fs --lib allocation::tests -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-fs --features nfs-qualification --lib allocation::tests -- --nocapture
+FILE_MOVER_TEST_NFS_DIRECTORY=/your/disposable/nfs/fixture cargo test --manifest-path rust/Cargo.toml -p mover-fs --features nfs-qualification --lib nfs_exclusive_eexist_never_reports_no_create -- --ignored --nocapture
+cargo build --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification --test api nfs_eexist_policy_fences_but_pre_syscall_no_create_remains_valid -- --nocapture
+```
+
+Run the API control with the matching production binary/feature set as well.
+Authored tests remain execution-pending here (Cargo unavailable). Full throughput
+and TLS reruns requested for the preceding commit still apply; none is credited
+by this correction.
+
+**R04-4/#160 rebase obligation:** recovery records retain their old worker epoch.
+The NoCreate authorization-equality check deliberately refuses those old-session
+records rather than silently retiring them through a new worker. Preserve that
+fence and the recovery design's never-NFS rule; this correction grants no replay
+or adoption authority. R04-4 remains separate and no release gate closes.
