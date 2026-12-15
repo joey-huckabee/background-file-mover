@@ -223,3 +223,12 @@ qualification-only nonblocking timing telemetry and a bounded test collector/
 analyzer; no custody barrier, timeout, product setting or gate status changes.
 [Attribution remains pending](DURABLE-DELIVERY-ALLOCATION.md#measured-nested-delivery-regression-and-phase-profiling-2026-12-15),
 not fixed by assertion or accepted as an inherent-cost exemption.
+
+
+R17 update (2026-12-15, #159 chain batching): coordinator profile attributes the
+nested delivery increment to seven prepare plus seven receipt owner commits.
+Implement bounded complete-chain prepare and atomic receipt+normal attach;
+intermediate acks are non-durable and interrupted chains remain Prepared/fenced.
+[Protocol amendment, commit budgets, crash controls and pending run commands](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15)
+record 17→6 setup commits for the nested fixture, without claiming after latency.
+No trace/release status changes; #160 must preserve P1 group fences on rebase.

@@ -1,5 +1,7 @@
 # R04-3: destination allocation ordering
 
+Current managed-chain protocol: see [the bounded batching amendment](#bounded-chain-batching-after-the-commit-profile-2026-12-15). The per-object order below remains the fallback and guarded-CLI protocol.
+
 Implementation candidate following [the approved design](DURABLE-ALLOCATION-DESIGN.md)
 and [R04-2](DURABLE-CLAIM-ALLOCATION.md), merged as #158 (`8fe7435a`). This
 adds recording/layout, payload staging and manifest staging. **Local results
@@ -851,3 +853,136 @@ commit adds instrumentation, not a guessed product optimization or a claim that
 the ~978 ms regression is fixed. Use the measured dominant phases to select the
 next ordering-preserving fix, then rerun alone and loaded comparisons and report
 the residual. Both fresh SLES modes/review still apply; all release holds remain.
+
+
+## Bounded chain batching after the commit profile (2026-12-15)
+
+**Measured predecessor:** coordinator profile of `743c4000` (fmt `04060938`),
+qualification release executable, same host. Post-202→Committed was
+2886 / 3072 / 2831 ms with profiling and 2813 / 2835 / 2964 ms without it.
+For sample 0, seven prepare owner calls cost 494 ms and seven receipt owner
+calls 506 ms; seven object syncs cost 403 ms. Create/parent-sync/root-sync/
+postcheck together cost about 2.5 ms. Layout preparation totalled 1228 ms over
+two files (max 845 ms); file setup totalled 1361 ms (max 912 ms). Owner COMMIT
+cost was about 70 ms. The ~1000 ms of prepare/receipt owner time explains the
+previous +977.5 ms nested-job regression; telemetry overhead was negligible in
+these samples. These are coordinator measurements, not runs performed here.
+
+**Implementation of the requested batching:** before the first exclusive create,
+one owner transaction prepares the complete bounded layout chain, including its
+payload staging leaf. Parents are either already observed identities/modes or
+explicit references to earlier Directory slots in the same chain. The writer
+checks the canonical job/file/attempt graph, current instance, destination
+binding/pin, cancellation and payload capacity. It allocates all IDs and commits
+all permissions atomically. No predicted inode is stored.
+
+The child still creates in parent-to-child order, syncing each object, its parent
+and root, and checking fresh identities/modes/ancestry after every create. It
+sends each positive outcome to the parent for validation and **memory-only**
+buffering. The acknowledgement explicitly says `deferred=true`; it is not a
+Receipted row or a copy/publication permit. This deliberately replaces the old
+per-parent *durable receipt* barrier within this pre-authorized graph, as requested
+by the coordinator after the profile. A dependent empty create uses the durable
+chain permission plus the preceding synced parent identity. It cannot copy,
+write a manifest or publish on a buffered acknowledgement.
+
+After the final normal transfer/manifest receipt, one owner transaction validates
+**every** member, resolves parent references against positive synced receipts,
+writes full observations/receipts, and attaches all of them together with the
+normal transfer Intent or manifest phase 1. Cancellation, capacity refusal, a
+bad/missing receipt or SQL failure rolls back the whole resolution. Copy or
+manifest writing is dispatched only after this commit is acknowledged. Applied
+commit with lost reply has all normal facts; it never has a partial receipt set.
+
+### Pending codec, recovery and limits
+
+Schema remains 19; pending observations gain a strict canonical `P1;` envelope
+containing the batch/slot/count, immutable permission fields, root/namespace
+observations and known-parent or prior-slot reference. Only phase Prepared with
+no receipt is valid. Startup validates the full contiguous group and canonical
+job graph, then retains the interim `AllocationRecoveryRequired` refusal. Missing
+members, modified parents/paths/counts, mixed phases/authors or partial resolution
+refuse. Final receipt+attach atomically expands every observation to the existing
+`O1;` format with its positive receipt and Attached phase. Older O1-only readers
+refuse P1 before effects; this is a pending-descriptor extension, not a schema
+migration or backward-readable pending journal.
+
+A crash between prepare and attach leaves **the whole chain Prepared**, whether
+zero, some or all names were created. Neither memory acknowledgements nor a
+negative lookup authorize recovery, adoption or removal. R04-4 (#160) must retain
+that fence when rebased and understand the group; it must not replay these plans
+as independent O1 observations or treat an unresolved parent as an inode. The
+interim no-release hold remains. No automatic cleanup/adoption is added.
+
+A definitely untouched first member may retire the complete batch only under the
+existing authenticated NoCreate rules: pre-syscall refusal, or exclusive EEXIST
+on a positively observed non-NFS parent. NFS/unknown EEXIST remains uncertain.
+After any successful member, a later NoCreate/collision preserves the complete
+Prepared group, including its unattempted suffix. Sync EIO, timeout and reply
+loss never authorize retirement.
+
+Each chain has at most 16 objects and must fit the existing 64 KiB event bound.
+The optimized cases are the first file's recording/staging/nested-parent/payload
+chain, a later flat file's staging-directory/payload chain, singleton payload
+restart, and singleton manifest staging. Later nested files, deeper/oversized
+chains and guarded `--transfer-one` retain the per-object protocol. Already
+Attached shared directories still use the existing authority snapshot and fresh
+filesystem checks; presence alone does not grant ownership. No mutex, supervisor,
+writer fairness, cancellation exclusion or protocol deadline is relaxed.
+
+### Commit budget and controls
+
+For the measured nested `sub/data` plus empty-file job:
+
+| Durable setup boundary | Per-object predecessor | Batched chain |
+| --- | ---: | ---: |
+| Prepare intents | 7 commits | 3 commits (4/2/1 objects) |
+| Positive receipts | 7 commits | folded into normal attach |
+| Normal transfer/manifest attach | 3 commits | 3 combined commits |
+| Total allocation + normal attach | **17** | **6** |
+
+Thus there are two commits per chain, eleven fewer per nested job. These are
+control-flow budgets checked against actual checkpoint counts by the ignored
+end-to-end measurement, **not yet a measured latency improvement**. Copy/hash/
+publication phase saves and the seven object fsyncs remain. The Store-only
+microbenchmark separately counts owner commands (reads/holds included): the
+four-object first-file setup is main-equivalent 6, original 14, snapshot-only 12,
+chain 5. It asserts two actual chain COMMIT callbacks. It does not emulate main's
+filesystem latency.
+
+New Store tests cover whole-group prepare/attach, malformed last parent and
+codec, cancellation/capacity/SQL rollback, missing/wrong receipts, both sides of
+the attach COMMIT, exact NoCreate, later-file and manifest attachment, and manifest
+rollback. New qualification API cuts kill the owned coordinator/child after batch
+prepare, midway through creates/syncs, and around final attach; custody bytes,
+absence of premature copy/publication, restart refusal or exact committed recovery
+remain asserted. Additional later-file/manifest cuts cover their chains. The old
+per-object crash matrix explicitly selects the qualification-only legacy path;
+it remains fallback coverage, not evidence for the new path. Production never
+reads that selector. No old assertion or 10-second acceptance bound is changed.
+
+### Exact local checks and paired measurements
+
+Use the gate SQLite flags, matching qualification service/test harness and an
+isolated target directory. Build once; compare the same binary with legacy and
+batched setup. Substitute the executable path if CARGO_TARGET_DIR differs.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store destination_chain
+cargo test --manifest-path rust/Cargo.toml -p mover-store delivery_setup_owner_turn_budget
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release allocation_writer_commands_per_file_benchmark -- --ignored --nocapture --test-threads=1
+cargo build --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_batched_chain_crash_cuts -- --nocapture --test-threads=1
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_later_file_and_manifest_chain_crashes -- --nocapture --test-threads=1
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" FILE_MOVER_TEST_MEASUREMENT_VARIANT=candidate FILE_MOVER_TEST_DELIVERY_TIMINGS=1 FILE_MOVER_TEST_DELIVERY_LEGACY=1 cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1 > rust/validation/nested-legacy.log 2>&1
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" FILE_MOVER_TEST_MEASUREMENT_VARIANT=candidate FILE_MOVER_TEST_DELIVERY_TIMINGS=1 FILE_MOVER_TEST_DELIVERY_LEGACY=0 cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1 > rust/validation/nested-chain.log 2>&1
+python3 scripts/analyze-delivery-timings.py rust/validation/nested-legacy.log > rust/validation/nested-legacy-summary.json
+python3 scripts/analyze-delivery-timings.py rust/validation/nested-chain.log > rust/validation/nested-chain-summary.json
+```
+
+Retain the `DELIVERY_COMMIT_BUDGET`, `NESTED_DELIVERY`, phase rows and summaries
+from both runs. Follow with full API/TLS, sustained-load, startup/discovery
+benchmarks and both fresh SLES modes. **After latency and Rust execution are
+pending coordinator runs**; Cargo is unavailable in this workspace. Portable
+analyzer tests pass, and available rustfmt parses the changed Rust. No release,
+performance acceptance or trace status is closed by the implementation.

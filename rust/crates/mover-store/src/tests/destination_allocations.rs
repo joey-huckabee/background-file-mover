@@ -706,13 +706,14 @@ enum DeliverySetup {
     MainEquivalent,
     BeforeBatching,
     Batched,
+    Chain,
 }
 fn delivery_setup_sample(mode: DeliverySetup) -> (usize, Duration) {
     let (_f, store, auth) = setup();
     store.configure_limits(10, 1_000_000).unwrap();
     let start = allocation_commands(&store);
     let clock = std::time::Instant::now();
-    if matches!(mode, DeliverySetup::Batched) {
+    if matches!(mode, DeliverySetup::Batched | DeliverySetup::Chain) {
         let state = store.delivery_file_state(1, 0, Vec::new()).unwrap();
         assert!(!state.cancelled && state.claim.unwrap().1 && state.transfer.is_none());
     } else {
@@ -726,6 +727,14 @@ fn delivery_setup_sample(mode: DeliverySetup) -> (usize, Duration) {
         // one normal transfer save. Empty-journal legacy save remains valid.
         // This counts owner turns; it does not emulate main's filesystem I/O.
         store.save_transfer(&transfer()).unwrap();
+    } else if matches!(mode, DeliverySetup::Chain) {
+        let chain = store
+            .prepare_destination_chain(chain_proposal(&auth), count_chain_commits)
+            .unwrap();
+        let records = chain_records(&chain);
+        store
+            .save_destination_chain_transfer(&transfer(), &records, count_chain_commits)
+            .unwrap();
     } else {
         let r = records(&store, &auth); // Three directories + one payload: 8 commands.
         store.save_allocated_transfer(&transfer(), &r).unwrap();
@@ -733,6 +742,12 @@ fn delivery_setup_sample(mode: DeliverySetup) -> (usize, Duration) {
     drop(hold); // Include the unchanged lifetime reservation release turn.
     let elapsed = clock.elapsed();
     let count = allocation_commands(&store) - start - 1;
+    if matches!(mode, DeliverySetup::Chain) {
+        let commits = store
+            .call(|_| Ok(CHAIN_COMMITS.with(std::cell::Cell::get)))
+            .unwrap();
+        assert_eq!(commits, 2, "prepare then combined receipt/normal attach");
+    }
     assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
     (count, elapsed)
 }
@@ -741,6 +756,7 @@ fn delivery_setup_owner_turn_budget_preserves_each_new_directory_durability_barr
     assert_eq!(delivery_setup_sample(DeliverySetup::MainEquivalent).0, 6);
     assert_eq!(delivery_setup_sample(DeliverySetup::BeforeBatching).0, 14);
     assert_eq!(delivery_setup_sample(DeliverySetup::Batched).0, 12);
+    assert_eq!(delivery_setup_sample(DeliverySetup::Chain).0, 5);
 }
 #[test]
 #[ignore = "store-only command/timing microbenchmark; coordinator runs with gate SQLite flags"]
@@ -749,6 +765,7 @@ fn allocation_writer_commands_per_file_benchmark() {
         DeliverySetup::MainEquivalent,
         DeliverySetup::BeforeBatching,
         DeliverySetup::Batched,
+        DeliverySetup::Chain,
     ] {
         let mut count = 0;
         let mut elapsed = Duration::ZERO;
@@ -767,7 +784,512 @@ fn allocation_writer_commands_per_file_benchmark() {
             DeliverySetup::MainEquivalent => 96,
             DeliverySetup::BeforeBatching => 224,
             DeliverySetup::Batched => 192,
+            DeliverySetup::Chain => 80,
         };
         assert_eq!(count, expected);
+        let commits = match mode {
+            DeliverySetup::MainEquivalent => 1,
+            DeliverySetup::Chain => 2,
+            _ => 9,
+        };
+        eprintln!(
+            "ALLOCATION_WRITER_DELIVERY mode={mode:?} allocation_commits_per_file={commits} \
+            commit_count_source=actual_call_sequence_excluding_setup_state_capacity_and_copy"
+        );
     }
+}
+
+thread_local! {
+    static CHAIN_COMMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn count_chain_commits(stage: &'static str) -> std::io::Result<()> {
+    if matches!(
+        stage,
+        "destination_chain_prepare_after_commit" | "destination_chain_attach_after_commit"
+    ) {
+        CHAIN_COMMITS.with(|count| count.set(count.get() + 1));
+    }
+    Ok(())
+}
+fn chain_proposal(auth: &AllocationAuthorization) -> crate::allocations::chain::PreparedChain {
+    use crate::allocations::chain::{ChainParent, ChainPlan, PreparedChain};
+    let entries = [
+        (
+            AllocationKind::Directory,
+            "1",
+            ChainParent::Known(object(10), 0o755),
+        ),
+        (
+            AllocationKind::Directory,
+            "1/.staging",
+            ChainParent::Prior(0),
+        ),
+        (AllocationKind::Directory, "1/nest", ChainParent::Prior(0)),
+        (
+            AllocationKind::Payload,
+            "1/.staging/1.part",
+            ChainParent::Prior(1),
+        ),
+    ];
+    PreparedChain {
+        authorization: auth.clone(),
+        plans: entries
+            .into_iter()
+            .enumerate()
+            .map(|(slot, (kind, path, parent))| ChainPlan {
+                batch: 0,
+                slot,
+                count: 4,
+                job: 1,
+                file: 0,
+                kind,
+                attempt: if kind == AllocationKind::Directory {
+                    0
+                } else {
+                    1
+                },
+                root_path: "/mnt/archive".into(),
+                relative_path: path.into(),
+                root: object(10),
+                namespace: object(12),
+                root_mode: 0o755,
+                namespace_mode: 0o700,
+                parent,
+            })
+            .collect(),
+    }
+}
+fn chain_records(chain: &crate::allocations::chain::PreparedChain) -> Vec<AllocationRecord> {
+    chain_records_at(chain, 20)
+}
+fn chain_records_at(
+    chain: &crate::allocations::chain::PreparedChain,
+    first_inode: u64,
+) -> Vec<AllocationRecord> {
+    use crate::allocations::{chain::ChainParent, AllocationPhase};
+    let mut result: Vec<AllocationRecord> = Vec::new();
+    for p in &chain.plans {
+        let (parent, mode) = match &p.parent {
+            ChainParent::Known(parent, mode) => (parent.clone(), *mode),
+            ChainParent::Prior(slot) => (
+                result[*slot].receipt.as_ref().unwrap().object.clone(),
+                0o700,
+            ),
+        };
+        let mut obs = observation(p.kind, &p.relative_path, parent.inode);
+        obs.job_id = p.job;
+        obs.file_index = p.file_index();
+        obs.attempt = p.attempt;
+        obs.root_path = p.root_path.clone();
+        obs.root = p.root.clone();
+        obs.namespace = p.namespace.clone();
+        obs.parent = parent;
+        obs.directory_modes = [p.root_mode, mode, p.namespace_mode];
+        let proof = AllocationReceipt {
+            allocation_id: p.id(),
+            descriptor_sha256: allocation_digest(&chain.authorization, &obs).unwrap(),
+            object: object(first_inode + p.slot as u64),
+            mode: if p.kind == AllocationKind::Directory {
+                0o700
+            } else {
+                0o600
+            },
+            synced: true,
+        };
+        result.push(AllocationRecord {
+            id: p.id(),
+            authorization: chain.authorization.clone(),
+            observation: obs,
+            phase: AllocationPhase::Receipted,
+            receipt: Some(proof),
+        });
+    }
+    result
+}
+fn assert_whole_chain_prepared(store: &Store) {
+    store
+        .call(|db| {
+            let (count, prepared): (i64, i64) = db.connection.query_row(
+                concat!(
+                    "SELECT count(*),sum(phase=0 AND receipt IS NULL ",
+                    "AND substr(observation,1,3)='P1;') FROM allocation_intents"
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!((count, prepared), (4, 4));
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.transfer(1, 0).unwrap().is_none());
+}
+#[test]
+fn destination_chain_prepares_all_members_and_attaches_all_receipts_atomically() {
+    let (f, store, auth) = setup();
+    let chain = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    assert_whole_chain_prepared(&store);
+    let records = chain_records(&chain);
+    chain.check_records(&records).unwrap();
+    store
+        .save_destination_chain_transfer(&transfer(), &records, checkpoint)
+        .unwrap();
+    assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
+    store
+        .call(|db| {
+            let count: i64 = db.connection.query_row(
+                concat!(
+                    "SELECT count(*) FROM allocation_intents ",
+                    "WHERE phase=2 AND substr(observation,1,3)='O1;'"
+                ),
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 4);
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+#[test]
+fn destination_chain_pending_reopen_and_corrupt_last_parent_refuse() {
+    for corrupt in [false, true] {
+        let (f, store, auth) = setup();
+        let chain = store
+            .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+            .unwrap();
+        if corrupt {
+            let mut last = chain.plans.last().unwrap().clone();
+            last.parent = crate::allocations::chain::ChainParent::Prior(2);
+            let raw = last.encode().unwrap();
+            let id = last.id();
+            store
+                .call(move |db| {
+                    db.connection.execute(
+                        "UPDATE allocation_intents SET observation=?2 WHERE allocation_id=?1",
+                        params![id, raw],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        drop(store);
+        let error = match Store::open(f.db()) {
+            Ok(_) => panic!("pending or corrupt chain must refuse"),
+            Err(error) => error,
+        };
+        if corrupt {
+            assert!(matches!(error, StoreError::CorruptState));
+        } else {
+            assert!(matches!(error, StoreError::AllocationRecoveryRequired));
+        }
+    }
+}
+#[test]
+fn destination_chain_attach_refusal_or_sql_error_preserves_entire_prepared_permission() {
+    for refusal in ["cancel", "capacity", "sql", "missing", "parent"] {
+        let (_f, store, auth) = setup();
+        let chain = store
+            .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+            .unwrap();
+        let mut records = chain_records(&chain);
+        match refusal {
+            "cancel" => {
+                store.admin_cancel(1, "operator", 1).unwrap();
+            }
+            "capacity" => store.configure_limits(10, 1).unwrap(),
+            "sql" => store
+                .call(|db| {
+                    db.connection.execute_batch(concat!(
+                        "CREATE TRIGGER fail_chain BEFORE INSERT ON transfers ",
+                        "BEGIN SELECT RAISE(ABORT,'injected chain rollback'); END;"
+                    ))?;
+                    Ok(())
+                })
+                .unwrap(),
+            "missing" => {
+                records.pop();
+            }
+            _ => {
+                records[3].observation.parent = object(99);
+            }
+        }
+        let error = store
+            .save_destination_chain_transfer(&transfer(), &records, checkpoint)
+            .expect_err("chain must not attach partial/invalid or refused effects");
+        if refusal == "sql" {
+            assert!(error.to_string().contains("injected chain rollback"));
+        }
+        if refusal == "cancel" {
+            assert!(matches!(error, StoreError::Cancelled));
+        }
+        if refusal == "capacity" {
+            assert!(matches!(error, StoreError::AdmissionFull));
+        }
+        assert_whole_chain_prepared(&store);
+    }
+}
+fn chain_cut_before(stage: &'static str) -> std::io::Result<()> {
+    if stage == "destination_chain_attach_before_commit" {
+        return Err(std::io::Error::other("injected chain before COMMIT"));
+    }
+    Ok(())
+}
+fn chain_cut_after(stage: &'static str) -> std::io::Result<()> {
+    if stage == "destination_chain_attach_after_commit" {
+        return Err(std::io::Error::other("injected chain after COMMIT"));
+    }
+    Ok(())
+}
+#[test]
+fn destination_chain_commit_cuts_have_no_partial_resolution_or_normal_permission() {
+    use crate::allocations::AllocationCheckpoint;
+    for (cut, applied, text) in [
+        (
+            chain_cut_before as AllocationCheckpoint,
+            false,
+            "injected chain before COMMIT",
+        ),
+        (
+            chain_cut_after as AllocationCheckpoint,
+            true,
+            "injected chain after COMMIT",
+        ),
+    ] {
+        let (f, store, auth) = setup();
+        let chain = store
+            .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+            .unwrap();
+        let error = store
+            .save_destination_chain_transfer(&transfer(), &chain_records(&chain), cut)
+            .expect_err("injected batch COMMIT cut");
+        assert!(error.to_string().contains(text));
+        if applied {
+            assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
+        } else {
+            assert_whole_chain_prepared(&store);
+        }
+        drop(store);
+        let reopened = Store::open(f.db());
+        if applied {
+            drop(reopened.unwrap());
+        } else {
+            assert!(matches!(
+                reopened,
+                Err(StoreError::AllocationRecoveryRequired)
+            ));
+        }
+    }
+}
+#[test]
+fn destination_chain_no_create_is_exact_and_keeps_sequence_consumed() {
+    let (f, store, auth) = setup();
+    let chain = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    let mut wrong = chain.clone();
+    wrong.authorization.worker_epoch = "wrong".into();
+    assert!(store
+        .retire_destination_chain_no_create(&wrong, checkpoint)
+        .is_err());
+    assert_whole_chain_prepared(&store);
+    let maximum = chain.plans.last().unwrap().id();
+    store
+        .retire_destination_chain_no_create(&chain, checkpoint)
+        .unwrap();
+    store
+        .call(move |db| {
+            let count: i64 =
+                db.connection
+                    .query_row("SELECT count(*) FROM allocation_intents", [], |r| r.get(0))?;
+            let next: i64 =
+                db.connection
+                    .query_row("SELECT next_id FROM allocation_sequence", [], |r| r.get(0))?;
+            assert_eq!(count, 0);
+            assert!(next > maximum);
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+
+#[test]
+fn chain_codec_and_future_parent_permissions_refuse_before_prepare() {
+    let (_f, store, auth) = setup();
+    let proposal = chain_proposal(&auth);
+    for p in &proposal.plans {
+        let raw = p.encode().unwrap();
+        assert_eq!(
+            crate::allocations::chain::ChainPlan::decode(&raw).unwrap(),
+            *p
+        );
+        assert!(
+            AllocationObservation::decode(&raw).is_err(),
+            "old O1-only readers must refuse P1"
+        );
+    }
+    for mutation in 0..4 {
+        let mut bad = proposal.clone();
+        match mutation {
+            0 => bad.plans[1].parent = crate::allocations::chain::ChainParent::Prior(3),
+            1 => bad.plans[3].relative_path = "1/.staging/other.part".into(),
+            2 => bad.plans[3].count = 3,
+            _ => bad.authorization.scope_pin = "other".into(),
+        }
+        assert!(store.prepare_destination_chain(bad, checkpoint).is_err());
+        store
+            .call(|db| {
+                let count: i64 = db.connection.query_row(
+                    "SELECT count(*) FROM allocation_intents",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn destination_chain_later_flat_file_and_manifest_attach_without_repeating_parent_commits() {
+    use crate::allocations::chain::{ChainParent, PreparedChain};
+    let (f, store, auth) = setup_files(&["nest/data", "empty"]);
+    let first = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    store
+        .save_destination_chain_transfer(&transfer(), &chain_records(&first), checkpoint)
+        .unwrap();
+    let mut directory = chain_proposal(&auth).plans[0].clone();
+    directory.file = 1;
+    directory.count = 2;
+    directory.relative_path = "1/.staging/1".into();
+    directory.parent = ChainParent::Known(object(21), 0o700);
+    let mut payload = directory.clone();
+    payload.slot = 1;
+    payload.kind = AllocationKind::Payload;
+    payload.attempt = 1;
+    payload.relative_path = "1/.staging/1/1.part".into();
+    payload.parent = ChainParent::Prior(0);
+    let second = store
+        .prepare_destination_chain(
+            PreparedChain {
+                authorization: auth.clone(),
+                plans: vec![directory, payload],
+            },
+            checkpoint,
+        )
+        .unwrap();
+    let mut t = transfer();
+    t.file_index = 1;
+    t.relative_name = "empty".into();
+    t.parent = object(20);
+    t.staging_directory = object(30);
+    t.stage = object(31);
+    store
+        .save_destination_chain_transfer(&t, &chain_records_at(&second, 30), checkpoint)
+        .unwrap();
+    published(&store, &transfer());
+    published(&store, &t);
+    store.configure_limits(10, 1).unwrap(); // Manifests add no retained payload bytes.
+    let mut m = ManifestRecord {
+        job_id: 1,
+        bytes: "manifest".into(),
+        sha256: "a".repeat(64),
+        phase: 0,
+        object: None,
+    };
+    store.save_manifest(&m).unwrap();
+    let mut plan = chain_proposal(&auth).plans[0].clone();
+    plan.count = 1;
+    plan.kind = AllocationKind::Manifest;
+    plan.attempt = 1;
+    plan.relative_path = "1/.staging/COMMITTED.part".into();
+    plan.parent = ChainParent::Known(object(21), 0o700);
+    let manifest = store
+        .prepare_destination_chain(
+            PreparedChain {
+                authorization: auth,
+                plans: vec![plan],
+            },
+            checkpoint,
+        )
+        .unwrap();
+    let proof = chain_records_at(&manifest, 40);
+    m.phase = 1;
+    m.object = Some(object(40));
+    store
+        .save_destination_chain_manifest(&m, &proof, checkpoint)
+        .unwrap();
+    assert_eq!(store.manifest(1).unwrap(), Some(m));
+    drop(store);
+    drop(Store::open(f.db()).unwrap());
+}
+
+#[test]
+fn destination_chain_manifest_resolution_rolls_back_with_normal_fact() {
+    use crate::allocations::chain::{ChainParent, PreparedChain};
+    let (_f, store, auth) = setup();
+    let r = records(&store, &auth);
+    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    published(&store, &transfer());
+    let mut m = ManifestRecord {
+        job_id: 1,
+        bytes: "manifest".into(),
+        sha256: "a".repeat(64),
+        phase: 0,
+        object: None,
+    };
+    store.save_manifest(&m).unwrap();
+    let mut p = chain_proposal(&auth).plans[0].clone();
+    p.count = 1;
+    p.kind = AllocationKind::Manifest;
+    p.attempt = 1;
+    p.relative_path = "1/.staging/COMMITTED.part".into();
+    p.parent = ChainParent::Known(object(21), 0o700);
+    let chain = store
+        .prepare_destination_chain(
+            PreparedChain {
+                authorization: auth,
+                plans: vec![p],
+            },
+            checkpoint,
+        )
+        .unwrap();
+    store
+        .call(|db| {
+            db.connection.execute_batch(concat!(
+                "CREATE TRIGGER fail_manifest_chain BEFORE UPDATE ON manifests ",
+                "BEGIN SELECT RAISE(ABORT,'injected manifest chain rollback'); END;"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    m.phase = 1;
+    m.object = Some(object(40));
+    let error = store
+        .save_destination_chain_manifest(&m, &chain_records_at(&chain, 40), checkpoint)
+        .expect_err("normal manifest write must roll back resolved chain");
+    assert!(error
+        .to_string()
+        .contains("injected manifest chain rollback"));
+    assert_eq!(store.manifest(1).unwrap().unwrap().phase, 0);
+    store
+        .call(|db| {
+            let count: i64 = db.connection.query_row(
+                concat!(
+                    "SELECT count(*) FROM allocation_intents WHERE kind=3 AND phase=0 ",
+                    "AND receipt IS NULL AND substr(observation,1,3)='P1;'"
+                ),
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .unwrap();
 }

@@ -2,6 +2,7 @@
 //! A name or descriptor never substitutes for guarded filesystem custody.
 use super::*;
 
+pub mod chain;
 mod claims;
 pub(super) mod destination;
 /// Shared canonical envelope; retain the R04-2 name for claim-only transitions.
@@ -498,7 +499,12 @@ fn validate_selected(c: &Connection, instance: &str, selected: Option<&[i64]>) -
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let auth = AllocationAuthorization::decode(&row.get::<_, String>(7)?)?;
-        let obs = AllocationObservation::decode(&row.get::<_, String>(8)?)?;
+        let raw_observation: String = row.get(8)?;
+        if raw_observation.starts_with("P1;") {
+            chain::validate_pending(c, instance, id)?;
+            continue;
+        }
+        let obs = AllocationObservation::decode(&raw_observation)?;
         let phase = match row.get::<_, i64>(9)? {
             0 => AllocationPhase::Prepared,
             1 => AllocationPhase::Receipted,

@@ -277,6 +277,7 @@ struct Session {
     destination_authorization: Option<mover_fs::DestinationAuthorization>,
     worker_epoch: String,
     allocations: Vec<mover_store::allocations::AllocationRecord>,
+    chain: Option<mover_store::allocations::chain::PreparedChain>,
     known_directories: Vec<allocation::KnownDirectory>,
     /// Last validated child diagnostic (bounded, path-free).
     diagnostic: Option<String>,
@@ -328,6 +329,7 @@ impl Session {
             destination_authorization: None,
             worker_epoch: guard.instance()?.worker_epoch()?,
             allocations: Vec::new(),
+            chain: None,
             known_directories: Vec::new(),
             diagnostic: None,
             progress,
@@ -381,7 +383,7 @@ impl Session {
         stop: &AtomicBool,
         store: Option<&Store>,
     ) -> Result<Reply> {
-        if !self.allocations.is_empty() {
+        if !self.allocations.is_empty() || self.chain.is_some() {
             return Err("unattached delivery allocations".into());
         }
         let scope = store
@@ -448,6 +450,9 @@ impl Session {
             && let Some(scope) = &scope
         {
             scope.complete(&self.allocations)?;
+            if let Some(chain) = &self.chain {
+                chain.check_records(&self.allocations)?;
+            }
         }
         if reply.version != 2 || reply.sequence != self.sequence {
             return Err("delivery receipt sequence mismatch".into());
@@ -924,7 +929,7 @@ fn setup_file<'a>(
             if next != expected {
                 return Err("restart receipt mismatch".into());
             }
-            allocation::save_transfer(store, &next, &mut session.allocations)?;
+            allocation::save_transfer(store, &next, session)?;
             next
         }
         Some(t) => t,
@@ -976,7 +981,7 @@ fn setup_file<'a>(
             {
                 return Err("allocation receipt mismatch".into());
             }
-            allocation::save_transfer(store, &next, &mut session.allocations)?;
+            allocation::save_transfer(store, &next, session)?;
             next
         }
     };
@@ -1395,7 +1400,7 @@ fn deliver_steps<'a>(
             );
         }
         if m.phase == 0 {
-            allocation::save_manifest(store, &next, &mut session.allocations)?;
+            allocation::save_manifest(store, &next, session)?;
         } else {
             let _timing = span(
                 if next.phase == 4 {
@@ -1786,6 +1791,8 @@ pub fn worker() -> Result<()> {
                             .destination_authorization()
                             .ok_or("destination authorization required")?;
                         Some(allocation::ChildSink {
+                            chain: None,
+                            chain_attempted: false,
                             channel: &mut channel,
                             sequence,
                             known_directories: request.known_directories.clone(),
@@ -2051,6 +2058,7 @@ mod tests {
             destination_authorization: None,
             worker_epoch: String::new(),
             allocations: Vec::new(),
+            chain: None,
             known_directories: Vec::new(),
             diagnostic: None,
             progress: mover_fs::progress_pair().unwrap().0,

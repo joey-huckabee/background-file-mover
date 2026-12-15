@@ -640,3 +640,18 @@ No phase cause or post-fix residual has been measured yet. Preserve the 10 s
 bound, compare profiler on/off overhead, and use writer/IPC/fsync/phase evidence
 before selecting a fix. Do not classify the additional latency as noise or claim
 it resolved because the sustained test passed three full runs.
+
+
+## 2026-12-15 nested profile: SQLite commit cost and pending chain fix
+
+Coordinator's qualification samples at `743c4000` / fmt `04060938` attribute
+about 1000 ms to seven prepare plus seven receipt owner commits (~70 ms each),
+matching the +977.5 ms same-host nested delivery regression. Object sync cost was
+403 ms; other listed create/postcheck/sync work ~2.5 ms. Profile-on/off samples
+show no material telemetry cost. [Exact values and the batching controls](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15)
+are recorded separately from earlier full-suite failures. The implementation
+reduces the measured layout's allocation/normal-attach budget from 17 to 6
+commits, preserving object fsyncs and whole-Prepared fencing on interruption.
+After latency, loaded API/TLS and sustained-load results are pending; this is not
+an attributed fix for every timing failure or the separate signal-stop symptom.
+No test assertion, retry window or 10 s deadline is relaxed.

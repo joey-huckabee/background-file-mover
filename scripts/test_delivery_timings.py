@@ -11,7 +11,8 @@ spec.loader.exec_module(timing)
 
 def rows():
     result = []
-    for stage in sorted(timing.REQUIRED | {'allocation_prepare_ipc', 'allocation_receipt_ipc'}):
+    for stage in sorted(timing.REQUIRED | {'allocation_prepare_ipc', 'allocation_receipt_ipc',
+                                          'allocation_prepare_owner', 'allocation_receipt_owner'}):
         result.append(dict(version=1, pid=100, row=len(result), role='worker_or_coordinator',
                            stage=stage, job=1, file=0, allocation=1,
                            started_unix_us=10000, elapsed_us=200))
@@ -51,6 +52,21 @@ class DeliveryTimings(unittest.TestCase):
             change(base[0])
             with self.assertRaises(ValueError):
                 timing.analyze(capture(base), 1)
+
+    def test_chain_profile_counts_combined_attach_commits(self):
+        base = rows()
+        mapping = {'allocation_prepare_ipc': 'chain_prepare_ipc',
+                   'allocation_prepare_owner': 'chain_prepare_owner',
+                   'allocation_receipt_ipc': 'chain_receipt_ipc',
+                   'allocation_receipt_owner': 'chain_receipt_buffer',
+                   'directory_allocation_prepare_before_commit': 'destination_chain_prepare_before_commit',
+                   'directory_allocation_prepare_after_commit': 'destination_chain_prepare_after_commit'}
+        for r in base:
+            r['stage'] = mapping.get(r['stage'], r['stage'])
+        result = timing.analyze(capture(base), 1)[0]
+        self.assertEqual(result['allocation_protocol'], 'chain')
+        self.assertEqual(result['bracketed_commits'], 1)
+        self.assertTrue(result['brackets_include_normal_attach'])
 
     def test_post202_window_clips_spans_and_is_required_by_cli(self):
         text = capture(rows()) + ('\nDELIVERY_WINDOW sample=0 began_unix_us=9900 '

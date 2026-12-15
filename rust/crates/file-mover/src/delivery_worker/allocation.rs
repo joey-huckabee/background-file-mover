@@ -1,6 +1,8 @@
 //! Bounded rendezvous on the inherited delivery channel. No child SQLite access.
 use super::*;
+mod chain;
 use mover_fs::delivery_timing::span;
+use mover_store::allocations::chain::{ChainParent, ChainPlan, PreparedChain, CHAIN_LIMIT};
 use mover_store::allocations::{
     AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
     AllocationReceipt, AllocationRecord,
@@ -54,6 +56,9 @@ enum Event {
     Receipt { record: Wire, receipt: String },
     NoCreate { record: Wire },
     Existing { observation: String, object: String },
+    ChainPrepare { plans: Vec<String> },
+    ChainReceipt { record: Wire, receipt: String },
+    ChainNoCreate { batch: i64 },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +73,10 @@ struct Ack {
     version: u32,
     sequence: u64,
     record: Option<Wire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chain: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "no_leftovers")]
+    deferred: bool,
 }
 pub(super) struct Scope {
     template: Transfer,
@@ -180,7 +189,37 @@ impl Session {
             return Err("allocation event sequence mismatch".into());
         }
         let auth = self.allocation_auth()?;
+        let mut prepared_chain = None;
+        let mut deferred = false;
         let record = match envelope.allocation_event {
+            Event::ChainPrepare { plans } => {
+                let plans = plans
+                    .into_iter()
+                    .map(|p| ChainPlan::decode(&p))
+                    .collect::<mover_store::Result<Vec<_>>>()?;
+                prepared_chain = Some(self.chain_prepare(
+                    store,
+                    scope,
+                    PreparedChain {
+                        authorization: auth,
+                        plans,
+                    },
+                )?);
+                None
+            }
+            Event::ChainReceipt { record, receipt } => {
+                deferred = true;
+                Some(self.chain_receipt(
+                    scope,
+                    &auth,
+                    record.decode()?,
+                    AllocationReceipt::decode(&receipt)?,
+                )?)
+            }
+            Event::ChainNoCreate { batch } => {
+                self.chain_no_create(store, &auth, batch)?;
+                None
+            }
             Event::Prepare { observation } => {
                 let obs = AllocationObservation::decode(&observation)?;
                 if !scope.allows(&obs) {
@@ -264,6 +303,8 @@ impl Session {
                 version: 2,
                 sequence: self.sequence,
                 record: record.as_ref().map(Wire::new).transpose()?,
+                chain: prepared_chain,
+                deferred,
             })?,
             EVENT_LIMIT,
         )
@@ -292,9 +333,11 @@ pub(super) struct ChildSink<'a> {
     pub(super) sequence: u64,
     pub(super) authorization: AllocationAuthorization,
     pub(super) known_directories: Vec<KnownDirectory>,
+    pub(super) chain: Option<chain::ChildChain>,
+    pub(super) chain_attempted: bool,
 }
 impl ChildSink<'_> {
-    fn exchange(&mut self, event: Event) -> Result<Option<AllocationRecord>> {
+    fn exchange_ack(&mut self, event: Event) -> Result<Ack> {
         write_frame(
             self.channel,
             &serde_json::to_vec(&Envelope {
@@ -312,11 +355,27 @@ impl ChildSink<'_> {
         if ack.version != 2 || ack.sequence != self.sequence {
             return Err("allocation acknowledgement sequence mismatch".into());
         }
+        Ok(ack)
+    }
+    fn exchange(&mut self, event: Event) -> Result<Option<AllocationRecord>> {
+        let ack = self.exchange_ack(event)?;
+        if ack.deferred || ack.chain.is_some() {
+            return Err("unexpected deferred acknowledgement".into());
+        }
         ack.record.map(Wire::decode).transpose()
     }
 }
 impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
+    fn begin_chain(&mut self, t: &Transfer, first: &AllocationObservation) -> Result<()> {
+        self.begin_planned_chain(t, first)
+    }
+    fn receipts_deferred(&self) -> bool {
+        self.chain.is_some()
+    }
     fn prepare(&mut self, obs: &AllocationObservation) -> Result<AllocationRecord> {
+        if let Some(chain) = &self.chain {
+            return chain.prepare(obs);
+        }
         let _timing = span("allocation_prepare_ipc", obs.job_id, obs.file_index, 0);
         let record = self
             .exchange(Event::Prepare {
@@ -334,6 +393,9 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
         Ok(record)
     }
     fn no_create(&mut self, record: &AllocationRecord) -> Result<()> {
+        if self.chain.is_some() {
+            return self.planned_no_create(record);
+        }
         if self
             .exchange(Event::NoCreate {
                 record: Wire::new(record)?,
@@ -345,6 +407,9 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
         Ok(())
     }
     fn receipt(&mut self, record: &AllocationRecord, receipt: &AllocationReceipt) -> Result<()> {
+        if self.chain.is_some() {
+            return self.planned_receipt(record, receipt);
+        }
         let _timing = span(
             "allocation_receipt_ipc",
             record.observation.job_id,
@@ -412,9 +477,9 @@ fn store_error(error: mover_store::StoreError) -> Box<dyn std::error::Error> {
 pub(super) fn save_transfer(
     store: &Store,
     t: &Transfer,
-    allocations: &mut Vec<AllocationRecord>,
+    session: &mut Session,
 ) -> Result<()> {
-    let records = std::mem::take(allocations);
+    let records = std::mem::take(&mut session.allocations);
     let _timing = span(
         "allocation_transfer_attach",
         t.job_id,
@@ -422,20 +487,22 @@ pub(super) fn save_transfer(
         0,
     );
     store
-        .save_allocated_transfer(t, &records)
+        .save_destination_chain_transfer(t, &records, mover_fs::allocation::checkpoint)
         .map_err(store_error)?;
+    session.chain = None;
     mover_fs::allocation::attached(&records)
 }
 pub(super) fn save_manifest(
     store: &Store,
     m: &ManifestRecord,
-    allocations: &mut Vec<AllocationRecord>,
+    session: &mut Session,
 ) -> Result<()> {
-    let records = std::mem::take(allocations);
+    let records = std::mem::take(&mut session.allocations);
     let _timing = span("allocation_manifest_attach", m.job_id, -1, 0);
     store
-        .save_allocated_manifest(m, &records)
+        .save_destination_chain_manifest(m, &records, mover_fs::allocation::checkpoint)
         .map_err(store_error)?;
+    session.chain = None;
     mover_fs::allocation::attached(&records)
 }
 
@@ -576,6 +643,8 @@ mod tests {
         };
         assert!(serde_json::to_vec(&event).unwrap().len() <= EVENT_LIMIT);
         let ack = Ack {
+            chain: None,
+            deferred: false,
             version: 2,
             sequence: 2048,
             record: Some(Wire::new(&r).unwrap()),
@@ -614,6 +683,8 @@ mod tests {
         observation.attempt = 0;
         let object = observation.parent.clone();
         let sink = ChildSink {
+            chain: None,
+            chain_attempted: false,
             channel: &mut child,
             sequence: 1,
             authorization: r.authorization,
@@ -685,6 +756,37 @@ mod tests {
             let mut wire = Wire::new(&r).unwrap();
             wire.phase = phase;
             assert!(wire.decode().is_err());
+        }
+    }
+    #[test]
+    fn ordinary_allocation_exchange_refuses_a_non_durable_chain_ack() {
+        for deferred in [true, false] {
+            let (mut child, mut peer) = UnixStream::pair().unwrap();
+            let server = std::thread::spawn(move || {
+                let bytes = child_frame(&mut peer).unwrap().unwrap();
+                let request: Envelope = serde_json::from_slice(&bytes).unwrap();
+                let ack = Ack {
+                    version: 2,
+                    sequence: request.sequence,
+                    record: None,
+                    chain: (!deferred).then(Vec::new),
+                    deferred,
+                };
+                write_frame(&mut peer, &serde_json::to_vec(&ack).unwrap(), EVENT_LIMIT).unwrap();
+            });
+            let mut sink = ChildSink {
+                channel: &mut child,
+                sequence: 0,
+                authorization: record().authorization,
+                known_directories: Vec::new(),
+                chain: None,
+                chain_attempted: false,
+            };
+            let error = sink
+                .exchange(Event::ChainNoCreate { batch: 1 })
+                .expect_err("ordinary path must not accept a chain acknowledgement");
+            assert!(error.to_string().contains("unexpected deferred acknowledgement"));
+            server.join().unwrap();
         }
     }
 }

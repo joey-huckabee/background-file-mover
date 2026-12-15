@@ -17,6 +17,9 @@ fn read(c: &Connection, id: i64) -> Result<AllocationRecord> {
     )
     .map_err(StoreError::from)
     .and_then(|(a, o, p, r)| {
+        if o.starts_with("P1;") {
+            return Err(StoreError::AllocationRecoveryRequired);
+        }
         Ok(AllocationRecord {
             id,
             authorization: AllocationAuthorization::decode(&a)?,

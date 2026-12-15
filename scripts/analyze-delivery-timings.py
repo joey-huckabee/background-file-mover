@@ -8,11 +8,10 @@ import re
 
 FIELDS = {'version', 'pid', 'row', 'role', 'stage', 'job', 'file', 'allocation',
           'started_unix_us', 'elapsed_us'}
-REQUIRED = {'allocation_create', 'allocation_prepare_owner', 'allocation_receipt_owner',
+REQUIRED = {'allocation_create',
             'allocation_object_sync', 'allocation_parent_sync', 'allocation_root_sync',
             'payload_copy', 'payload_verify', 'payload_publication', 'manifest_allocate',
-            'manifest_publication', 'manifest_commit_owner', 'allocation_transfer_attach',
-            'allocation_prepare_ipc', 'allocation_receipt_ipc'}
+            'manifest_publication', 'manifest_commit_owner', 'allocation_transfer_attach'}
 
 
 def analyze(text, expected_samples=None, require_windows=False):
@@ -60,7 +59,12 @@ def analyze(text, expected_samples=None, require_windows=False):
         raise ValueError('missing profile windows')
     result = {}
     for sample, rows in sorted(samples.items()):
-        if not REQUIRED.issubset({r['stage'] for r in rows if r['elapsed_us'] is not None}):
+        names = {r['stage'] for r in rows if r['elapsed_us'] is not None}
+        chained = 'chain_prepare_owner' in names
+        extra = ({'chain_prepare_ipc', 'chain_prepare_owner', 'chain_receipt_ipc', 'chain_receipt_buffer'}
+                 if chained else {'allocation_prepare_ipc', 'allocation_prepare_owner',
+                                  'allocation_receipt_ipc', 'allocation_receipt_owner'})
+        if not (REQUIRED | extra).issubset(names):
             raise ValueError('required profile phase missing')
         by_pid = collections.defaultdict(list)
         for row in rows:
@@ -98,8 +102,12 @@ def analyze(text, expected_samples=None, require_windows=False):
                 raise ValueError('incomplete commit bracket')
         if not commits:
             raise ValueError('no SQLite COMMIT checkpoint brackets')
-        for operation in ('prepare', 'receipt'):
-            if len(stages[f'allocation_{operation}_ipc']) != len(stages[f'allocation_{operation}_owner']):
+        prepare_ipc = 'chain_prepare_ipc' if chained else 'allocation_prepare_ipc'
+        prepare_owner = 'chain_prepare_owner' if chained else 'allocation_prepare_owner'
+        receipt_ipc = 'chain_receipt_ipc' if chained else 'allocation_receipt_ipc'
+        receipt_owner = 'chain_receipt_buffer' if chained else 'allocation_receipt_owner'
+        for ipc, owner in [(prepare_ipc, prepare_owner), (receipt_ipc, receipt_owner)]:
+            if len(stages[ipc]) != len(stages[owner]):
                 raise ValueError('IPC/owner scope counts differ; incomplete profile')
         stats = lambda values: {'count': len(values), 'total_ms': round(sum(values) / 1000, 3),
                                 'max_ms': round(max(values) / 1000, 3)}
@@ -107,16 +115,19 @@ def analyze(text, expected_samples=None, require_windows=False):
         result[sample] = {
             'rows': len(rows), 'processes': len(by_pid),
             'overlapping_spans_not_a_sum_of_job_latency': True,
+            'allocation_protocol': 'chain' if chained else 'per_object',
+            'bracketed_commits': sum(map(len, commits.values())),
+            'brackets_include_normal_attach': chained,
             'stages': durations,
             'span_overlap_with_post202_window_ms': {k: round(v / 1000, 3)
                                                    for k, v in sorted(clipped.items())},
             'sqlite_commit_checkpoint_brackets': {k: stats(v) for k, v in sorted(commits.items())},
             'prepare_ipc_minus_owner_ms': round(
-                sum(stages['allocation_prepare_ipc']) / 1000 -
-                sum(stages['allocation_prepare_owner']) / 1000, 3),
+                sum(stages[prepare_ipc]) / 1000 -
+                sum(stages[prepare_owner]) / 1000, 3),
             'receipt_ipc_minus_owner_ms': round(
-                sum(stages['allocation_receipt_ipc']) / 1000 -
-                sum(stages['allocation_receipt_owner']) / 1000, 3),
+                sum(stages[receipt_ipc]) / 1000 -
+                sum(stages[receipt_owner]) / 1000, 3),
         }
     return result
 

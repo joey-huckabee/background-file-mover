@@ -6,6 +6,17 @@ use mover_store::allocations::{
 };
 pub type AllocationResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait AllocationSink {
+    /// Optional bounded chain plan. Default retains per-object durability.
+    fn begin_chain(
+        &mut self,
+        _: &mover_core::Transfer,
+        _: &AllocationObservation,
+    ) -> AllocationResult<()> {
+        Ok(())
+    }
+    fn receipts_deferred(&self) -> bool {
+        false
+    }
     fn prepare(
         &mut self,
         observation: &AllocationObservation,
@@ -209,6 +220,7 @@ pub(super) fn create(
         }
     }
     let observed_path = path_snapshot(t, root, parent, &namespace, &observation)?;
+    sink.begin_chain(t, &observation)?;
     let prepared = sink.prepare(&observation)?;
     if prepared.observation != observation
         || prepared.phase != AllocationPhase::Prepared
@@ -360,11 +372,15 @@ pub(super) fn create(
     };
     drop(postcheck_timing);
     sink.receipt(&prepared, &receipt)?;
-    qualification_pause(allocation_checkpoint(
-        kind,
-        relative,
-        AllocationBoundary::Receipted,
-    ))?;
+    if sink.receipts_deferred() {
+        qualification_pause("destination_chain_member_synced")?;
+    } else {
+        qualification_pause(allocation_checkpoint(
+            kind,
+            relative,
+            AllocationBoundary::Receipted,
+        ))?;
+    }
     Ok(fd)
 }
 

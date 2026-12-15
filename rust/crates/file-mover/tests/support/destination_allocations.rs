@@ -71,6 +71,9 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
     }
 }
 fn paused(f: &mut Fixture, point: &str) -> Resume {
+    paused_mode(f, point, true)
+}
+fn paused_mode(f: &mut Fixture, point: &str, legacy: bool) -> Resume {
     let directory = f.root.join("destination-allocation-pause");
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -78,6 +81,11 @@ fn paused(f: &mut Fixture, point: &str) -> Resume {
     command
         .env("FILE_MOVER_QUALIFICATION_PAUSE", point)
         .env("FILE_MOVER_QUALIFICATION_RENDEZVOUS", &directory);
+    if legacy {
+        command.env("FILE_MOVER_QUALIFICATION_ALLOCATION_LEGACY", "1");
+    } else {
+        command.env_remove("FILE_MOVER_QUALIFICATION_ALLOCATION_LEGACY");
+    }
     f.start_command(command);
     Resume(directory)
 }
@@ -673,14 +681,14 @@ impl DeliveryTimings {
             reader: Some(reader),
         }
     }
-    fn finish(mut self, sample: usize) {
+    fn finish(mut self, sample: usize, legacy: bool) {
         self.stop.store(true, Ordering::Release);
         let (rows, lost) = self.reader.take().unwrap().join().unwrap();
         assert!(
             !lost,
             "phase collector error or byte cap; incomplete profile"
         );
-        emit_delivery_timings(rows, sample);
+        emit_delivery_timings(rows, sample, legacy);
     }
 }
 impl Drop for DeliveryTimings {
@@ -691,8 +699,9 @@ impl Drop for DeliveryTimings {
         }
     }
 }
-fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize) {
+fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize, legacy: bool) {
     let mut stages = std::collections::BTreeSet::new();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut sequences = std::collections::BTreeMap::<u64, Vec<u64>>::new();
     for bytes in rows {
         let row: Value = serde_json::from_slice(&bytes).unwrap();
@@ -733,6 +742,7 @@ fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize) {
             .entry(row["pid"].as_u64().unwrap())
             .or_default()
             .push(row["row"].as_u64().unwrap());
+        *counts.entry(stage.to_owned()).or_default() += 1;
         stages.insert(stage.to_owned());
         // All fields validated: only static labels and nonsecret numbers.
         eprintln!("DELIVERY_PHASE sample={sample} {row}");
@@ -748,8 +758,6 @@ fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize) {
     }
     for required in [
         "allocation_create",
-        "allocation_prepare_owner",
-        "allocation_receipt_owner",
         "allocation_object_sync",
         "allocation_parent_sync",
         "allocation_root_sync",
@@ -760,13 +768,38 @@ fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize) {
         "manifest_publication",
         "manifest_commit_owner",
         "allocation_transfer_attach",
-        "allocation_prepare_ipc",
-        "allocation_receipt_ipc",
-        "directory_allocation_prepare_before_commit",
-        "directory_allocation_prepare_after_commit",
     ] {
         assert!(stages.contains(required), "missing phase {required}");
     }
+    if legacy {
+        for phase in [
+            "allocation_prepare_owner",
+            "allocation_receipt_owner",
+            "allocation_prepare_ipc",
+            "allocation_receipt_ipc",
+        ] {
+            assert_eq!(counts.get(phase).copied(), Some(7), "{phase}");
+        }
+    } else {
+        for phase in [
+            "chain_prepare_owner",
+            "chain_prepare_ipc",
+            "destination_chain_prepare_before_commit",
+            "destination_chain_prepare_after_commit",
+            "destination_chain_attach_before_commit",
+            "destination_chain_attach_after_commit",
+        ] {
+            assert_eq!(counts.get(phase).copied(), Some(3), "{phase}");
+        }
+        for phase in ["chain_receipt_buffer", "chain_receipt_ipc"] {
+            assert_eq!(counts.get(phase).copied(), Some(7), "{phase}");
+        }
+    }
+    eprintln!(
+        "DELIVERY_COMMIT_BUDGET sample={sample} legacy={legacy} \
+        allocation_and_normal_attach_commits={}",
+        if legacy { 17 } else { 6 }
+    );
 }
 
 #[test]
@@ -783,6 +816,14 @@ fn nested_two_file_delivery_latency() {
         !profiling || (cfg!(feature = "nfs-qualification") && variant == "candidate"),
         "phase profiling requires matching qualification candidate/harness; main uses timings off"
     );
+    let legacy = std::env::var("FILE_MOVER_TEST_DELIVERY_LEGACY")
+        .ok()
+        .as_deref()
+        == Some("1");
+    assert!(
+        !legacy || (cfg!(feature = "nfs-qualification") && variant == "candidate"),
+        "legacy comparison requires matching qualification candidate/harness"
+    );
     for sample in 0..3 {
         let mut f = Fixture::new(300);
         f.stop();
@@ -796,12 +837,19 @@ fn nested_two_file_delivery_latency() {
         provision_destination(&f);
         let timing_directory = f.root.join("delivery-timings");
         let collector = profiling.then(|| DeliveryTimings::start(&timing_directory));
-        if profiling {
+        if profiling || legacy {
             let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
-            command.env(
-                "FILE_MOVER_QUALIFICATION_DELIVERY_TIMINGS",
-                &timing_directory,
-            );
+            if profiling {
+                command.env(
+                    "FILE_MOVER_QUALIFICATION_DELIVERY_TIMINGS",
+                    &timing_directory,
+                );
+            }
+            if legacy {
+                command.env("FILE_MOVER_QUALIFICATION_ALLOCATION_LEGACY", "1");
+            } else {
+                command.env_remove("FILE_MOVER_QUALIFICATION_ALLOCATION_LEGACY");
+            }
             f.start_command(command);
         } else {
             f.start();
@@ -862,7 +910,7 @@ fn nested_two_file_delivery_latency() {
         assert_eq!(f.post(&input).0, 202);
         f.stop();
         if let Some(collector) = collector {
-            collector.finish(sample);
+            collector.finish(sample, legacy);
             eprintln!(
                 "DELIVERY_WINDOW sample={sample} began_unix_us={} accepted_unix_us={} \
                 committed_unix_us={}",
@@ -873,11 +921,153 @@ fn nested_two_file_delivery_latency() {
         }
         // No path, request IDs, payloads or credentials in measurement output.
         eprintln!(
-            "NESTED_DELIVERY variant={variant} sample={sample} files=2 nested_dirs=1 \
-             admission_and_claim_ms={} post202_to_committed_ms={} total_ms={} status_polls={polls}",
+            "NESTED_DELIVERY variant={variant} sample={sample} legacy={legacy} \
+             files=2 nested_dirs=1 admission_and_claim_ms={} post202_to_committed_ms={} \
+             total_ms={} status_polls={polls}",
             accepted.duration_since(began).as_millis(),
             committed.duration_since(accepted).as_millis(),
             committed.duration_since(began).as_millis()
         );
+    }
+}
+
+#[test]
+fn destination_batched_chain_crash_cuts_fence_every_unattached_member() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for (point, recoverable, created) in [
+        ("destination_chain_prepare_before_commit", true, false),
+        ("destination_chain_prepare_after_commit", false, false),
+        ("destination_chain_prepared", false, false),
+        ("directory_allocation_created", false, true),
+        ("destination_chain_member_synced", false, true),
+        ("layout_staging_allocation_created", false, true),
+        ("layout_parent_allocation_created", false, true),
+        ("payload_allocation_created", false, true),
+        ("destination_chain_attach_before_commit", false, true),
+        ("destination_chain_attach_after_commit", true, true),
+    ] {
+        let mut f = Fixture::new(300);
+        f.stop();
+        provision_destination(&f);
+        f.write("sub/data", b"original nested payload");
+        let input = f.input(point, json!(["sub/data"]));
+        f.destinations
+            .borrow_mut()
+            .insert("1".into(), input["recording_id"].as_str().unwrap().into());
+        let resume = paused_mode(&mut f, point, false);
+        let address = f.address;
+        let bytes = post_bytes(&input);
+        let sender = std::thread::spawn(move || {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            socket.write_all(&bytes).unwrap();
+            let _ = socket.take(4096).read_to_end(&mut Vec::new());
+        });
+        wait_pause(&resume.0);
+        f.write("sub/data", b"producer reused name");
+        kill_paused(&mut f, &resume, point);
+        sender.join().unwrap();
+        assert_eq!(
+            std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+            b"original nested payload",
+            "{point}"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/sub/data")).unwrap(),
+            b"producer reused name",
+            "{point}"
+        );
+        assert!(
+            !f.destination("1", "sub/data").exists(),
+            "copy before attach: {point}"
+        );
+        assert!(!f.destination("1", "COMMITTED.json").exists());
+        if created {
+            assert!(f.destination("1", "").is_dir(), "{point}");
+        }
+        if recoverable {
+            f.start();
+            wait_manifest(&f, "1");
+            assert_eq!(f.post(&input).0, 202);
+            f.stop();
+        } else {
+            assert!(
+                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"),
+                "{point}: complete prepared chain must fence startup"
+            );
+        }
+    }
+}
+
+#[test]
+fn destination_later_file_and_manifest_chain_crashes_preserve_all_custody() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for (point, manifest, recoverable) in [
+        ("layout_file_staging_allocation_prepared", false, false),
+        ("layout_file_staging_allocation_created", false, false),
+        ("layout_file_staging_allocation_attached", false, true),
+        ("manifest_allocation_prepared", true, false),
+        ("manifest_allocation_created", true, false),
+        ("manifest_allocation_attached", true, true),
+    ] {
+        let mut f = Fixture::new(300);
+        f.stop();
+        provision_destination(&f);
+        f.write("sub/data", b"original nested payload");
+        f.write("empty", b"");
+        let input = f.input(point, json!(["sub/data", "empty"]));
+        f.destinations
+            .borrow_mut()
+            .insert("1".into(), input["recording_id"].as_str().unwrap().into());
+        let resume = paused_mode(&mut f, point, false);
+        let bytes = post_bytes(&input);
+        let address = f.address;
+        let sender = std::thread::spawn(move || {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            socket.write_all(&bytes).unwrap();
+            let _ = socket.take(4096).read_to_end(&mut Vec::new());
+        });
+        wait_pause(&resume.0);
+        kill_paused(&mut f, &resume, point);
+        sender.join().unwrap();
+        assert_eq!(
+            std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+            b"original nested payload"
+        );
+        assert_eq!(
+            std::fs::metadata(f.root.join("source/.file-mover/1-1/data"))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert!(!f.destination("1", "COMMITTED.json").exists());
+        if manifest {
+            assert_eq!(
+                std::fs::read(f.destination("1", "sub/data")).unwrap(),
+                b"original nested payload"
+            );
+        } else {
+            assert!(!f.destination("1", "empty").exists());
+        }
+        if recoverable {
+            f.start();
+            wait_manifest(&f, "1");
+            assert_eq!(f.post(&input).0, 202);
+            f.stop();
+        } else {
+            assert!(
+                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"),
+                "{point}"
+            );
+        }
     }
 }
