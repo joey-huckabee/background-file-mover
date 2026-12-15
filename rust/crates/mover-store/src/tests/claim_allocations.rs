@@ -89,7 +89,7 @@ fn claim_allocation_attachment_and_history_are_transactional() {
     second.source.as_mut().unwrap().inode = 14;
     assert!(matches!(
         store.prepare_claim_allocation(auth.clone(), second, false, || 0, checkpoint),
-        Err(StoreError::AdmissionFull)
+        Err(StoreError::AllocationRecoveryRequired)
     ));
     assert!(matches!(
         store.prepare_claim_allocation(auth, obs, false, || 0, checkpoint),
@@ -269,7 +269,8 @@ fn claim_allocation_admission_rechecks_and_retiring_fences_settlement() {
 fn claim_allocation_pre_effect_refusal_consumes_id_without_claim_or_deletion() {
     let (_f, store, auth, obs) = setup();
     let p = prepared(&store, auth.clone(), obs.clone());
-    assert_eq!(store.missing_retry_jobs().unwrap(), vec![(obs.job_id, 0)]);
+    // Discovery cannot redispatch a merely Prepared row. Cold recovery owns it.
+    assert!(store.missing_retry_jobs().unwrap().is_empty());
     store
         .call(|db| {
             db.connection.execute_batch(concat!(
@@ -387,8 +388,10 @@ fn claim_allocation_receipt_commit_failure_keeps_prepared_and_cancel_pending() {
         })
         .unwrap();
     drop(store);
+    let reopened = Store::open(f.db()).unwrap();
+    assert!(reopened.allocation_fenced(1).unwrap());
     assert!(matches!(
-        Store::open(f.db()),
+        reopened.get_for_effect(1),
         Err(StoreError::AllocationRecoveryRequired)
     ));
 }
@@ -679,8 +682,11 @@ fn combined_claim_commit_preserves_refusal_receipts_and_transaction_rollback() {
         }
         assert!(store.claim_intent(1, 0).unwrap().is_none());
         drop(store);
+        let reopened = Store::open(f.db()).unwrap();
+        assert!(reopened.claim_allocation(1, 0).unwrap().is_some());
+        assert!(reopened.claim_intent(1, 0).unwrap().is_none());
         assert!(matches!(
-            Store::open(f.db()),
+            reopened.get_for_effect(1),
             Err(StoreError::AllocationRecoveryRequired)
         ));
     }
@@ -735,8 +741,10 @@ fn combined_claim_commit_cuts_never_expose_a_half_attached_normal_intent() {
         if applied {
             drop(reopened.unwrap());
         } else {
+            let reopened = reopened.unwrap();
+            assert_eq!(reopened.claim_allocation(1, 0).unwrap(), Some(row));
             assert!(matches!(
-                reopened,
+                reopened.get_for_effect(1),
                 Err(StoreError::AllocationRecoveryRequired)
             ));
         }

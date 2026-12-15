@@ -233,7 +233,7 @@ impl ChildSink<'_> {
         t: &Transfer,
         first: &AllocationObservation,
     ) -> Result<()> {
-        if self.chain_attempted {
+        if self.chain_attempted || self.recovery {
             return Ok(());
         }
         self.chain_attempted = true;
@@ -403,6 +403,7 @@ mod tests {
         let mut sink = ChildSink {
             channel: &mut child,
             sequence: 1,
+            recovery: false,
             authorization: first.authorization,
             known_directories: Vec::new(),
             chain: Some(chain),

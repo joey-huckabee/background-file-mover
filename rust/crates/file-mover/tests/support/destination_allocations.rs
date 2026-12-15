@@ -55,7 +55,7 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
         if let Ok(guard) = mover_fs::InstanceGuard::for_database(
             f.root.join("state/jobs.sqlite").to_str().unwrap(),
         ) {
-            // Read-only inspection permits pending rows; current startup does not.
+            // Read-only inspection preserves pending rows before cold reconciliation.
             let state =
                 mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
             assert_eq!(state.summary().retained_jobs, 1);
@@ -113,6 +113,7 @@ fn destination_allocation_crash_cells_preserve_custody_and_fence_unattached_obje
             "attached",
         ] {
             let point = format!("{class}_allocation_{boundary}");
+            eprintln!("DESTINATION_ALLOCATION_CELL_BEGIN class={class} boundary={boundary}");
             let mut f = Fixture::new(300);
             f.stop();
             provision_destination(&f);
@@ -185,20 +186,22 @@ fn destination_allocation_crash_cells_preserve_custody_and_fence_unattached_obje
                     "payload used before normal receipt: {point}"
                 );
             }
-            let recoverable = boundary == "attached"
-                || (boundary == "prepare_before_commit"
-                    && matches!(class, "directory" | "manifest" | "layout_file_staging"));
+            let recoverable = !matches!(boundary, "created" | "receipt_before_commit");
             if recoverable {
                 f.start();
                 wait_manifest(&f, "1");
                 assert_eq!(f.post(&input).0, 202);
                 f.stop();
             } else {
-                assert!(
-                    refused_start(&f.root.join("config.json"))
-                        .contains("AllocationRecoveryRequired"),
-                    "{point}"
+                claim_allocations::start_fenced(&mut f);
+                f.start();
+                assert_eq!(
+                    f.post(&input).0,
+                    202,
+                    "established source handoff replays: {point}"
                 );
+                assert!(!f.destination("1", "COMMITTED.json").exists());
+                f.stop();
                 let stage = if multi {
                     ".staging/1/1.part"
                 } else {
@@ -271,9 +274,7 @@ fn destination_sync_failure_fences_without_copy_and_production_ignores_selectors
                 v["details"]["condition"] == "ReviewRequired"
             });
             f.stop();
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
-            );
+            claim_allocations::start_fenced(&mut f);
             assert!(!f.destination("1", "COMMITTED.json").exists());
             if class == "manifest" {
                 assert_eq!(
@@ -374,10 +375,7 @@ fn destination_exclusive_creates_never_adopt_or_remove_foreign_objects_or_symlin
             );
             if class == "payload" {
                 // Earlier positive layout receipts remain conservatively fenced.
-                assert!(
-                    refused_start(&f.root.join("config.json"))
-                        .contains("AllocationRecoveryRequired")
-                );
+                claim_allocations::start_fenced(&mut f);
             } else {
                 // Definite EEXIST retired only the failed Prepared row.
                 f.start();
@@ -445,9 +443,7 @@ fn destination_changed_parent_refuses_before_creating_in_a_displaced_directory()
             b"retained original"
         );
         if class == "payload" {
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
-            );
+            claim_allocations::start_fenced(&mut f);
         } else {
             f.start();
             f.stop();
@@ -557,10 +553,7 @@ fn destination_no_create_commit_cuts_preserve_foreign_content_and_unknown_outcom
         if retired {
             drop(opened.unwrap());
         } else {
-            assert!(matches!(
-                opened,
-                Err(mover_store::StoreError::AllocationRecoveryRequired)
-            ));
+            assert!(opened.unwrap().allocation_fenced(1).unwrap());
         }
     }
 }
@@ -607,13 +600,10 @@ fn nfs_eexist_policy_fences_but_pre_syscall_no_create_remains_valid() {
         );
         let opened = mover_store::Store::open(f.root.join("state/jobs.sqlite"));
         if cfg!(feature = "nfs-qualification") && !before_syscall {
-            assert!(matches!(
-                opened,
-                Err(mover_store::StoreError::AllocationRecoveryRequired)
-            ));
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired")
-            );
+            let opened = opened.unwrap();
+            assert!(opened.allocation_fenced(1).unwrap());
+            drop(opened);
+            claim_allocations::start_fenced(&mut f);
         } else {
             // Pre-syscall proof works on any filesystem; production ignores
             // both qualification selectors and uses its real local EEXIST.
@@ -995,10 +985,8 @@ fn destination_batched_chain_crash_cuts_fence_every_unattached_member() {
             assert_eq!(f.post(&input).0, 202);
             f.stop();
         } else {
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"),
-                "{point}: complete prepared chain must fence startup"
-            );
+            assert_chain_inspection(&f, 4);
+            claim_allocations::start_fenced(&mut f);
         }
     }
 }
@@ -1064,10 +1052,41 @@ fn destination_later_file_and_manifest_chain_crashes_preserve_all_custody() {
             assert_eq!(f.post(&input).0, 202);
             f.stop();
         } else {
-            assert!(
-                refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"),
-                "{point}"
-            );
+            assert_chain_inspection(&f, if manifest { 1 } else { 2 });
+            claim_allocations::start_fenced(&mut f);
         }
     }
+}
+
+fn assert_chain_inspection(f: &Fixture, expected: usize) {
+    let output = allocation_recovery::inspect(f, "0", "1");
+    assert!(
+        output.status.success(),
+        "chain inspection failed: {:?}",
+        output.status
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["group_count"], 1);
+    assert_eq!(value["member_count"], expected);
+    let group = &value["allocations"][0];
+    assert_eq!(group["kind"], "Chain");
+    assert_eq!(group["phase"], "Prepared");
+    assert_eq!(group["positive_receipt"], false);
+    assert_eq!(group["members"].as_array().unwrap().len(), expected);
+    assert_eq!(value["next_after"], group["last_allocation_id"]);
+    let first = group["allocation_id"].as_i64().unwrap();
+    if expected > 1 {
+        assert!(
+            !allocation_recovery::inspect(f, &first.to_string(), "1")
+                .status
+                .success()
+        );
+    }
+    let after = group["last_allocation_id"].as_i64().unwrap().to_string();
+    let next = allocation_recovery::inspect(f, &after, "1");
+    assert!(next.status.success());
+    let next: Value = serde_json::from_slice(&next.stdout).unwrap();
+    assert!(next["allocations"].as_array().unwrap().is_empty());
+    assert_eq!(value["read_only"], true);
+    assert_eq!(value["payload_filesystem_inspected"], false);
 }

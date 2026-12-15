@@ -655,3 +655,29 @@ commits, preserving object fsyncs and whole-Prepared fencing on interruption.
 After latency, loaded API/TLS and sustained-load results are pending; this is not
 an attributed fix for every timing failure or the separate signal-stop symptom.
 No test assertion, retry window or 10 s deadline is relaxed.
+
+
+## 2026-12-15 Retiring claim recovery: unsuccessful signal stop under load
+
+At #160 **06d0b442**, coordinator's full parallel local qualification run failed
+`allocation_recovery::retiring_claim_metadata_does_not_require_the_original_source_to_still_exist`
+at the post-restart `f.stop()` in support/allocation_recovery.rs:401. It passed
+**3/3 alone**. Destination crash cells passed; production API passed **194/194
+twice** and CI was green in both modes. These separate results do not turn the
+failed local qualification suite into a pass. No local run ID, source/area cell,
+observed exit code/signal or stderr tail was included in the reported failure.
+
+The shared `Fixture::stop` already prints requested INT/TERM, observed exit
+code/signal/core flag and bounded sanitized nonblocking stderr on failure,
+through the #159 `stop_diagnostics` helper. Its three diagnostic controls pass
+in a supplemental x86_64 emulated rerun. Preserve that complete panic on any
+recurrence; no additional service logging or timing change is needed.
+
+A pending Retiring fence alone should not turn a requested healthy stop into an
+error. A separately recorded lifecycle failure, persistence failure, panic or
+signal exit has not been identified here. Treat this as a known **unresolved
+load-only stop-exit flake**, possibly related to the earlier destination
+sync-failure stop observation, without asserting a shared cause. See
+[the current PR analysis](DURABLE-ALLOCATION-RECOVERY.md#coordinator-crash-cell-rerun-and-unresolved-loaded-stop-failure).
+Keep the exact success assertion and five-second bound; no product change or
+acceptance of a non-zero clean stop follows from the isolated passes.

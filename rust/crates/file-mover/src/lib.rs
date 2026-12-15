@@ -3,6 +3,7 @@ pub mod account;
 pub mod account_cli;
 mod account_ipc;
 pub mod admin;
+pub mod allocation_recovery;
 pub mod bootstrap;
 mod cert_info;
 pub mod claim_worker;
@@ -400,6 +401,10 @@ impl Worker {
         store.require_destination_bindings()?;
         let logging = logging::start(&c.logging);
         store.configure_limits(c.max_retained_jobs, c.max_retained_bytes)?;
+        allocation_recovery::startup(c, &store, &guard, &stop)?;
+        if stop.load(Ordering::Relaxed) {
+            return Err("startup stopped during allocation reconciliation".into());
+        }
         let reader_started = std::time::Instant::now();
         let readers = read_store::ReadStore::start(
             c,
@@ -1155,6 +1160,9 @@ fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
         }
         mover_fs::ClaimError::Store(StoreError::Cancelled) => {
             error(409, "recording_cancelled", false, Some(id))
+        }
+        mover_fs::ClaimError::Store(StoreError::AllocationRecoveryRequired) => {
+            error(409, "recording_blocked", false, Some(id))
         }
         mover_fs::ClaimError::Store(_) => error(503, "storage_unavailable", true, Some(id)),
         _ => error(409, "recording_blocked", false, Some(id)),

@@ -232,3 +232,30 @@ intermediate acks are non-durable and interrupted chains remain Prepared/fenced.
 [Protocol amendment, commit budgets, crash controls and pending run commands](DURABLE-DELIVERY-ALLOCATION.md#bounded-chain-batching-after-the-commit-profile-2026-12-15)
 record 17→6 setup commits for the nested fixture, without claiming after latency.
 No trace/release status changes; #160 must preserve P1 group fences on rebase.
+
+## R17: R04-4 startup reconciliation / inspection (2026-12-14)
+
+[R04-4](DURABLE-ALLOCATION-RECOVERY.md) authors the pre-READY, supervised recovery
+pass, bounded metadata paging and authoritative per-job effect fences. Valid
+pending rows no longer imply a global startup refusal; invalid/cross-linked
+metadata still does. Local reliable absence and positive receipts are distinct
+proofs; remote negative lookups remain fenced. No filesystem deletion/adoption
+is added. Source/delivery/retry/cleanup/delete gates retain unresolved rows and
+reservations while reads, established replay and independent jobs can proceed.
+The authored rollback, last-row corruption, paged-read/exclusion, policy and
+crash-cell controls require coordinator execution, both fresh SLES modes and
+independent review. Only the validated merge supersedes the interim R04-2→4
+implementation hold. R04-5/6 remain; RC-06 is Missing and all eight FR gates are
+Open. No L2 disposition/count changes or target qualification are claimed.
+
+
+R17 update (2026-12-15, #160 rebase onto `e104499c`): preserve #159 batching,
+NoCreate diagnostics and writer-lane/snapshot optimizations. Policy-refused chain
+attach now commits positive Receipted facts outside the rolled-back normal-fact
+savepoint; SQL/corruption rolls back the whole transaction. P1 groups are decoded,
+counted, fenced and paged indivisibly (last-member cursor); Prepared children
+never become ownership. Retiring metadata proofs omit producer-leaf observation
+while retaining authority/namespace/local-absence checks. [Controls and limits](DURABLE-ALLOCATION-RECOVERY.md#post-159-review-corrections-and-controls-2026-12-15)
+are authored for coordinator native suites/perf. No L2 count, FR gate or RC-06
+status changes; the interim implementation hold lifts only on validated review
+and merge, and R04-5/6 plus release authorization remain outstanding.

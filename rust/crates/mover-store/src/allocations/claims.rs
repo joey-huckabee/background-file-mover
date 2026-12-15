@@ -8,6 +8,8 @@ pub type AllocationCheckpoint = fn(&'static str) -> std::io::Result<()>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimAllocationRetirement {
     NoCreate,
+    // Live identity-checked rmdir+sync, or the cold recovery table's guarded
+    // local absence+sync after actual old-worker exclusion. Never NFS NOENT.
     RemovedAndSynced,
 }
 
@@ -210,6 +212,9 @@ impl Store {
             if read(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
                 // Existing metadata never grants permission to redispatch mkdir,
                 // even when the descriptor matches or the row is Attached.
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
+            if unresolved(&tx, obs.job_id)? {
                 return Err(StoreError::AllocationRecoveryRequired);
             }
             if load_claim(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
@@ -488,6 +493,67 @@ impl Store {
                 checkpoint("claim_allocation_retirement_after_commit")?;
             }
             Ok(())
+        })
+    }
+}
+
+impl Store {
+    /// Startup-only batch attachment after fresh, guarded positive observations.
+    /// Promoting the complete job batch before normal intent insertion avoids
+    /// treating a sibling's same-batch receipt as permission-blocking uncertainty.
+    /// Any absent, changed, Prepared or Retiring sibling keeps the job fenced.
+    pub fn attach_recovered_claims(
+        &self,
+        records: &[ClaimAllocation],
+        clock: impl FnOnce() -> i64 + Send + 'static,
+        checkpoint: AllocationCheckpoint,
+    ) -> Result<bool> {
+        let records = records.to_vec();
+        self.call(move |db| {
+            let first = records.first().ok_or(StoreError::InvalidContext)?;
+            let job = first.observation.job_id;
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut ids = std::collections::BTreeSet::new();
+            for expected in &records {
+                let found = exact(&tx, expected)?;
+                authority(&tx, &found.authorization, &found.observation)?;
+                if found.observation.job_id != job
+                    || found.phase != AllocationPhase::Receipted
+                    || !ids.insert(found.id)
+                {
+                    return corrupt();
+                }
+            }
+            let now = clock();
+            if now < 0 {
+                return Err(StoreError::InvalidContext);
+            }
+            if !missing_retry::admissible(&tx, job, now)? {
+                tx.commit()?;
+                return Ok(false);
+            }
+            for record in &records {
+                tx.execute(
+                    "UPDATE allocation_intents SET phase=2 WHERE allocation_id=?1",
+                    [record.id],
+                )?;
+            }
+            if unresolved(&tx, job)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
+            for record in &records {
+                if !begin_claim_in(&tx, &record.intent()?, None, db.limits)? {
+                    return Err(StoreError::CorruptState);
+                }
+            }
+            let ids = ids.into_iter().collect::<Vec<_>>();
+            validate_selected(&tx, &first.authorization.instance_id, Some(&ids))?;
+            checkpoint("allocation_recovery_claim_attach_before_commit")?;
+            tx.commit()?;
+            checkpoint("allocation_recovery_claim_attach_after_commit")?;
+            Ok(true)
         })
     }
 }

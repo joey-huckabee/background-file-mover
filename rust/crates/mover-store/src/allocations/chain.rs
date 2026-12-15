@@ -426,7 +426,9 @@ fn read(c: &Connection, id: i64) -> Result<PreparedChain> {
                         r.get(9)?,
                     ))
                 },
-            )?;
+            )
+            .optional()?
+            .ok_or(StoreError::CorruptState)?;
         let plan = ChainPlan::decode(&obs)?;
         let auth = AllocationAuthorization::decode(&auth)?;
         if plan.batch != first.batch
@@ -454,6 +456,19 @@ fn read(c: &Connection, id: i64) -> Result<PreparedChain> {
         authorization: authorization.unwrap(),
         plans,
     })
+}
+pub(super) fn read_validated(c: &Connection, id: i64) -> Result<PreparedChain> {
+    let chain = read(c, id)?;
+    let instance: String = c.query_row(
+        "SELECT value FROM metadata WHERE key='instance_id'",
+        [],
+        |r| r.get(0),
+    )?;
+    if chain.authorization.instance_id != instance {
+        return corrupt();
+    }
+    graph(c, &chain)?;
+    Ok(chain)
 }
 pub(super) fn validate_pending(c: &Connection, instance: &str, id: i64) -> Result<()> {
     let chain = read(c, id)?;
@@ -509,6 +524,9 @@ impl Store {
                 .last()
                 .ok_or(StoreError::InvalidContext)?
                 .clone();
+            if db.boot_allocation_fenced(leaf.job)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
             let pending = db.pending_bytes(Some((leaf.job, leaf.file)));
             let tx = db
                 .connection

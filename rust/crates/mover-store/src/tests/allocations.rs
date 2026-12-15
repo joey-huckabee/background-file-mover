@@ -166,7 +166,7 @@ fn allocation_codecs_are_canonical_bounded_and_bind_every_field() {
 }
 
 #[test]
-fn allocation_legacy_api_stays_unjournaled_and_valid_pending_state_is_offline_only() {
+fn allocation_legacy_api_stays_unjournaled_and_pending_metadata_is_not_effect_permission() {
     let f = Fixture::new();
     let store = Store::open(f.db()).unwrap();
     let job = store
@@ -202,18 +202,15 @@ fn allocation_legacy_api_stays_unjournaled_and_valid_pending_state_is_offline_on
             .schema_version,
         19
     );
+    let store = Store::open(f.db()).unwrap();
+    assert!(store.has_pending_allocations().unwrap());
     assert!(matches!(
-        Store::open(f.db()),
+        store.get_for_effect(1),
         Err(StoreError::AllocationRecoveryRequired)
     ));
-    assert!(matches!(
-        StateInspection::open_current_with(f.db(), |_, _, _, _| Ok(())),
-        Err(StoreError::AllocationRecoveryRequired)
-    ));
-    assert!(matches!(
-        Store::open_read_only(f.db()),
-        Err(StoreError::AllocationRecoveryRequired)
-    ));
+    drop(store);
+    drop(StateInspection::open_current_with(f.db(), |_, _, _, _| Ok(())).unwrap());
+    drop(Store::open_read_only(f.db()).unwrap());
 }
 
 #[test]
@@ -639,7 +636,7 @@ fn read_startup_allocation_abba_at_ten_thousand_jobs() {
         validate_job_sequence(&c).unwrap();
         validate_contents(&c, version).unwrap();
         if version == 19 {
-            crate::allocations::require_inactive(&c).unwrap();
+            assert!(!crate::allocations::any_pending(&c).unwrap());
         }
         let elapsed = started.elapsed();
         let phases = VALIDATION_TIMES.with(std::cell::Cell::get);
