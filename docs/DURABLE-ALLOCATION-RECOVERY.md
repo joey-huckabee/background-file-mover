@@ -315,3 +315,35 @@ These checks do not qualify the SLES artifact, native WSL load or startup cost.
 Coordinator/CI reruns of qualification API remain required. The same-host startup
 comparison above resolves the suspected performance regression; all existing
 release gates and trace classifications stay open.
+
+### Coordinator crash-cell rerun and unresolved loaded stop failure
+
+At **06d0b442**, the coordinator reports the destination crash cells passing,
+production API **194/194 twice**, and CI green in both build modes. In a local
+full parallel qualification suite,
+`allocation_recovery::retiring_claim_metadata_does_not_require_the_original_source_to_still_exist`
+failed at its post-restart `f.stop()` (support/allocation_recovery.rs:401): the
+service exited unsuccessfully. The same test passed **3/3 alone**. The full local
+qualification run therefore is not recorded as a pass. No run ID, failed
+source/area combination, exit status or stderr excerpt was supplied in the
+reported observation.
+
+This test already calls the shared API `Fixture::stop`, whose failure-only
+`stop_diagnostics::failure` reports requested INT/TERM, observed code/signal/core
+flag and bounded sanitized stderr. It reads nonblockingly (at most 64 KiB), keeps
+an 8 KiB tail and emits at most 4 KiB of fixed diagnostic vocabulary; inherited
+stderr cannot cause an EOF wait. The helper is the same one used for the earlier
+[#159 signal-stop observation](TEST-FLAKE-ANALYSIS.md#2026-12-15-destination-sync-failure-fixture-non-zero-signal-stop-under-load).
+No additional diagnostic code is needed. Its three existing controls pass in a
+supplemental x86_64 emulated rerun; this does not reproduce the loaded failure.
+
+The test's cancelled/Retiring job may retain an allocation fence, but that fence
+alone does not request a lifecycle failure. Reconciliation completes before
+readiness; on a healthy requested stop the expected exit remains **0**. A distinct
+recorded lifecycle failure or worker panic can still make drain return an error,
+and a signal termination is another possible observed outcome. Source inspection
+and the abbreviated report do not attribute which occurred. Record this as a
+**known, unresolved load-only stop-exit flake**, not harmless timing noise or an
+accepted non-zero exit. Preserve the complete diagnostic panic if it recurs.
+Product behavior, the success assertion and the five-second stop bound are
+unchanged; no release/trace status is closed by the isolated passes or green CI.
