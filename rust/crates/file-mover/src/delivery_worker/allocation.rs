@@ -511,7 +511,7 @@ mod tests {
         let capacity = store_error(mover_store::StoreError::AdmissionFull);
         assert!(capacity.is::<mover_store::StoreError>());
     }
-    fn record() -> AllocationRecord {
+    pub(super) fn record() -> AllocationRecord {
         let id = |inode| ObjectIdentity {
             device: 1,
             inode,

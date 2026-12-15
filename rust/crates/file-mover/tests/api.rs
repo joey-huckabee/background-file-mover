@@ -179,10 +179,13 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             let mut log = String::new();
             stderr.read_to_string(&mut log).unwrap();
             let errno = 5;
-            assert!(log.contains(&format!("{fault} errno={errno};")), "{log}");
-            assert!(log.contains("preserve source/state"), "{log}");
-            assert!(!log.contains("private recording contents"));
-            assert!(!log.contains(f.root.to_str().unwrap()));
+            assert!(
+                log.contains(&format!("{fault} errno={errno};")),
+                "{fault}: missing native error diagnostic: {log}"
+            );
+            assert!(log.contains("preserve source/state"), "{fault}: {log}");
+            assert!(!log.contains("private recording contents"), "{fault}");
+            assert!(!log.contains(f.root.to_str().unwrap()), "{fault}");
             if !recoverable {
                 // R04-3 journals every exclusive destination create. Until R04-4,
                 // an uncertain allocation now fences startup, not just retry.

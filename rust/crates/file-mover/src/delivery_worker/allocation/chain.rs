@@ -321,8 +321,15 @@ impl ChildSink<'_> {
     }
     pub(super) fn planned_no_create(&mut self, record: &AllocationRecord) -> Result<()> {
         let chain = self.chain.as_ref().ok_or("chain missing")?;
-        if !chain.completed.is_empty() || chain.prepared.plans[0].id() != record.id {
-            return Err("partially created chain remains fenced".into());
+        if chain.prepare(&record.observation)? != *record {
+            return Err("chain NoCreate scope mismatch".into());
+        }
+        if !chain.completed.is_empty() {
+            // This member definitely was not created, but earlier synced
+            // members may exist. Keep the entire Prepared group fenced. No
+            // retirement command is sent, and the caller retains its original
+            // native error/errno instead of replacing it with a generic fence.
+            return Ok(());
         }
         let batch = chain.prepared.plans[0].batch;
         let ack = self.exchange_ack(Event::ChainNoCreate { batch })?;
@@ -331,5 +338,89 @@ impl ChildSink<'_> {
         }
         self.chain = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn later_chain_no_create_preserves_the_group_without_masking_the_native_error() {
+        let mut first = super::super::tests::record();
+        first.observation.kind = AllocationKind::Directory;
+        first.observation.file_index = -1;
+        first.observation.attempt = 0;
+        first.observation.relative_path = "1/.staging".into();
+        let mut object = first.observation.parent.clone();
+        object.inode = 20;
+        first.phase = AllocationPhase::Receipted;
+        first.receipt = Some(AllocationReceipt {
+            allocation_id: first.id,
+            descriptor_sha256: mover_store::allocations::allocation_digest(
+                &first.authorization,
+                &first.observation,
+            )
+            .unwrap(),
+            object: object.clone(),
+            mode: 0o700,
+            synced: true,
+        });
+        let directory = ChainPlan {
+            batch: first.id,
+            slot: 0,
+            count: 2,
+            job: 1,
+            file: 0,
+            kind: AllocationKind::Directory,
+            attempt: 0,
+            root_path: first.observation.root_path.clone(),
+            relative_path: first.observation.relative_path.clone(),
+            root: first.observation.root.clone(),
+            namespace: first.observation.namespace.clone(),
+            root_mode: first.observation.directory_modes[0],
+            namespace_mode: first.observation.directory_modes[2],
+            parent: ChainParent::Known(first.observation.parent.clone(), 0o700),
+        };
+        let mut payload = directory.clone();
+        payload.slot = 1;
+        payload.kind = AllocationKind::Payload;
+        payload.attempt = 1;
+        payload.relative_path = "1/.staging/1.part".into();
+        payload.parent = ChainParent::Prior(0);
+        let chain = ChildChain {
+            prepared: PreparedChain {
+                authorization: first.authorization.clone(),
+                plans: vec![directory, payload],
+            },
+            completed: vec![first.clone()],
+        };
+        let mut observed = super::super::tests::record().observation;
+        observed.parent = object;
+        let untouched_member = chain.prepare(&observed).unwrap();
+        let (mut child, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let mut sink = ChildSink {
+            channel: &mut child,
+            sequence: 1,
+            authorization: first.authorization,
+            known_directories: Vec::new(),
+            chain: Some(chain),
+            chain_attempted: true,
+        };
+        let mut wrong = untouched_member.clone();
+        wrong.id += 1;
+        assert!(sink.planned_no_create(&wrong).is_err());
+        sink.planned_no_create(&untouched_member).unwrap();
+        let retained = sink.chain.as_ref().unwrap();
+        assert_eq!(retained.completed.len(), 1);
+        assert_eq!(retained.prepared.plans.len(), 2);
+        // No retirement request and no waiter for a writer ack. The filesystem
+        // caller can now return its original staging_allocate/errno diagnostic.
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).expect_err("no retirement IPC").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

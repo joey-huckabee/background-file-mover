@@ -1051,9 +1051,85 @@ argument, rather than treating the observed +16% as permission to remove a barri
 
 The initial push's rustfmt parse check was not a compile check and missed the
 ChildChain visibility error. Coordinator's correction and successful suites above
-are the actual compilation/runtime evidence. Cargo/rustc remain unavailable in
-this worker workspace. Future Rust handoffs must have a real CI-equivalent compile
+are the actual compilation/runtime evidence. At that push, Cargo/rustc were unavailable in
+this worker workspace (superseded by the cross-compilation checks below). Future
+Rust handoffs must have a real CI-equivalent compile
 check for production **and** nfs-qualification, including test targets; parser-only
 checks must not be presented as a substitute. This result-recording change is
 documentation only and does not change Rust inputs or invalidate the ongoing API
 runs. Both final SLES gate reports and independent review remain required.
+
+
+## Qualification diagnostic regression after batching (2026-12-15)
+
+Coordinator at `9a902f19`: production full API **188/188 three times** and CI
+production passed. CI qualification and its local reproduction failed
+`effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recovery`
+on the first `staging_allocate` case. The expected native errno diagnostic was
+missing, so these qualification runs are failures, not acceptance evidence.
+
+Cause: batched creates still call the shared `allocation::create` → `exclusive`
+→ `payload_io::native` fault wrapper. `staging_allocate` correctly injected EIO
+**before** its create syscall. Earlier layout directories had already been
+created and synced. The child then reported NoCreate for this untouched payload
+member; `planned_no_create` rejected retirement of a partially created batch
+with a generic error, masking the original `staging_allocate errno=5;` fact.
+The fence was conservative, but its diagnostic regressed.
+
+Correction: validate the exact current member/authorization first. With earlier
+positive outcomes, retain the complete Prepared group and return successfully
+from the NoCreate callback **without sending any retirement command**. The
+filesystem caller then returns the original native failure through the existing
+secret-safe diagnostic path. An untouched first member still uses the exact
+writer retirement exchange. No error is converted to successful delivery, and
+no receipt, adoption, deletion or new recovery permission is manufactured.
+
+All fourteen faults in the existing table were checked against the managed
+batched path; no new fault selector or fallback-only coverage replaces them:
+
+| Table fault | Shared batched-path boundary |
+| --- | --- |
+| staging_allocate | exclusive payload open through payload_io::native; earlier-member NoCreate keeps the group and preserves the native error |
+| staging_allocation_sync | payload object fsync through payload_io::native |
+| staging_allocation_directory_sync | payload parent fsync through payload_io::native |
+| manifest_allocate | exclusive manifest open through payload_io::native; untouched first-member NoCreate retains the existing retirement rule |
+| manifest_allocation_sync | manifest object fsync through payload_io::native |
+| manifest_staging_sync | manifest allocation parent fsync; also later manifest phase sync, both through payload_io::native |
+| manifest_truncate / manifest_seek / manifest_write | existing post-attach manifest operations through payload_io::effect |
+| manifest_writable / manifest_readonly | existing post-attach manifest opens/mode change through payload_io::native |
+| manifest_file_sync / manifest_read / manifest_directory_sync | existing manifest sync/read/publication operations through payload_io::effect/native |
+
+The API assertion now names the active fault when a native diagnostic is absent.
+A focused child test asserts that an exact later-member NoCreate succeeds while
+retaining the group and emits no retirement IPC; a wrong member still refuses.
+The API table retains its errno text, privacy, review, preserved-custody and
+restart-fence/recovery assertions. New execution results are recorded below;
+coordinator's full qualification rerun remains required.
+
+
+### Worker validation before the diagnostic-fix push
+
+Installed the pinned **Rust 1.99.0** toolchain and cross compiler in the ARM64
+worker; no project dependency or build input changed. With the gate's
+LIBSQLITE3_FLAGS, `cargo test --workspace --locked --target
+x86_64-unknown-linux-gnu --no-run` passed for production and again with
+`--features file-mover/nfs-qualification`. Both builds include all library,
+executable, API and TLS test targets. Workspace/all-target clippy with `-D warnings`
+passed in both modes, as did pinned cargo fmt and both trace checks.
+
+Using x86_64 user emulation, the delivery allocation protocol module passed
+**10/10 in each mode**, including the new later-member NoCreate control. The
+existing exclusive-NoCreate filesystem control passed **1/1 in each mode**.
+An initial native ARM64 compile was blocked by existing x86_64-specific st_nlink
+types; no unrelated architecture port was attempted. An initial emulated
+filesystem-control invocation with QEMU's -L prefix failed opening its scratch
+root (NOENT); explicit guest-loader/library paths preserving the worker's real
+filesystem view passed instead. No product or test assertion was changed to
+accommodate either environment mismatch.
+
+These are **supplemental compile/unit checks**, not SLES qualification: the
+cross linker/sysroot is Debian glibc 2.36, not cargo-libc/SLES glibc 2.22, and
+runtime unit checks used emulation. The native qualification API fault-table run
+and full SLES qualification suite remain pending coordinator/CI. In particular,
+no pass of that fourteen-case end-to-end test is claimed from source inspection
+or the focused unit control.
