@@ -93,7 +93,19 @@ impl Store {
         observation: AllocationObservation,
         checkpoint: AllocationCheckpoint,
     ) -> Result<AllocationRecord> {
+        self.prepare_destination_allocation_mode(authorization, observation, checkpoint, false)
+    }
+    fn prepare_destination_allocation_mode(
+        &self,
+        authorization: AllocationAuthorization,
+        observation: AllocationObservation,
+        checkpoint: AllocationCheckpoint,
+        recovery: bool,
+    ) -> Result<AllocationRecord> {
         self.call(move |db| {
+            if !recovery && db.boot_allocation_fenced(observation.job_id)? {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
             // Replace this file's optional in-memory hold with its durable
             // payload reservation. CLI first attempts may have no hold at all.
             let pending = if observation.kind == AllocationKind::Payload {
@@ -251,6 +263,67 @@ impl Store {
             checkpoint("destination_allocation_no_create_after_commit")?;
             Ok(())
         })
+    }
+    /// Startup continuation only: caller holds fresh custody and has observed
+    /// every pending object for the job before any create. Historical Attached
+    /// receipts never authorize another allocation. No name-based adoption.
+    pub fn resume_destination_allocation(
+        &self,
+        authorization: AllocationAuthorization,
+        observation: AllocationObservation,
+        checkpoint: AllocationCheckpoint,
+    ) -> Result<AllocationRecord> {
+        authorization.encode()?;
+        observation.encode()?;
+        let auth = authorization.clone();
+        let obs = observation.clone();
+        let prior = self.call(move |db| {
+            let c = &db.connection;
+            if cancellations::requested(c, obs.job_id)? {
+                return Err(StoreError::Cancelled);
+            }
+            let id = c
+                .query_row(
+                    "SELECT allocation_id FROM allocation_intents WHERE job_id=?1 AND kind=?2 \
+                 AND file_index=?3 AND attempt=?4 AND relative_path=?5",
+                    params![
+                        obs.job_id,
+                        obs.kind as i64,
+                        obs.file_index,
+                        obs.attempt,
+                        obs.relative_path
+                    ],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?;
+            let Some(id) = id else { return Ok(None) };
+            let record = read(c, id)?;
+            if record.observation.kind == AllocationKind::Payload
+                && let Some((_, bytes)) = db.limits
+            {
+                check_retained_bytes(c, 0, bytes, true, db.pending_bytes(None))?;
+            }
+            if !matches!(
+                record.phase,
+                AllocationPhase::Prepared | AllocationPhase::Receipted
+            ) || !same_allocation_scope(&record.observation, &obs)
+                || record.authorization.instance_id != auth.instance_id
+                || record.authorization.binding != auth.binding
+                || record.authorization.scope_pin != auth.scope_pin
+            {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
+            Ok(Some(record))
+        })?;
+        match prior {
+            Some(record) => Ok(record),
+            None => self.prepare_destination_allocation_mode(
+                authorization,
+                observation,
+                checkpoint,
+                true,
+            ),
+        }
     }
     pub fn receipt_destination_allocation(
         &self,

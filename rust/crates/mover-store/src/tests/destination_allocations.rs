@@ -976,14 +976,14 @@ fn destination_chain_pending_reopen_and_corrupt_last_parent_refuse() {
                 .unwrap();
         }
         drop(store);
-        let error = match Store::open(f.db()) {
-            Ok(_) => panic!("pending or corrupt chain must refuse"),
-            Err(error) => error,
-        };
         if corrupt {
-            assert!(matches!(error, StoreError::CorruptState));
+            assert!(matches!(Store::open(f.db()), Err(StoreError::CorruptState)));
         } else {
-            assert!(matches!(error, StoreError::AllocationRecoveryRequired));
+            let reopened = Store::open(f.db()).unwrap();
+            assert!(matches!(
+                reopened.get_for_effect(1),
+                Err(StoreError::AllocationRecoveryRequired)
+            ));
         }
     }
 }
@@ -1028,7 +1028,11 @@ fn destination_chain_attach_refusal_or_sql_error_preserves_entire_prepared_permi
         if refusal == "capacity" {
             assert!(matches!(error, StoreError::AdmissionFull));
         }
-        assert_whole_chain_prepared(&store);
+        if matches!(refusal, "cancel" | "capacity") {
+            assert_whole_chain_receipted(&store);
+        } else {
+            assert_whole_chain_prepared(&store);
+        }
     }
 }
 fn chain_cut_before(stage: &'static str) -> std::io::Result<()> {
@@ -1076,8 +1080,9 @@ fn destination_chain_commit_cuts_have_no_partial_resolution_or_normal_permission
         if applied {
             drop(reopened.unwrap());
         } else {
+            let reopened = reopened.unwrap();
             assert!(matches!(
-                reopened,
+                reopened.get_for_effect(1),
                 Err(StoreError::AllocationRecoveryRequired)
             ));
         }
@@ -1296,4 +1301,245 @@ fn destination_chain_manifest_resolution_rolls_back_with_normal_fact() {
             Ok(())
         })
         .unwrap();
+}
+
+fn assert_whole_chain_receipted(store: &Store) {
+    let rows = store.pending_allocation_objects_for_job(1, 0, 64).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter().all(
+            |r| r.phase == crate::allocations::AllocationPhase::Receipted && r.receipt.is_some()
+        )
+    );
+    assert!(store.transfer(1, 0).unwrap().is_none());
+}
+
+#[test]
+fn cancel_during_chain_keeps_every_positive_receipt_across_reopen() {
+    let (f, store, auth) = setup();
+    let chain = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    let records = chain_records(&chain);
+    store.admin_cancel(1, "operator", 1).unwrap();
+    assert!(matches!(
+        store.save_destination_chain_transfer(&transfer(), &records, checkpoint),
+        Err(StoreError::Cancelled)
+    ));
+    assert_whole_chain_receipted(&store);
+    drop(store);
+    let reopened = Store::open(f.db()).unwrap();
+    assert_whole_chain_receipted(&reopened);
+    assert!(matches!(
+        reopened.get_for_effect(1),
+        Err(StoreError::AllocationRecoveryRequired)
+    ));
+}
+
+#[test]
+fn prepared_chain_pages_count_groups_and_never_split_or_accept_a_mid_group_cursor() {
+    use crate::allocations::PendingAllocation;
+    let (f, store, auth) = setup();
+    let chain = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    let page = store.pending_allocations(0, 1).unwrap();
+    assert_eq!(page, vec![PendingAllocation::Chain(chain.clone())]);
+    assert_eq!(page[0].member_count(), 4);
+    assert_eq!(page[0].first_id(), chain.plans[0].id());
+    assert_eq!(page[0].last_id(), chain.plans[3].id());
+    for slot in 0..3 {
+        assert!(matches!(
+            store.pending_allocations(chain.plans[slot].id(), 1),
+            Err(StoreError::InvalidContext)
+        ));
+    }
+    assert!(
+        store
+            .pending_allocations(page[0].last_id(), 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.pending_allocations_for_job(1, 0, 1).unwrap(), page);
+    store
+        .mark_pending_allocation_fence(&page[0], "prepared group control", 1)
+        .unwrap();
+    assert_whole_chain_prepared(&store);
+    assert!(store.allocation_fenced(1).unwrap());
+    drop(store);
+    let inspected = StateInspection::open(f.db()).unwrap();
+    assert_eq!(inspected.pending_allocations(0, 1).unwrap(), page);
+    assert_eq!(inspected.connection.total_changes(), 0);
+}
+
+#[test]
+fn prepared_chain_page_cursor_resumes_at_the_next_object_without_duplicate_members() {
+    use crate::allocations::PendingAllocation;
+    let (f, store, auth) = setup();
+    let chain = store
+        .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+        .unwrap();
+    let input = Submission::new(
+        "g",
+        "next-group",
+        "/mnt/recordings/current",
+        vec![FileSpec::new("other", None).unwrap()],
+    )
+    .unwrap();
+    let mut c = context();
+    c.policy.group_by_generator = false;
+    c.destination_binding = Some("binding".into());
+    let job = store.accept(&input, &c).unwrap();
+    store.pin_destination(job.job_id, "binding", "pin").unwrap();
+    let claim = intent_for(&job, 0, 7);
+    store.begin_claim(&claim).unwrap();
+    store.finish_claim(&claim).unwrap();
+    let mut obs = observation(AllocationKind::Directory, "2", 10);
+    obs.job_id = job.job_id;
+    let object = store
+        .prepare_destination_allocation(auth, obs, checkpoint)
+        .unwrap();
+    let one = store.pending_allocations(0, 1).unwrap();
+    assert_eq!(one, vec![PendingAllocation::Chain(chain)]);
+    let two = store.pending_allocations(one[0].last_id(), 1).unwrap();
+    assert_eq!(two, vec![PendingAllocation::Object(Box::new(object))]);
+    assert!(
+        store
+            .pending_allocations(two[0].last_id(), 1)
+            .unwrap()
+            .is_empty()
+    );
+    let all = store.pending_allocations(0, 64).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all.iter()
+            .map(PendingAllocation::member_count)
+            .sum::<usize>(),
+        5
+    );
+    drop(store);
+    let state = StateInspection::open(f.db()).unwrap();
+    assert_eq!(state.pending_allocations(one[0].last_id(), 1).unwrap(), two);
+    assert_eq!(state.connection.total_changes(), 0);
+}
+
+#[test]
+fn cancelled_manifest_chain_keeps_its_receipt_without_manifest_write_permission() {
+    use crate::allocations::chain::{ChainParent, PreparedChain};
+    let (f, store, auth) = setup();
+    let r = records(&store, &auth);
+    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    published(&store, &transfer());
+    let mut m = ManifestRecord {
+        job_id: 1,
+        bytes: "manifest".into(),
+        sha256: "a".repeat(64),
+        phase: 0,
+        object: None,
+    };
+    store.save_manifest(&m).unwrap();
+    let mut plan = chain_proposal(&auth).plans[0].clone();
+    plan.count = 1;
+    plan.kind = AllocationKind::Manifest;
+    plan.attempt = 1;
+    plan.relative_path = "1/.staging/COMMITTED.part".into();
+    plan.parent = ChainParent::Known(object(21), 0o700);
+    let chain = store
+        .prepare_destination_chain(
+            PreparedChain {
+                authorization: auth,
+                plans: vec![plan],
+            },
+            checkpoint,
+        )
+        .unwrap();
+    let proof = chain_records_at(&chain, 40);
+    store.admin_cancel(1, "operator", 1).unwrap();
+    m.phase = 1;
+    m.object = Some(object(40));
+    assert!(matches!(
+        store.save_destination_chain_manifest(&m, &proof, checkpoint),
+        Err(StoreError::Cancelled)
+    ));
+    assert_eq!(store.manifest(1).unwrap().unwrap().phase, 0);
+    let pending = store.pending_allocation_objects_for_job(1, 0, 64).unwrap();
+    assert_eq!(pending, proof);
+    drop(store);
+    let reopened = Store::open(f.db()).unwrap();
+    assert_eq!(
+        reopened
+            .pending_allocation_objects_for_job(1, 0, 64)
+            .unwrap(),
+        proof
+    );
+    assert_eq!(reopened.manifest(1).unwrap().unwrap().phase, 0);
+}
+
+#[test]
+fn prepared_chain_count_missing_member_and_partial_phase_refuse_group_inspection() {
+    for fault in ["count", "missing", "phase", "zero"] {
+        let (f, store, auth) = setup();
+        let chain = store
+            .prepare_destination_chain(chain_proposal(&auth), checkpoint)
+            .unwrap();
+        let first = chain.plans[0].id();
+        let last = chain.plans[3].id();
+        let mut wrong = chain.plans[0].clone();
+        wrong.count = 3;
+        let raw = wrong.encode().unwrap();
+        let mut zero = chain.plans[0].clone();
+        zero.batch = 0;
+        zero.slot = 1;
+        let zero = zero.encode().unwrap();
+        let receipt = chain_records(&chain)[3]
+            .receipt
+            .as_ref()
+            .unwrap()
+            .encode()
+            .unwrap();
+        store
+            .call(move |db| {
+                match fault {
+                    "count" => {
+                        db.connection.execute(
+                            "UPDATE allocation_intents SET observation=?2 WHERE allocation_id=?1",
+                            params![first, raw],
+                        )?;
+                    }
+                    "missing" => {
+                        db.connection.execute(
+                            "DELETE FROM allocation_intents WHERE allocation_id=?1",
+                            [last],
+                        )?;
+                    }
+                    "zero" => {
+                        db.connection.execute(
+                            "UPDATE allocation_intents SET observation=?2 WHERE allocation_id=?1",
+                            params![first, zero],
+                        )?;
+                    }
+                    _ => {
+                        db.connection.execute(
+                            "UPDATE allocation_intents SET phase=1,receipt=?2 \
+                             WHERE allocation_id=?1",
+                            params![last, receipt],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                store.pending_allocations(0, 1),
+                Err(StoreError::CorruptState)
+            ),
+            "{fault}: invalid groups must never become partial pages"
+        );
+        drop(store);
+        assert!(
+            matches!(Store::open(f.db()), Err(StoreError::CorruptState)),
+            "{fault}"
+        );
+    }
 }

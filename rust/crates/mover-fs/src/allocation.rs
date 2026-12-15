@@ -1,4 +1,5 @@
 //! One-object destination creates. The journal lives in the coordinator, not here.
+pub mod recovery;
 use super::*;
 use mover_store::allocations::{
     AllocationBoundary, AllocationKind, AllocationObservation, AllocationPhase, AllocationReceipt,
@@ -15,6 +16,14 @@ pub trait AllocationSink {
         Ok(())
     }
     fn receipts_deferred(&self) -> bool {
+        false
+    }
+    /// Only the pre-READY reconciliation session may reuse a positive receipt.
+    fn resuming(&self) -> bool {
+        false
+    }
+    /// Repeating an old Prepared descriptor requires reliable local absence.
+    fn replaying(&self, _: &AllocationRecord) -> bool {
         false
     }
     fn prepare(
@@ -222,13 +231,62 @@ pub(super) fn create(
     let observed_path = path_snapshot(t, root, parent, &namespace, &observation)?;
     sink.begin_chain(t, &observation)?;
     let prepared = sink.prepare(&observation)?;
-    if prepared.observation != observation
-        || prepared.phase != AllocationPhase::Prepared
-        || prepared.receipt.is_some()
-        || prepared.id <= 0
-    {
+    let same_scope = if sink.resuming() {
+        mover_store::allocations::same_allocation_scope(&prepared.observation, &observation)
+    } else {
+        prepared.observation == observation
+    };
+    if !same_scope || prepared.id <= 0 {
         return Err("invalid allocation permission".into());
     }
+    if sink.resuming() && prepared.phase == AllocationPhase::Receipted {
+        let receipt = prepared
+            .receipt
+            .as_ref()
+            .ok_or("missing recovery receipt")?;
+        if receipt.allocation_id != prepared.id
+            || !receipt.synced
+            || receipt.descriptor_sha256
+                != allocation_digest(&prepared.authorization, &prepared.observation)?
+        {
+            return Err("invalid recovery receipt".into());
+        }
+        let fd = fs::openat(
+            parent,
+            name,
+            if directory { DIRECTORY } else { FILE },
+            Mode::empty(),
+        )?;
+        let actual = if directory {
+            owned_directory(&fd, true)?
+        } else {
+            source(&fd)?
+        };
+        if (actual.device, actual.inode, actual.uid)
+            != (
+                receipt.object.device,
+                receipt.object.inode,
+                receipt.object.uid,
+            )
+            || !directory && actual != receipt.object
+            || fs::fstat(&fd)?.st_mode & 0o7777 != receipt.mode
+        {
+            return Err("recovery object changed".into());
+        }
+        if path_snapshot(t, root, parent, &namespace, &prepared.observation)? != observed_path {
+            return Err(ClaimError::ObservationChanged.into());
+        }
+        return Ok(fd);
+    }
+    if prepared.phase != AllocationPhase::Prepared || prepared.receipt.is_some() {
+        return Err("invalid allocation permission".into());
+    }
+    if sink.replaying(&prepared) && fs::fstatfs(root)?.f_type == 0x6969 {
+        return Err("remote exclusive absence is not established".into());
+    }
+    // The original committed descriptor remains the digest authority after
+    // restart; mutable directory metadata must not rewrite that descriptor.
+    let observation = prepared.observation.clone();
     let before_create = (|| -> AllocationResult<()> {
         qualification_pause(allocation_checkpoint(
             kind,
@@ -629,5 +687,50 @@ mod tests {
         .expect_err("NFS EEXIST is ambiguous even with a live child");
         assert!(error.to_string().contains("errno=17"));
         assert_eq!(sink.0, 0, "NFS collision must keep Prepared/fenced");
+    }
+    #[test]
+    fn recovery_parent_accepts_reserved_layout_but_refuses_escape_and_symlinks() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let scratch = std::env::temp_dir().join(format!(
+            "mover-fs-recovery-parent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch)
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.join("1"))
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.join("1/.staging"))
+            .unwrap();
+        let root = root(scratch.to_str().unwrap()).unwrap();
+        let mut observation = record().observation;
+        observation.relative_path = "1/.staging/COMMITTED.part".into();
+        assert!(FileSpec::new(&observation.relative_path, None).is_err());
+        let (parent, name) = recovery::destination_parent(&root, &observation).unwrap();
+        assert_eq!(name, "COMMITTED.part");
+        assert_eq!(
+            fs::fstat(&parent).unwrap().st_ino,
+            std::fs::metadata(scratch.join("1/.staging")).unwrap().ino()
+        );
+        for path in ["1/../escape", "/absolute", "1//empty", "1/./dot"] {
+            observation.relative_path = path.into();
+            assert!(
+                recovery::destination_parent(&root, &observation).is_err(),
+                "{path}"
+            );
+        }
+        std::os::unix::fs::symlink(".staging", scratch.join("1/link")).unwrap();
+        observation.relative_path = "1/link/COMMITTED.part".into();
+        assert!(recovery::destination_parent(&root, &observation).is_err());
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 }

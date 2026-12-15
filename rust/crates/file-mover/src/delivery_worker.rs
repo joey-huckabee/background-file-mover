@@ -198,6 +198,8 @@ struct Request {
     journal_allocations: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     known_directories: Vec<allocation::KnownDirectory>,
+    #[serde(default, skip_serializing_if = "no_leftovers")]
+    recovering_allocations: bool,
 }
 fn request_bytes(request: &mut Request) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(request)?;
@@ -279,6 +281,7 @@ struct Session {
     allocations: Vec<mover_store::allocations::AllocationRecord>,
     chain: Option<mover_store::allocations::chain::PreparedChain>,
     known_directories: Vec<allocation::KnownDirectory>,
+    recovery: bool,
     /// Last validated child diagnostic (bounded, path-free).
     diagnostic: Option<String>,
     /// Coordinator end of the child's advisory progress channel.
@@ -331,6 +334,7 @@ impl Session {
             allocations: Vec::new(),
             chain: None,
             known_directories: Vec::new(),
+            recovery: false,
             diagnostic: None,
             progress,
             job,
@@ -416,6 +420,7 @@ impl Session {
             source_authorization: self.source_authorization.clone(),
             journal_allocations: store.is_some(),
             known_directories,
+            recovering_allocations: self.recovery,
         };
         let bytes = request_bytes(&mut request)?;
         write_frame(&mut self.channel, &bytes, LIMIT)?;
@@ -914,7 +919,9 @@ fn setup_file<'a>(
     halt_point(layout.map(|(_, halt)| halt))?;
     let t = match existing {
         Some(t) if t.phase == TransferPhase::Intent => {
-            holds.push(store.transfer_capacity(id, index)?);
+            if !session.recovery {
+                holds.push(store.transfer_capacity(id, index)?);
+            }
             let next = session.transfer_allocating(
                 Operation::Restart {
                     assignment: Assignment::new(&t, &c),
@@ -934,7 +941,9 @@ fn setup_file<'a>(
         }
         Some(t) => t,
         None => {
-            holds.push(store.transfer_capacity(id, index)?);
+            if !session.recovery {
+                holds.push(store.transfer_capacity(id, index)?);
+            }
             let mut template = if index > 0 {
                 anchor.ok_or("missing recording anchor")?
             } else {
@@ -1248,7 +1257,7 @@ fn deliver_steps<'a>(
     parallel_diagnostic: &mut Option<String>,
 ) -> Result<bool> {
     let _timing = span("delivery_job", id, -1, 0);
-    let job = store.get(id)?.ok_or("unknown job")?;
+    let job = store.get_for_effect(id)?.ok_or("unknown job")?;
     if shared.is_some_and(|s| {
         !s.matches_path(&job.context.destination_path) || job.context.destination_binding.is_none()
     }) {
@@ -1430,6 +1439,113 @@ fn deliver_steps<'a>(
     }
     Ok(true)
 }
+/// Pre-READY continuation only. It creates/attaches missing empty allocations
+/// through the usual journal protocol, but NEVER copies, writes a manifest,
+/// publishes or deletes. Every old pending object was freshly checked first.
+pub(crate) fn recover_allocations(
+    store: &Store,
+    job: &mover_store::Accepted,
+    records: &[mover_store::allocations::AllocationRecord],
+    source: &LocalClaimLock,
+    destination: &LocalClaimLock,
+    stop: &AtomicBool,
+) -> Result<()> {
+    use mover_store::allocations::AllocationKind;
+    let id = job.job_id;
+    if job.recording.handoff() != Handoff::Ready202 {
+        return Err("destination allocation lacks complete source handoff".into());
+    }
+    stop_if_cancelled(store, id)?;
+    let component = job.recording.submission().destination_component(id);
+    let mut files = std::collections::BTreeSet::new();
+    let mut manifest = false;
+    for record in records {
+        let o = &record.observation;
+        match o.kind {
+            AllocationKind::Claim => return Err("mixed allocation recovery scope".into()),
+            AllocationKind::Payload => {
+                files.insert(o.file_index as usize);
+            }
+            AllocationKind::Manifest => manifest = true,
+            AllocationKind::Directory => {
+                let index = if o.relative_path == component
+                    || o.relative_path == format!("{component}/.staging")
+                {
+                    Some(0)
+                } else if let Some(index) = o
+                    .relative_path
+                    .strip_prefix(&format!("{component}/.staging/"))
+                {
+                    index.parse::<usize>().ok()
+                } else {
+                    job.recording.submission().files().iter().position(|f| {
+                        format!("{component}/{}", f.relative_path())
+                            .starts_with(&(o.relative_path.clone() + "/"))
+                    })
+                }
+                .ok_or("allocation has no normal file context")?;
+                if index >= job.recording.submission().files().len() {
+                    return Err("allocation file context changed".into());
+                }
+                files.insert(index);
+            }
+        }
+    }
+    let mut session = open_session(
+        store,
+        id,
+        job,
+        source,
+        Some(destination),
+        mover_fs::DEFAULT_COPY_BUFFER,
+        stop,
+    )?
+    .ok_or("destination allocation unavailable")?;
+    session.recovery = true;
+    let mut holds = Vec::new();
+    for index in files {
+        let _ = setup_file(store, id, index, job, &mut session, &mut holds, stop, None)?;
+    }
+    if manifest {
+        let prior = store
+            .manifest(id)?
+            .ok_or("manifest recovery context missing")?;
+        if prior.phase != 0 {
+            return Err("manifest recovery phase changed".into());
+        }
+        let expected = mover_fs::expected_manifest(store, id)?;
+        if prior.bytes != expected.bytes || prior.sha256 != expected.sha256 {
+            return Err("manifest recovery identity changed".into());
+        }
+        let anchor = store.transfer(id, 0)?.ok_or("recording anchor missing")?;
+        let claim = claim(store, id, 0)?;
+        let reply = session.call_inner(
+            Operation::Manifest {
+                assignment: Assignment::new(&anchor, &claim),
+                manifest: ManifestWire::new(&prior),
+            },
+            stop,
+            Some(store),
+        )?;
+        if reply.error.is_some() || reply.transfer.is_some() {
+            return Err("manifest allocation recovery failed".into());
+        }
+        let next = reply
+            .manifest
+            .ok_or("manifest allocation receipt missing")?
+            .decode(&prior.bytes)?;
+        if next.job_id != id
+            || next.phase != 1
+            || next.bytes != prior.bytes
+            || next.sha256 != prior.sha256
+        {
+            return Err("manifest allocation recovery receipt changed".into());
+        }
+        allocation::save_manifest(store, &next, &mut session)?;
+    }
+    Ok(())
+}
+
 pub fn worker() -> Result<()> {
     let mut channel = UnixStream::from(std::io::stderr().as_fd().try_clone_to_owned()?);
     channel.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -1796,6 +1912,7 @@ pub fn worker() -> Result<()> {
                             channel: &mut channel,
                             sequence,
                             known_directories: request.known_directories.clone(),
+                            recovery: request.recovering_allocations,
                             authorization: mover_store::allocations::AllocationAuthorization {
                                 instance_id: receipt.state_instance_id,
                                 worker_epoch: _instance.worker_epoch()?,
@@ -1990,6 +2107,7 @@ mod tests {
                 source_authorization: None,
                 journal_allocations: false,
                 known_directories: Vec::new(),
+                recovering_allocations: false,
             })
             .unwrap()
             .len()
@@ -2060,6 +2178,7 @@ mod tests {
             allocations: Vec::new(),
             chain: None,
             known_directories: Vec::new(),
+            recovery: false,
             diagnostic: None,
             progress: mover_fs::progress_pair().unwrap().0,
             job: 1,

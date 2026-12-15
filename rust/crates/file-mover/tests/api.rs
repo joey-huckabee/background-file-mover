@@ -1,3 +1,6 @@
+#[path = "support/allocation_recovery.rs"]
+mod allocation_recovery;
+
 #[path = "support/destination_allocations.rs"]
 mod destination_allocations;
 
@@ -187,12 +190,10 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
             assert!(!log.contains("private recording contents"), "{fault}");
             assert!(!log.contains(f.root.to_str().unwrap()), "{fault}");
             if !recoverable {
-                // R04-3 journals every exclusive destination create. Until R04-4,
-                // an uncertain allocation now fences startup, not just retry.
-                assert!(
-                    refused_start(&f.root.join("config.json"))
-                        .contains("AllocationRecoveryRequired")
-                );
+                // Batched staging leaves a whole P1 group unreceipted even
+                // when this member's create never ran. Preserve that group;
+                // planned earlier children are not durable ownership proof.
+                claim_allocations::start_fenced(&mut f);
                 assert_eq!(committed.exists(), committed_name);
                 assert_eq!(
                     std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),

@@ -49,6 +49,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let config = read_config(&config_path)?;
         return file_mover::account_cli::run(config_path, config, action, args.collect());
     }
+    if path == "--inspect-allocations" {
+        let config = args.next().ok_or("configuration path required")?;
+        let mut after = 0_i64;
+        let mut limit = 32_u32;
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--after" => after = args.next().ok_or("allocation cursor required")?.parse()?,
+                "--limit" => limit = args.next().ok_or("page limit required")?.parse()?,
+                _ => return Err("unexpected allocation inspection argument".into()),
+            }
+        }
+        return file_mover::allocation_recovery::inspect_pending(
+            read_config(&config)?,
+            after,
+            limit,
+        );
+    }
+    if path == "--internal-allocation-worker" {
+        if args.next().is_some() {
+            return Err("internal worker takes no arguments".into());
+        }
+        return file_mover::allocation_recovery::worker();
+    }
     if path == "--internal-source-space-worker" {
         if args.next().is_some() {
             return Err("internal worker takes no arguments".into());
