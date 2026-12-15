@@ -625,3 +625,18 @@ commands, safety limits and pending measurements](DURABLE-DELIVERY-ALLOCATION.md
 The 10 s assertion, polling and original test remain unchanged. Preserve the
 per-parent durability proof; do not infer regression resolution from alone
 measurements or erase these observations because the sustained test now passes.
+
+
+## 2026-12-15 nested alone comparison confirms additional delivery latency
+
+Coordinator compared main `8fe7435a` and #159 `1d93b62e` on the same release host,
+alternating two rounds of three samples. Post-202→Committed means were **2174.5 ms
+main vs 3152.0 ms candidate (+977.5 ms / +45.0%)**; admission+claim was slightly
+faster on the candidate (~1276 vs ~1339 ms). This supports a real delivery latency
+regression, separately from loaded test failure attribution. All raw reported
+samples and qualification-only phase profiling commands are in
+[DURABLE-DELIVERY-ALLOCATION](DURABLE-DELIVERY-ALLOCATION.md#measured-nested-delivery-regression-and-phase-profiling-2026-12-15).
+No phase cause or post-fix residual has been measured yet. Preserve the 10 s
+bound, compare profiler on/off overhead, and use writer/IPC/fsync/phase evidence
+before selecting a fix. Do not classify the additional latency as noise or claim
+it resolved because the sustained test passed three full runs.

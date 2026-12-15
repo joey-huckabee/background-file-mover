@@ -2,7 +2,7 @@
 mod allocation;
 use super::payload::{Assignment, Supervised};
 use mover_core::{ClaimIntent, Handoff, ManifestRecord, ObjectIdentity, Transfer, TransferPhase};
-use mover_fs::LocalClaimLock;
+use mover_fs::{delivery_timing::span, LocalClaimLock};
 use mover_store::Store;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -301,6 +301,7 @@ impl Session {
         job: i64,
         files: usize,
     ) -> Result<Self> {
+        let _timing = span("session_spawn", job, -1, 0);
         let (mut channel, worker) = UnixStream::pair()?;
         channel.set_read_timeout(Some(Duration::from_millis(100)))?;
         channel.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -391,6 +392,14 @@ impl Session {
         }
         let removing = matches!(&command, Operation::RemoveSource { .. });
         let copying = matches!(&command, Operation::Payload { assignment } if assignment.is_copy());
+        let stage = match &command {
+            Operation::Prepare { .. } => "dispatch_layout_prepare",
+            Operation::Restart { .. } => "dispatch_layout_restart",
+            Operation::Open { .. } => "dispatch_open",
+            Operation::Manifest { .. } => "dispatch_manifest",
+            _ => "dispatch_other",
+        };
+        let _timing = span(stage, self.job, -1, 0);
         self.sequence += 1;
         let known_directories = if store.is_some() && matches!(&command, Operation::Prepare { .. })
         {
@@ -788,6 +797,7 @@ fn open_session(
     copy_buffer: usize,
     stop: &AtomicBool,
 ) -> Result<Option<Session>> {
+    let _timing = span("session_open", id, -1, 0);
     let mut session = Session::start(guard, shared, id, job.recording.submission().files().len())?;
     let opened = session.call(
         Operation::Open {
@@ -863,7 +873,10 @@ fn setup_file<'a>(
             }
         }
     }
-    let state = store.delivery_file_state(id, index, paths)?;
+    let state = {
+        let _timing = span("file_state_owner", id, index as i64, 0);
+        store.delivery_file_state(id, index, paths)?
+    };
     if state.cancelled {
         return Err(Box::new(DeliveryCancelled));
     }
@@ -877,11 +890,19 @@ fn setup_file<'a>(
     let allocating = existing
         .as_ref()
         .is_none_or(|t| t.phase == TransferPhase::Intent);
+    let wait_timing = layout
+        .filter(|_| allocating)
+        .map(|_| span("layout_mutex_wait", id, index as i64, 0));
     let _layout = if allocating {
         layout.map(|(lock, _)| lock.lock().unwrap_or_else(|e| e.into_inner()))
     } else {
         None
     };
+    drop(wait_timing);
+    let _hold_timing = _layout
+        .as_ref()
+        .map(|_| span("layout_mutex_hold", id, index as i64, 0));
+    let _setup_timing = span("file_setup", id, index as i64, 0);
     if stop.load(Ordering::Relaxed) {
         return Err("delivery dispatch stopped".into());
     }
@@ -983,11 +1004,25 @@ fn advance_file(
         if t.phase == TransferPhase::Verified {
             let mut authorized = t.clone();
             authorized.phase = TransferPhase::PublishIntent;
-            store.save_transfer(&authorized)?;
+            {
+                let _timing = span(
+                    "payload_publish_intent_owner",
+                    t.job_id,
+                    t.file_index as i64,
+                    0,
+                );
+                store.save_transfer(&authorized)?;
+            }
             t = authorized;
         }
         if t.phase == from {
             halted()?;
+            let phase = match from {
+                TransferPhase::Intent => "payload_copy",
+                TransferPhase::Copied => "payload_verify",
+                _ => "payload_publication",
+            };
+            let timing = span(phase, t.job_id, t.file_index as i64, 0);
             let next = session.transfer(
                 Operation::Payload {
                     assignment: Assignment::new(&t, c),
@@ -1004,7 +1039,11 @@ fn advance_file(
             if next != expected {
                 return Err("payload receipt mismatch".into());
             }
-            store.save_transfer(&next)?;
+            drop(timing);
+            {
+                let _timing = span("payload_phase_save_owner", t.job_id, t.file_index as i64, 0);
+                store.save_transfer(&next)?;
+            }
             t = next;
         }
     }
@@ -1203,6 +1242,7 @@ fn deliver_steps<'a>(
     tuning: Tuning,
     parallel_diagnostic: &mut Option<String>,
 ) -> Result<bool> {
+    let _timing = span("delivery_job", id, -1, 0);
     let job = store.get(id)?.ok_or("unknown job")?;
     if shared.is_some_and(|s| {
         !s.matches_path(&job.context.destination_path) || job.context.destination_binding.is_none()
@@ -1275,7 +1315,10 @@ fn deliver_steps<'a>(
     }
     *file = None;
     stop_if_cancelled(store, id)?;
-    let expected = mover_fs::expected_manifest(store, id)?;
+    let expected = {
+        let _timing = span("manifest_build", id, -1, 0);
+        mover_fs::expected_manifest(store, id)?
+    };
     let mut m = match store.manifest(id)? {
         Some(m) => m,
         None => {
@@ -1297,6 +1340,14 @@ fn deliver_steps<'a>(
                 None,
             );
         }
+        let phase = match m.phase {
+            0 => "manifest_allocate",
+            1 => "manifest_write",
+            2 => "manifest_verify",
+            3 => "manifest_publication",
+            _ => "manifest_custody",
+        };
+        let timing = span(phase, id, -1, 0);
         let r = session.call_inner(
             Operation::Manifest {
                 assignment: Assignment::new(&anchor, &c),
@@ -1305,6 +1356,7 @@ fn deliver_steps<'a>(
             stop,
             (m.phase == 0).then_some(store),
         )?;
+        drop(timing);
         if m.phase == 3 {
             crate::logging::context(
                 crate::logging::Level::Debug,
@@ -1345,6 +1397,16 @@ fn deliver_steps<'a>(
         if m.phase == 0 {
             allocation::save_manifest(store, &next, &mut session.allocations)?;
         } else {
+            let _timing = span(
+                if next.phase == 4 {
+                    "manifest_commit_owner"
+                } else {
+                    "manifest_phase_save_owner"
+                },
+                id,
+                -1,
+                0,
+            );
             store.save_manifest(&next)?;
         }
 

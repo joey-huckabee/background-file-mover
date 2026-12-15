@@ -1,8 +1,8 @@
 //! One-object destination creates. The journal lives in the coordinator, not here.
 use super::*;
 use mover_store::allocations::{
-    AllocationBoundary, AllocationKind, AllocationObservation, AllocationPhase, AllocationReceipt,
-    AllocationRecord, allocation_checkpoint, allocation_digest,
+    allocation_checkpoint, allocation_digest, AllocationBoundary, AllocationKind,
+    AllocationObservation, AllocationPhase, AllocationReceipt, AllocationRecord,
 };
 pub type AllocationResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait AllocationSink {
@@ -36,6 +36,7 @@ pub trait AllocationSink {
     ) -> AllocationResult<()>;
 }
 pub fn checkpoint(stage: &'static str) -> std::io::Result<()> {
+    crate::delivery_timing::point(stage);
     qualification_pause(stage).map_err(std::io::Error::other)
 }
 // Pin every traversed directory in memory while the writer commits. The durable
@@ -231,6 +232,12 @@ pub(super) fn create(
         sink.no_create(&prepared)?;
         return Err(error);
     }
+    let create_timing = crate::delivery_timing::span(
+        "allocation_create",
+        t.job_id,
+        t.file_index as i64,
+        prepared.id,
+    );
     let fd = if directory {
         exclusive(parent, sink, &prepared, "staging_directory_create", || {
             fs::mkdirat(parent, name, Mode::RWXU)
@@ -262,6 +269,7 @@ pub(super) fn create(
         ))?;
         fd
     };
+    drop(create_timing);
     #[cfg(feature = "nfs-qualification")]
     if std::env::var("FILE_MOVER_QUALIFICATION_DESTINATION_ALLOCATION_SYNC_FAILURE")
         .ok()
@@ -279,14 +287,44 @@ pub(super) fn create(
         AllocationKind::Payload => "staging_allocation_sync",
         _ => "staging_directory_sync",
     };
-    payload_io::native(object_sync, || fs::fsync(&fd))?;
+    {
+        let _timing = crate::delivery_timing::span(
+            "allocation_object_sync",
+            t.job_id,
+            t.file_index as i64,
+            prepared.id,
+        );
+        payload_io::native(object_sync, || fs::fsync(&fd))?;
+    }
     let parent_sync = match kind {
         AllocationKind::Manifest => "manifest_staging_sync",
         AllocationKind::Payload => "staging_allocation_directory_sync",
         _ => "staging_directory_sync",
     };
-    payload_io::native(parent_sync, || fs::fsync(parent))?;
-    payload_io::native("staging_directory_sync", || fs::fsync(root))?;
+    {
+        let _timing = crate::delivery_timing::span(
+            "allocation_parent_sync",
+            t.job_id,
+            t.file_index as i64,
+            prepared.id,
+        );
+        payload_io::native(parent_sync, || fs::fsync(parent))?;
+    }
+    {
+        let _timing = crate::delivery_timing::span(
+            "allocation_root_sync",
+            t.job_id,
+            t.file_index as i64,
+            prepared.id,
+        );
+        payload_io::native("staging_directory_sync", || fs::fsync(root))?;
+    }
+    let postcheck_timing = crate::delivery_timing::span(
+        "allocation_postcheck",
+        t.job_id,
+        t.file_index as i64,
+        prepared.id,
+    );
     let stat = fs::fstat(&fd)?;
     let mode = stat.st_mode & 0o7777;
     if mode != if directory { 0o700 } else { 0o600 } {
@@ -320,6 +358,7 @@ pub(super) fn create(
         mode,
         synced: true,
     };
+    drop(postcheck_timing);
     sink.receipt(&prepared, &receipt)?;
     qualification_pause(allocation_checkpoint(
         kind,

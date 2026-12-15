@@ -1,5 +1,6 @@
 //! Bounded rendezvous on the inherited delivery channel. No child SQLite access.
 use super::*;
+use mover_fs::delivery_timing::span;
 use mover_store::allocations::{
     AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
     AllocationReceipt, AllocationRecord,
@@ -185,6 +186,7 @@ impl Session {
                 if !scope.allows(&obs) {
                     return Err("allocation scope mismatch".into());
                 }
+                let _timing = span("allocation_prepare_owner", obs.job_id, obs.file_index, 0);
                 let record = store
                     .prepare_destination_allocation(auth, obs, mover_fs::allocation::checkpoint)
                     .map_err(store_error)?;
@@ -202,6 +204,12 @@ impl Session {
                 if record.authorization != auth || !scope.allows(&record.observation) {
                     return Err("allocation receipt scope mismatch".into());
                 }
+                let _timing = span(
+                    "allocation_receipt_owner",
+                    record.observation.job_id,
+                    record.observation.file_index,
+                    record.id,
+                );
                 let record = store.receipt_destination_allocation(
                     &record,
                     receipt,
@@ -309,6 +317,7 @@ impl ChildSink<'_> {
 }
 impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
     fn prepare(&mut self, obs: &AllocationObservation) -> Result<AllocationRecord> {
+        let _timing = span("allocation_prepare_ipc", obs.job_id, obs.file_index, 0);
         let record = self
             .exchange(Event::Prepare {
                 observation: obs.encode()?,
@@ -336,6 +345,12 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
         Ok(())
     }
     fn receipt(&mut self, record: &AllocationRecord, receipt: &AllocationReceipt) -> Result<()> {
+        let _timing = span(
+            "allocation_receipt_ipc",
+            record.observation.job_id,
+            record.observation.file_index,
+            record.id,
+        );
         let ack = self
             .exchange(Event::Receipt {
                 record: Wire::new(record)?,
@@ -400,6 +415,12 @@ pub(super) fn save_transfer(
     allocations: &mut Vec<AllocationRecord>,
 ) -> Result<()> {
     let records = std::mem::take(allocations);
+    let _timing = span(
+        "allocation_transfer_attach",
+        t.job_id,
+        t.file_index as i64,
+        0,
+    );
     store
         .save_allocated_transfer(t, &records)
         .map_err(store_error)?;
@@ -411,6 +432,7 @@ pub(super) fn save_manifest(
     allocations: &mut Vec<AllocationRecord>,
 ) -> Result<()> {
     let records = std::mem::take(allocations);
+    let _timing = span("allocation_manifest_attach", m.job_id, -1, 0);
     store
         .save_allocated_manifest(m, &records)
         .map_err(store_error)?;

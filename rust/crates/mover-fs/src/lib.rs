@@ -175,6 +175,7 @@ pub fn destination_unavailable(path: &str) -> bool {
     )
 }
 pub mod allocation;
+pub mod delivery_timing;
 pub use manifest::manifest_step_effect_journaled;
 pub use manifest::publish_manifest_effect;
 pub use manifest::{expected_manifest, manifest_step_effect};

@@ -215,3 +215,11 @@ Add a main-equivalent Store command control and actual-main/candidate alone
 latency measurement; retain parent-receipt-before-child durability and the 10 s
 assertion. [Measurement/evidence status](DURABLE-DELIVERY-ALLOCATION.md#nested-delivery-residual-latency-controls-not-a-relaxed-bound-2026-12-15)
 is pending, with no gate/status closure.
+
+
+R17 update (2026-12-15, #159 nested profile): record alternating actual-main/
+candidate release measurements (+977.5 ms mean post-202 latency). Add opt-in
+qualification-only nonblocking timing telemetry and a bounded test collector/
+analyzer; no custody barrier, timeout, product setting or gate status changes.
+[Attribution remains pending](DURABLE-DELIVERY-ALLOCATION.md#measured-nested-delivery-regression-and-phase-profiling-2026-12-15),
+not fixed by assertion or accepted as an inherent-cost exemption.

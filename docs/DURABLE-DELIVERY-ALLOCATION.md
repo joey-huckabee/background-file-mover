@@ -738,3 +738,116 @@ latency numbers are available yet.** Cargo is unavailable here; controls and
 counts remain execution-pending. Run the full API suite to assess the original
 under-load failure separately: an alone measurement cannot qualify loaded
 latency. No performance exception, release gate closure or bound change is made.
+
+
+## Measured nested delivery regression and phase profiling (2026-12-15)
+
+Coordinator's same-host release measurements, two alternating rounds of three
+samples each (baseline `8fe7435a`, candidate `1d93b62e`; fmt successor `adb36e0c`):
+
+| Measure | Main | Candidate | Difference |
+| --- | --- | --- | --- |
+| Post-202→recorded Committed, ms | 2063 / 2268 / 2010 / 2443 / 2134 / 2129 | 2892 / 2984 / 3192 / 2980 / 3176 / 3688 | Mean **2174.5→3152.0 ms**, **+977.5 ms / +45.0%** |
+| Mean admission+claim | ~1339 ms | ~1276 ms | ~63 ms faster, not the source of the post-202 regression. |
+| Mean submission→commit | ~3514 ms | ~4429 ms | ~915 ms slower. |
+| Status polls | ~101 | ~147 | More observed elapsed delivery time; not an extra writer command count. |
+
+This is an actual candidate regression in the reported alone measurement, not
+just a command-count estimate. Earlier three full-suite sustained passes do not
+resolve it. There is **no attribution or new residual-after-fix number yet**.
+The 10 s loaded assertion remains unchanged; no inherent-cost exception is claimed.
+
+### What inspection does and does not establish
+
+The ordinary fixture leaves `delivery_file_concurrency=1` (the shared default).
+That path calls setup with no per-job layout mutex, so mutex contention cannot
+explain this particular serial measurement. Parallel runs do use the mutex.
+Allocation events reuse the existing session child; a prepare or receipt does
+not spawn another process. The parent's 100 ms socket read timeout is not a
+per-event sleep: reads can return as soon as bytes arrive. The existing 100 ms
+delivery-loop idle sleep is once per outer dispatch loop, not once per allocation.
+The watchdog scope polling/backoff branch is gated by a tracked probe; it is
+not the ordinary non-systemd measurement path. None of those observations
+establishes whether the extra time is SQLite sync, child fsync, queue/scheduler
+wait, parsing/authority checks, transport or another phase.
+
+### Qualification-only profiling transport
+
+`mover_fs::delivery_timing` is a production no-op (no environment/clock/endpoint
+state; a zero-size control covers this). In a qualification build only, the
+harness may opt in with `FILE_MOVER_TEST_DELIVERY_TIMINGS=1`. It creates a private
+local directory and mode-0600 Unix datagram socket, and passes that directory to
+the service as `FILE_MOVER_QUALIFICATION_DELIVERY_TIMINGS`. All participating
+processes verify the private owner/mode/local filesystem/socket before connecting.
+Telemetry uses **nonblocking datagrams**, never the child's stdout/stderr framing,
+never a Store write or a file/fsync during the measured phases. Send failure
+cannot fail/delay a transfer, change custody or grant an effect. Enabled local
+clock/serialization/send work still has measurement overhead; calibrate below.
+
+Each row has version, process/sequence, fixed role/stage, numeric job/file/
+allocation IDs, start Unix microseconds and optional monotonic elapsed microseconds.
+A scope's end row is emitted on return **or error**; it is not proof of success.
+Unix start times permit timeline correlation; elapsed spans use Instant. Clock
+adjustment can spoil cross-process ordering; reversed COMMIT/window brackets
+refuse analysis. SQLite checkpoint points intentionally carry job 0/file -1/
+allocation 0 (their callback has no descriptor); correlate their serialized
+owner order and class labels, not an invented per-file identity.
+
+At most 4096 rows per process plus a cap marker are attempted. The test collector
+retains at most 1 MiB/sample, rejects oversized/capped/malformed rows or sequence
+gaps/duplicates, requires the core phases, and prints safe `DELIVERY_PHASE` rows
+only **after** service stop. `DELIVERY_WINDOW` records the observed submission,
+202 and commit wall-clock boundaries. Collector stop/Drop joins its reader and
+releases its socket; the private fixture directory is removed by existing cleanup.
+Telemetry is diagnostic evidence: required-stage/sequence checks catch observable
+loss but cannot prove that no final unsent datagram was lost. No qualification
+status is closed by a profile, even one with no detected loss.
+
+### Covered phases and interpretation
+
+| Rows | Meaning / limit |
+| --- | --- |
+| `session_spawn`, `session_open`, `dispatch_*`, `delivery_job`, `file_setup` | Parent scopes around session startup, exchange and job/setup work. Nested scopes overlap. |
+| `layout_mutex_wait`, `layout_mutex_hold` | Emitted only when a real layout mutex is used. Absent in the serial nested measurement. |
+| `allocation_prepare_ipc`, `allocation_receipt_ipc` | Child send→ack wall durations, including parent scheduling and writer work. |
+| `allocation_prepare_owner`, `allocation_receipt_owner` | Parent Store call, including owner queue wait, SQL/validation, commit and reply. Pre-COMMIT time is **queue + SQL**, not an isolated queue measurement. |
+| `*_prepare_before_commit` / `*_prepare_after_commit`, `*_receipt_before_commit` / `*_receipt_after_commit` | Actual SQLite owner callback brackets around `tx.commit`; no transfer barrier moved. Delta includes the first checkpoint's telemetry send overhead, not a pure kernel-fsync trace. |
+| `allocation_create` | Child exclusive create/open, before syncing. Allocation ID links directory/payload/manifest work to receipt rows. |
+| `allocation_object_sync`, `allocation_parent_sync`, `allocation_root_sync`, `allocation_postcheck` | Separate child filesystem synchronization and fresh identity/receipt-construction costs. |
+| `allocation_transfer_attach`, `allocation_manifest_attach` | Parent receipt-set/normal-fact attachment Store calls. |
+| `payload_copy`, `payload_verify`, `payload_publication`, `payload_phase_save_owner`, `payload_publish_intent_owner` | Parent child-exchange versus normal phase-save boundaries. Publication intent durability remains before publication. |
+| `manifest_build`, `manifest_allocate`, `manifest_write`, `manifest_verify`, `manifest_publication`, `manifest_phase_save_owner`, `manifest_commit_owner` | Manifest construction, child phases and writer commitment. |
+
+The analyzer reports per-stage count/total/max, COMMIT checkpoint brackets,
+IPC-minus-owner duration, and span overlap with the post-202 window. These are
+**overlapping scopes, not additive job latency**. IPC-minus-owner includes all
+outside-Store work, not just socket syscalls. No phase is labelled inherent or
+fixed until the captured values support it.
+
+### Exact profiling commands
+
+Use the same release profile, gate SQLite flags and isolated target directory as
+the measurement, with a **matching qualification service and test harness**:
+
+```sh
+cargo build --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification
+mkdir -p rust/validation
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" FILE_MOVER_TEST_MEASUREMENT_VARIANT=candidate FILE_MOVER_TEST_DELIVERY_TIMINGS=1 cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1 > rust/validation/nested-delivery-phases.log 2>&1
+python3 scripts/analyze-delivery-timings.py rust/validation/nested-delivery-phases.log > rust/validation/nested-delivery-summary.json
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/release/file-mover" FILE_MOVER_TEST_MEASUREMENT_VARIANT=candidate FILE_MOVER_TEST_DELIVERY_TIMINGS=0 cargo test --manifest-path rust/Cargo.toml -p file-mover --release --features nfs-qualification --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1
+```
+
+If using CARGO_TARGET_DIR, substitute its matching release executable path.
+Preserve the raw captured log and summary. Profile-off on the **same qualification
+binary** checks diagnostic perturbation; compare with earlier production-profile
+numbers cautiously. The old main has no new profiler; retain its profile-off
+baseline. Do not enable ordinary diagnostic logging just for this measurement.
+
+Portable analyzer tests cover COMMIT brackets, packet gaps/duplicates/caps,
+unsafe schema/labels, missing phases/samples/windows and reversed timestamps.
+Rust controls cover the private endpoint and production zero-state span. **Rust
+execution and measured phase attribution are pending** (no Cargo here). This
+commit adds instrumentation, not a guessed product optimization or a claim that
+the ~978 ms regression is fixed. Use the measured dominant phases to select the
+next ordering-preserving fix, then rerun alone and loaded comparisons and report
+the residual. Both fresh SLES modes/review still apply; all release holds remain.

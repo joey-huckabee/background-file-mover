@@ -614,12 +614,175 @@ fn nfs_eexist_policy_fences_but_pre_syscall_no_create_remains_valid() {
     }
 }
 
+type TimingCapture = (Vec<Vec<u8>>, bool);
+struct DeliveryTimings {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    reader: Option<std::thread::JoinHandle<TimingCapture>>,
+}
+impl DeliveryTimings {
+    fn start(directory: &std::path::Path) -> Self {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.join("events.sock");
+        let socket = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
+        let reader = std::thread::spawn(move || {
+            let mut rows = Vec::new();
+            let mut total = 0;
+            let mut lost = false;
+            let mut buffer = [0; 2049];
+            loop {
+                match socket.recv(&mut buffer) {
+                    Ok(n) if n <= 2048 && total + n <= 1024 * 1024 => {
+                        rows.push(buffer[..n].to_vec());
+                        total += n;
+                    }
+                    Ok(_) => {
+                        lost = true;
+                        if stopping.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        if stopping.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        lost = true;
+                        break;
+                    }
+                }
+            }
+            (rows, lost)
+        });
+        Self {
+            stop,
+            reader: Some(reader),
+        }
+    }
+    fn finish(mut self, sample: usize) {
+        self.stop.store(true, Ordering::Release);
+        let (rows, lost) = self.reader.take().unwrap().join().unwrap();
+        assert!(
+            !lost,
+            "phase collector error or byte cap; incomplete profile"
+        );
+        emit_delivery_timings(rows, sample);
+    }
+}
+impl Drop for DeliveryTimings {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+fn emit_delivery_timings(rows: Vec<Vec<u8>>, sample: usize) {
+    let mut stages = std::collections::BTreeSet::new();
+    let mut sequences = std::collections::BTreeMap::<u64, Vec<u64>>::new();
+    for bytes in rows {
+        let row: Value = serde_json::from_slice(&bytes).unwrap();
+        let fields = row.as_object().unwrap();
+        assert_eq!(fields.len(), 10);
+        for key in [
+            "version",
+            "pid",
+            "row",
+            "role",
+            "stage",
+            "job",
+            "file",
+            "allocation",
+            "started_unix_us",
+            "elapsed_us",
+        ] {
+            assert!(fields.contains_key(key));
+        }
+        assert_eq!(row["version"], 1);
+        let stage = row["stage"].as_str().unwrap();
+        assert!(stage.len() <= 80 && stage.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        assert_ne!(
+            stage, "profile_cap",
+            "lossy capped profile is not complete evidence"
+        );
+        assert!(matches!(
+            row["role"].as_str(),
+            Some("sqlite_owner" | "worker_or_coordinator")
+        ));
+        assert!(row["pid"].as_u64().unwrap() > 0);
+        assert!(row["started_unix_us"].as_u64().unwrap() > 0);
+        for key in ["job", "file", "allocation"] {
+            assert!(row[key].as_i64().is_some());
+        }
+        assert!(row["elapsed_us"].is_null() || row["elapsed_us"].as_u64().is_some());
+        sequences
+            .entry(row["pid"].as_u64().unwrap())
+            .or_default()
+            .push(row["row"].as_u64().unwrap());
+        stages.insert(stage.to_owned());
+        // All fields validated: only static labels and nonsecret numbers.
+        eprintln!("DELIVERY_PHASE sample={sample} {row}");
+    }
+    for rows in sequences.values_mut() {
+        rows.sort_unstable();
+        assert!(
+            rows.iter()
+                .enumerate()
+                .all(|(index, row)| *row == index as u64),
+            "missing/duplicate telemetry datagrams; profile is incomplete"
+        );
+    }
+    for required in [
+        "allocation_create",
+        "allocation_prepare_owner",
+        "allocation_receipt_owner",
+        "allocation_object_sync",
+        "allocation_parent_sync",
+        "allocation_root_sync",
+        "payload_copy",
+        "payload_verify",
+        "payload_publication",
+        "manifest_allocate",
+        "manifest_publication",
+        "manifest_commit_owner",
+        "allocation_transfer_attach",
+        "allocation_prepare_ipc",
+        "allocation_receipt_ipc",
+        "directory_allocation_prepare_before_commit",
+        "directory_allocation_prepare_after_commit",
+    ] {
+        assert!(stages.contains(required), "missing phase {required}");
+    }
+}
+
 #[test]
 #[ignore = "same-host alone measurement; run once per main/candidate executable"]
 fn nested_two_file_delivery_latency() {
     let variant =
         std::env::var("FILE_MOVER_TEST_MEASUREMENT_VARIANT").unwrap_or_else(|_| "candidate".into());
     assert!(matches!(variant.as_str(), "main" | "candidate"));
+    let profiling = std::env::var("FILE_MOVER_TEST_DELIVERY_TIMINGS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    assert!(
+        !profiling || (cfg!(feature = "nfs-qualification") && variant == "candidate"),
+        "phase profiling requires matching qualification candidate/harness; main uses timings off"
+    );
     for sample in 0..3 {
         let mut f = Fixture::new(300);
         f.stop();
@@ -631,7 +794,18 @@ fn nested_two_file_delivery_latency() {
             }),
         );
         provision_destination(&f);
-        f.start();
+        let timing_directory = f.root.join("delivery-timings");
+        let collector = profiling.then(|| DeliveryTimings::start(&timing_directory));
+        if profiling {
+            let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+            command.env(
+                "FILE_MOVER_QUALIFICATION_DELIVERY_TIMINGS",
+                &timing_directory,
+            );
+            f.start_command(command);
+        } else {
+            f.start();
+        }
         f.write("sub/data", b"native statistics");
         f.write("empty", b"");
         let input = f.input(
@@ -640,12 +814,20 @@ fn nested_two_file_delivery_latency() {
                 {"name":"sub/data"}, {"name":"empty", "size_bytes":0}
             ]),
         );
+        let unix_us = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_micros()
+        };
+        let began_unix = profiling.then(unix_us);
         let began = Instant::now();
         assert_eq!(
             space_post_until(&f, &input, 202)["source_paths_released"],
             true
         );
         let accepted = Instant::now();
+        let accepted_unix = profiling.then(unix_us);
         let deadline = accepted + Duration::from_secs(10);
         let mut polls = 0;
         loop {
@@ -662,6 +844,7 @@ fn nested_two_file_delivery_latency() {
             std::thread::sleep(Duration::from_millis(20));
         }
         let committed = Instant::now();
+        let committed_unix = profiling.then(unix_us);
         assert_eq!(
             std::fs::read(f.destination("1", "sub/data")).unwrap(),
             b"native statistics"
@@ -678,6 +861,16 @@ fn nested_two_file_delivery_latency() {
         );
         assert_eq!(f.post(&input).0, 202);
         f.stop();
+        if let Some(collector) = collector {
+            collector.finish(sample);
+            eprintln!(
+                "DELIVERY_WINDOW sample={sample} began_unix_us={} accepted_unix_us={} \
+                committed_unix_us={}",
+                began_unix.unwrap(),
+                accepted_unix.unwrap(),
+                committed_unix.unwrap()
+            );
+        }
         // No path, request IDs, payloads or credentials in measurement output.
         eprintln!(
             "NESTED_DELIVERY variant={variant} sample={sample} files=2 nested_dirs=1 \
