@@ -7,12 +7,12 @@ use mover_core::{
 };
 use mover_core::{ManifestRecord, Transfer, TransferPhase};
 use mover_core::{ProducerRequest, RecordingId};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{mpsc, Arc},
     thread,
     time::Duration,
 };
@@ -23,23 +23,27 @@ mod deletions;
 pub mod liveness;
 mod private_leftovers;
 mod source_cleanups;
+mod worker_state;
 pub use deletions::{
     DeleteKind, DeleteTarget, DeletionScope, DeletionStart, DeletionView, DestinationWork,
 };
-pub use private_leftovers::{PRIVATE_LEFTOVERS, PrivateLeftover};
-pub use source_cleanups::{CleanupWork, SourceCleanupView, backoff_seconds};
+pub use private_leftovers::{PrivateLeftover, PRIVATE_LEFTOVERS};
+pub use source_cleanups::{backoff_seconds, CleanupWork, SourceCleanupView};
+pub use worker_state::{
+    ClaimStartState, DeliveryFileState, KnownAllocationDirectory, KNOWN_DIRECTORY_LIMIT,
+};
 mod pre_effect_retry;
 pub use pre_effect_retry::retry_pre_effect;
 mod problems;
 mod replay_hint;
 pub use cancellations::{CancelOutcome, CancelState, Cancellation};
-pub use problems::{JobProblem, ProblemStage, valid_diagnostic};
+pub use problems::{valid_diagnostic, JobProblem, ProblemStage};
 mod history;
 pub use history::ClearOutcome;
 mod inspection;
 mod loaded;
 mod migration;
-pub use admin_retry::{MAX_RETRY_CONTEXTS_PER_JOB, RetryOccurrence, RetryOutcome, RetryResult};
+pub use admin_retry::{RetryOccurrence, RetryOutcome, RetryResult, MAX_RETRY_CONTEXTS_PER_JOB};
 pub use inspection::{InspectedEnrollment, InspectionSummary, StateInspection};
 mod missing_resets;
 mod missing_retry;

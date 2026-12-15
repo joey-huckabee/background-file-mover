@@ -179,3 +179,16 @@ lost/ambiguous/post-create outcomes, which remain fenced. The added store/API/TL
 controls and CI failure provenance are recorded in
 [DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#definite-nocreate-correction-pr-159-execution-pending).
 This does not deliver R04-4 or change any L2/FR/RC disposition.
+
+
+R04-3 throughput correction (2026-12-15, execution pending): coordinator's
+post-claim-lane sustained tally is 2/9 failures versus baseline 0/6. The authored
+fresh-claim owner budget is reduced from 8–10 turns to four, with positive receipt
+and normal attachment in one commit; refusals keep Receipted and Retiring rules.
+Delivery state/proof reads are batched; only Attached directory proofs can skip
+redundant Existing exchanges after fresh inode/mode/scope checks. New-directory
+pre-effect/receipt barriers remain. Store command-count/microbenchmark, rollback,
+ack-loss, cache refusal and updated crash controls are described in
+[DURABLE-DELIVERY-ALLOCATION.md](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending).
+Runtime success, fresh SLES modes and independent review remain pending. No L2,
+FR or RC disposition, R04-4 scope or release authorization is changed.

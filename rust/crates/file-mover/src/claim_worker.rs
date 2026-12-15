@@ -518,30 +518,32 @@ fn claim_file(
     diagnostic: &mut Option<String>,
     mut gate: Option<(&RetryGate, &mut bool)>,
 ) -> Result<Accepted, ClaimError> {
-    let job = store
-        .get(job_id)?
+    let state = store
+        .claim_start_state(job_id, index)?
         .ok_or(ClaimError::Blocked("unknown job"))?;
+    let job = state.job;
     if !guard.matches_path(&job.context.source_root_path) {
         return Err(ClaimError::Blocked("source scope changed"));
     }
     let check_sizes = job.recording.submission().producer().is_none() || check_expected_sizes;
     if check_sizes
-        && let Some((intent, done)) = store.claim_intent(job_id, index)?
+        && let Some((intent, done)) = state.claim.as_ref()
         && job.recording.submission().files()[index]
             .expected_size()
             .is_some_and(|n| n != intent.source.size)
     {
-        return Err(if done {
+        return Err(if *done {
             ClaimError::ExpectedSizeMismatch
         } else {
             ClaimError::Blocked("unfinished claim requires reconciliation")
         });
     }
-    let intent = match store.claim_intent(job_id, index)? {
+    let allocated_now = state.claim.is_none();
+    let intent = match state.claim {
         Some((_, true)) => return Ok(job), // Never reopen a producer's reused path.
         Some((intent, false)) => intent,
         None => {
-            if store.claim_allocation(job_id, index)?.is_some() {
+            if state.allocation_exists {
                 return Err(ClaimError::Blocked(
                     "allocation outcome fenced; preserve objects",
                 ));
@@ -566,8 +568,7 @@ fn claim_file(
             // Timer retry: exactly the stable identity, and fresh admission
             // before anything is allocated.
             if let Some((g, refused)) = gate.as_mut()
-                && (!same_observation(&observed.source, &g.stable)
-                    || !store.claim_admissible(job_id, crate::now)?)
+                && !same_observation(&observed.source, &g.stable)
             {
                 **refused = true;
                 return Err(ClaimError::Blocked("retry claim not admitted"));
@@ -604,7 +605,9 @@ fn claim_file(
             }
         }
     };
-    if store.claim_intent(job_id, index)? != Some((intent.clone(), false)) {
+    // Fresh allocation returned only after the exact normal intent committed.
+    // Existing unfinished intents retain their original fresh recheck.
+    if !allocated_now && store.claim_intent(job_id, index)? != Some((intent.clone(), false)) {
         return Err(ClaimError::Blocked(
             "matching unfinished claim intent required",
         ));

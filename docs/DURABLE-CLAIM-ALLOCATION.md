@@ -267,3 +267,15 @@ allocation-retirement, protocol deadline or shutdown exclusion is changed.
 R04-2 is merged as #158 (`8fe7435a`). The next candidate is
 [R04-3 destination allocation](DURABLE-DELIVERY-ALLOCATION.md); its authored
 controls and performance obligations do not inherit the results above.
+
+
+### Successor: combined successful receipt/attachment (2026-12-15)
+
+The R04-3 [writer-turn correction](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending)
+authors a combined successful receipt + normal-intent commit. Apply still waits
+for durable receipt/attachment. Its before-commit crash rolls back to Prepared;
+after-commit/parent-receipted cuts now have Attached + unfinished claim, rather
+than the historical separate Receipted stage above. Refusal still commits
+Receipted before the original Retiring/removal protocol. Existing separate Store
+transition APIs remain. The new controls require execution/review; prior evidence
+above is not silently reclassified as proof of the fused implementation.

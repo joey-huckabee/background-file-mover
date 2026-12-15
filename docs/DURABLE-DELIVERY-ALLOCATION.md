@@ -285,18 +285,19 @@ Sustained alone passed **5/5**, roughly **59–62 s**, previously about 70 s. At
 `1ce31068`, sustained passed **4/4 full-suite runs**; one of those full suites
 still had the separate baseline background-commit failure.
 
-The coordinator-confirmed sustained failure tally is **2/2 pre-fix**, **1/7
-post-fix (only the first)**, and **0/6 baseline main/#157/#158**. The seven valid
-post-fix full runs are `5b1be2d1` A/B/C (one failure, two passes) plus all four
-`1ce31068` runs (four passes), matching the per-head ledger. Both shared-target
-attempts remain excluded.
+Through `1ce31068`, the sustained failure tally was **2/2 pre-fix**, **1/7
+post-claim-lane**, and **0/6 baseline main/#157/#158**. Those seven valid
+post-claim-lane full runs are `5b1be2d1` A/B/C (one failure, two passes) plus all
+four `1ce31068` runs (four passes). Adding the two `ae09e357` runs below makes
+the current post-claim-lane tally **2 failures / 9 valid full runs**. Both
+shared-target attempts remain excluded.
 
 Same-host main `8fe7435a` had the background multi-file commit failure in **2/4
 main full runs on 2026-12-14**, while that test passed alone. It is a pre-existing
 main timing flake, tracked [under its own entry](TEST-FLAKE-ANALYSIS.md#2026-12-14-main-background-multi-file-commit-timing-flake).
 It does not turn the separate sustained regression into accepted noise. The
-fair-lane results improved, including the latest four full-run sustained passes;
-the first post-fix sustained failure remains part of the evidence.
+fair-lane results improved, but the second sustained failure at `ae09e357`
+confirms that the remaining throughput regression is not resolved.
 
 **Separate follow-up, not in #159:** runtime instrumentation for retry due times,
 discovery-pass times/outcomes and writer queue depths/waits, so a future sustained
@@ -408,3 +409,120 @@ Then qualification NoCreate/collision/EIO/crash controls, full store/fs/API/**tl
 fmt/clippy, fresh SLES production + nfs-qualification gates and review. Cargo is
 unavailable to the worker: the TLS scenario and authored Rust controls have **not**
 been executed here. R04-4 remains separate; no release gate/RC-06 status changes.
+
+
+## Writer-turn reduction after `ae09e357` (2026-12-15; execution pending)
+
+Coordinator results on `ae09e357` (NoCreate + fmt): store **163/163**, fs **82/82**,
+TLS **39/39**, the previously failing TLS admin retry **3/3**; release READ_STARTUP
+**16.85 s**, retry discovery **554 ms**. API full run 1 was **182/182**; full run 2
+failed sustained. The post-claim-lane comparison is now **2/9 failures**, baseline
+main/#157/#158 **0/6**. No result from this new optimization is included in that tally.
+
+The failure-only timeline showed all 16 late files written around load +2.0 s,
+probe changes at +2.1–5.6 s and continued claims at roughly 2.4 s intervals:
+reported examples include job 3 files 2/3 at +7.3/+10.2 s, job 2 at
++12.5/+14.1/+15.6 s and job 5 at +36.2/+40.8/+42.5/+44.7 s, followed by
+WindowExit / NoTimerHandoff at +45.0 s. These observations show slow completion,
+not a stopped claim loop. The assertion requires **all four** late handoffs before
+the window ends; a source-name disappearance is an observation, not by itself a
+persisted full-job handoff or per-command writer-wait measurement.
+
+### Counted paths
+
+Main for this comparison is `8fe7435a` (#158). Let **S** be 1 when size checking
+adds the old initial claim lookup (legacy always checks), **R** be 1 for a timer
+retry, **D** the number of newly created destination directories for that file,
+and **E** the existing shared relative-parent directories visited. Counts below
+are successful allocation/setup paths, excluding job admission, dispatcher/
+discovery work, custody open/pinning and the unchanged copy/verification/
+publication/status operations. A writer *command* includes read-only owner turns;
+it is not necessarily a WAL commit or fsync.
+
+| Work per file/object | Main `8fe7435a` | #159 `ae09e357` | This optimization |
+| --- | --- | --- | --- |
+| Fresh claim owner commands, including `finish_claim` | `8 + S + R` | `8 + S + R` | **4** |
+| Claim allocation durability commits | Prepare, receipt, attach: **3** | **3** | Prepare, receipt+attach: **2**; finish remains one separate commit in every version. |
+| Destination allocation/save commands and commits before copying | Normal transfer save: **1** | **`2D + 3`** (each directory prepare+receipt, payload prepare+receipt, normal Attached save) | **`2D + 3`**, unchanged barriers for newly created directories/payload. |
+| Delivery file-state reads before allocation | **3** for file 0; **4** for later new files (includes anchor) | Same, plus **E** Existing proof turns | **1** read snapshot, plus only uncached Existing proofs. At most 16 Attached proofs are cached. |
+| Capacity hold / eventual token release | **1 + 1** when limits are configured | **1 + 1** | **1 + 1**, unchanged actual-child-lifetime ownership. |
+| Empty manifest allocation + Attached save (per job) | Normal phase-1 save: **1** | Prepare+receipt+Attached save: **3** | **3**, unchanged; subsequent manifest write/publication barriers are unchanged. |
+
+Thus a flat first file (`D=2`, unchecked producer) costs **14** claim+setup owner
+turns on main, **20** at `ae09e357`, and **14** after this change, including the
+configured capacity hold/release but excluding the common work named above.
+The source timer path itself drops from **9 to 4** turns (unchecked), not merely
+another priority adjustment. The store benchmark uses a nested first file
+(`D=3`) and counts delivery setup **14→12**; an existing shared-parent snapshot
+control counts its separate state/proof reads **5→1**. These are authored
+command-count expectations, not executed timing or full-suite acceptance.
+
+### Changes and safety
+
+`claim_start_state` returns the job, current claim and matching-allocation presence
+in one serialized read turn. Existing unfinished intents keep the fresh pre-Apply
+recheck; completed claims still return without reopening producer names. A fresh
+claim uses the authoritative combined commit result instead of re-reading the
+just-committed normal intent. The redundant early timer admission transaction is
+removed; `prepare_claim_allocation` still samples admission inside its writer
+transaction immediately before durable preparation, and attachment samples again.
+No timer due time, pass budget, discovery cadence, assertion or deadline changes.
+
+The positive, authenticated, fully exited allocation child's receipt and normal
+claim attachment commit atomically. Apply is dispatched only after that commit.
+A savepoint around normal-intent admission lets cancellation/deadline/capacity
+refusal commit **Receipted only**, preserving the original Retiring-before-rmdir
+path and producer error codes. An unexpected SQL error rolls the whole combined
+transaction back, leaving Prepared/uncertain, never normal source-effect permission.
+The old separate receipt/attach Store APIs remain for explicit transition controls
+and older/unresolved states; the live successful path uses the combined API.
+
+For the successful path, `claim_allocation_receipt_after_commit` and the parent
+`claim_allocation_receipted` cut now mean **Attached + unfinished normal claim**,
+so restart uses normal recovery. Before the combined commit (including the
+attach-before-commit cut), rollback leaves **Prepared**, with no normal intent.
+The qualification crash assertions name these new states; no crash cell is dropped.
+The refusal path still durably represents Receipted and Retiring. Historical
+R04-2 evidence is not relabelled as execution of the combined path.
+
+`delivery_file_state` batches cancellation, claim, current attempt, optional
+anchor and bounded directory-proof reads in one owner turn. Only already-**Attached**
+directory receipts can skip a later child/writer Existing exchange. The child
+checks the current job/path, inode/device/owner and exact mode against the snapshot,
+and retains fresh named root/parent/namespace/ancestry checks. Prepared/Receipted,
+legacy, uncached or beyond-cache-limit directories use the existing writer protocol.
+A changed cached identity/mode refuses; it is never adopted. Cache data is sent
+only with Prepare; advisory data exceeding its unchanged 32 KiB assignment bound
+falls back to the original request (not the larger manifest frame allowance).
+
+We deliberately retain prepare/receipt barriers for **new** directories: a child's
+parent-inode descriptor cannot be guessed before that parent is created, and
+its positive receipt must commit before a child is created inside it. This patch
+does not batch across that effect boundary or acknowledge an undurable receipt.
+It reduces redundant owner turns and one claim commit instead. Writer priority,
+serialization, layout exclusion, shutdown custody and the NoCreate correction stay.
+
+### Validation and commands
+
+Authored controls cover owner-command budgets, the Store-only microbenchmark,
+combined-commit SQL rollback / applied acknowledgement loss, preserved refusal
+receipts, cached-only-Attached selection, cancellation, changed job/inode/mode,
+no socket traffic on cache hits and the unchanged private request bound. Use the
+coordinator's gate SQLite flags/namespace and per-worktree target directories:
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib claim_allocations -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-store --lib destination_allocations -- --nocapture
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib allocation_writer_commands_per_file_benchmark -- --ignored --nocapture --test-threads=1
+cargo test --manifest-path rust/Cargo.toml -p file-mover --lib delivery_worker::allocation -- --nocapture
+cargo build --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification
+FILE_MOVER_TEST_EXECUTABLE="$PWD/rust/target/debug/file-mover" cargo test --manifest-path rust/Cargo.toml -p file-mover --features nfs-qualification --test api claim_allocations -- --nocapture
+```
+
+Then fmt/clippy, full store/fs/API/**tls**, three full API repeats plus sustained
+repeats, READ_STARTUP / 10K retry-discovery benchmarks, both fresh SLES gates and
+independent review. The microbenchmark reports synthetic Store-only commands and
+elapsed time; it performs no payload I/O and cannot replace the concurrent load
+runs. Cargo is unavailable to the worker. New Rust execution, timing improvements
+and resolution of the 2/9 sustained failure remain **unverified** until those runs.
+R04-4 remains a separate branch; no gate, RC-06 or interim release hold is closed.

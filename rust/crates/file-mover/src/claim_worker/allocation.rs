@@ -1,10 +1,11 @@
 //! Parent journal ordering and the guarded child allocation capsule.
 use super::*;
-use mover_store::StoreError;
 use mover_store::allocations::{
-    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationPhase,
-    AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement, allocation_digest,
+    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
+    AllocationPhase, AllocationReceipt, ClaimAllocation, ClaimAllocationRetirement,
+    ClaimAttachOutcome,
 };
+use mover_store::StoreError;
 
 fn authorization(
     source: &mover_fs::SourceAuthorization,
@@ -203,17 +204,25 @@ pub(super) fn allocate(
         return Err(ClaimError::OutcomeUncertain);
     }
     mover_fs::qualification_pause("claim_allocation_before_receipt")?;
-    let receipted = store.receipt_claim_allocation(&prepared, receipt, checkpoint)?;
+    attach_fault(store, prepared.observation.job_id)?;
+    let committed = store.receipt_and_attach_claim_allocation(
+        &prepared,
+        receipt,
+        retry,
+        attach_clock,
+        checkpoint,
+    )?;
     mover_fs::qualification_pause("claim_allocation_receipted")?;
-    let refusal = match attach(store, &receipted, retry) {
-        Ok(true) => {
+    let refusal = match committed.outcome {
+        ClaimAttachOutcome::Attached => {
             mover_fs::qualification_pause("claim_allocation_attached")?;
             return Ok(Some(allocated));
         }
-        Ok(false) => None, // Retry deadline/cancellation: caller sets refused.
-        Err(error @ (StoreError::AdmissionFull | StoreError::Cancelled)) => Some(error),
-        Err(error) => return Err(error.into()),
+        ClaimAttachOutcome::Refused => None,
+        ClaimAttachOutcome::Cancelled => Some(StoreError::Cancelled),
+        ClaimAttachOutcome::Capacity => Some(StoreError::AdmissionFull),
     };
+    let receipted = committed.record;
     // Admission can expire during allocation. Persist Retiring BEFORE rmdir.
     let retiring = store.retire_claim_allocation(&receipted, checkpoint)?;
     mover_fs::qualification_pause("claim_allocation_retiring")?;
@@ -238,8 +247,10 @@ pub(super) fn allocate(
     }
 }
 
-fn attach(store: &Store, receipted: &ClaimAllocation, retry: bool) -> mover_store::Result<bool> {
-    // Qualification-only post-receipt races use real writer transitions, not
+fn attach_fault(store: &Store, job: i64) -> mover_store::Result<()> {
+    #[cfg(not(feature = "nfs-qualification"))]
+    let _ = (store, job);
+    // Qualification-only post-create races use real writer transitions, not
     // fabricated replies. Production never reads this environment selector.
     #[cfg(feature = "nfs-qualification")]
     match std::env::var("FILE_MOVER_QUALIFICATION_CLAIM_ATTACH_REFUSAL")
@@ -247,12 +258,12 @@ fn attach(store: &Store, receipted: &ClaimAllocation, retry: bool) -> mover_stor
         .as_deref()
     {
         Some("cancelled") => {
-            store.admin_cancel(receipted.observation.job_id, "qualification", crate::now())?;
+            store.admin_cancel(job, "qualification", crate::now())?;
         }
         Some("capacity") => store.configure_limits(u64::MAX, 1)?,
         _ => {}
     }
-    store.attach_claim_allocation(receipted, retry, attach_clock, checkpoint)
+    Ok(())
 }
 
 fn attach_clock() -> i64 {

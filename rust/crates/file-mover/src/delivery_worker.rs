@@ -196,6 +196,18 @@ struct Request {
     source_authorization: Option<mover_fs::SourceAuthorization>,
     #[serde(default)]
     journal_allocations: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    known_directories: Vec<allocation::KnownDirectory>,
+}
+fn request_bytes(request: &mut Request) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(request)?;
+    if bytes.len() > 32768 && !request.known_directories.is_empty() {
+        // Prepare has the existing 32 KiB assignment bound, not the larger
+        // manifest bound. Advisory cache must not consume that wire budget.
+        request.known_directories.clear();
+        bytes = serde_json::to_vec(request)?;
+    }
+    Ok(bytes)
 }
 fn no_leftovers(value: &bool) -> bool {
     !*value
@@ -265,6 +277,7 @@ struct Session {
     destination_authorization: Option<mover_fs::DestinationAuthorization>,
     worker_epoch: String,
     allocations: Vec<mover_store::allocations::AllocationRecord>,
+    known_directories: Vec<allocation::KnownDirectory>,
     /// Last validated child diagnostic (bounded, path-free).
     diagnostic: Option<String>,
     /// Coordinator end of the child's advisory progress channel.
@@ -314,6 +327,7 @@ impl Session {
             destination_authorization: None,
             worker_epoch: guard.instance()?.worker_epoch()?,
             allocations: Vec::new(),
+            known_directories: Vec::new(),
             diagnostic: None,
             progress,
             job,
@@ -378,13 +392,21 @@ impl Session {
         let removing = matches!(&command, Operation::RemoveSource { .. });
         let copying = matches!(&command, Operation::Payload { assignment } if assignment.is_copy());
         self.sequence += 1;
-        let bytes = serde_json::to_vec(&Request {
+        let known_directories = if store.is_some() && matches!(&command, Operation::Prepare { .. })
+        {
+            self.known_directories.clone()
+        } else {
+            Vec::new()
+        };
+        let mut request = Request {
             version: 2,
             sequence: self.sequence,
             command,
             source_authorization: self.source_authorization.clone(),
             journal_allocations: store.is_some(),
-        })?;
+            known_directories,
+        };
+        let bytes = request_bytes(&mut request)?;
         write_frame(&mut self.channel, &bytes, LIMIT)?;
         let mut events = 0;
         let reply = loop {
@@ -825,9 +847,33 @@ fn setup_file<'a>(
     stop: &AtomicBool,
     layout: Option<(&std::sync::Mutex<()>, &AtomicBool)>,
 ) -> Result<(Transfer, ClaimIntent)> {
-    stop_if_cancelled(store, id)?;
-    let c = claim(store, id, index)?;
-    let existing = store.transfer(id, index)?;
+    let mut path = job.recording.submission().destination_component(id);
+    let file = &job.recording.submission().files()[index];
+    let components = file.relative_path().split('/').collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    if index > 0 {
+        for component in components[..components.len() - 1]
+            .iter()
+            .take(mover_store::KNOWN_DIRECTORY_LIMIT)
+        {
+            path.push('/');
+            path.push_str(component);
+            if path.len() <= 8192 {
+                paths.push(path.clone());
+            }
+        }
+    }
+    let state = store.delivery_file_state(id, index, paths)?;
+    if state.cancelled {
+        return Err(Box::new(DeliveryCancelled));
+    }
+    let (c, done) = state.claim.ok_or("missing claim")?;
+    if !done {
+        return Err("claim incomplete".into());
+    }
+    let existing = state.transfer;
+    let anchor = state.anchor;
+    session.known_directories = state.directories.into_iter().map(Into::into).collect();
     let allocating = existing
         .as_ref()
         .is_none_or(|t| t.phase == TransferPhase::Intent);
@@ -864,7 +910,7 @@ fn setup_file<'a>(
         None => {
             holds.push(store.transfer_capacity(id, index)?);
             let mut template = if index > 0 {
-                store.transfer(id, 0)?.ok_or("missing recording anchor")?
+                anchor.ok_or("missing recording anchor")?
             } else {
                 Transfer {
                     job_id: id,
@@ -1341,6 +1387,9 @@ pub fn worker() -> Result<()> {
     while let Some(bytes) = child_frame(&mut channel)? {
         _instance.validate()?;
         let request: Request = serde_json::from_slice(&bytes)?;
+        if request.known_directories.len() > mover_store::KNOWN_DIRECTORY_LIMIT {
+            return Err("too many attached directory proofs".into());
+        }
         if request.version != 2 || request.sequence != sequence + 1 || request.sequence > 2048 {
             return Err("invalid delivery sequence".into());
         }
@@ -1677,6 +1726,7 @@ pub fn worker() -> Result<()> {
                         Some(allocation::ChildSink {
                             channel: &mut channel,
                             sequence,
+                            known_directories: request.known_directories.clone(),
                             authorization: mover_store::allocations::AllocationAuthorization {
                                 instance_id: receipt.state_instance_id,
                                 worker_epoch: _instance.worker_epoch()?,
@@ -1870,6 +1920,7 @@ mod tests {
                 command,
                 source_authorization: None,
                 journal_allocations: false,
+                known_directories: Vec::new(),
             })
             .unwrap()
             .len()
@@ -1938,6 +1989,7 @@ mod tests {
             destination_authorization: None,
             worker_epoch: String::new(),
             allocations: Vec::new(),
+            known_directories: Vec::new(),
             diagnostic: None,
             progress: mover_fs::progress_pair().unwrap().0,
             job: 1,

@@ -1,8 +1,8 @@
 //! One-object destination creates. The journal lives in the coordinator, not here.
 use super::*;
 use mover_store::allocations::{
-    AllocationBoundary, AllocationKind, AllocationObservation, AllocationPhase, AllocationReceipt,
-    AllocationRecord, allocation_checkpoint, allocation_digest,
+    allocation_checkpoint, allocation_digest, AllocationBoundary, AllocationKind,
+    AllocationObservation, AllocationPhase, AllocationReceipt, AllocationRecord,
 };
 pub type AllocationResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub trait AllocationSink {
@@ -18,6 +18,16 @@ pub trait AllocationSink {
         record: &AllocationRecord,
         receipt: &AllocationReceipt,
     ) -> AllocationResult<()>;
+    /// A bounded, already-Attached writer snapshot may avoid a redundant
+    /// lookup. Caller still checks fresh named identity/mode and ancestry.
+    fn known_directory(
+        &self,
+        _: &AllocationObservation,
+        _: &ObjectIdentity,
+        _: u32,
+    ) -> AllocationResult<bool> {
+        Ok(false)
+    }
     fn existing(
         &mut self,
         observation: &AllocationObservation,
@@ -161,12 +171,18 @@ pub(super) fn create(
                     return Err("layout mount changed".into());
                 }
                 let before = path_snapshot(t, root, parent, &namespace, &observation)?;
-                sink.existing(&observation, &object)?;
+                let mode = fs::fstat(&fd)?.st_mode & 0o7777;
+                if !sink.known_directory(&observation, &object, mode)? {
+                    sink.existing(&observation, &object)?;
+                }
                 if path_snapshot(t, root, parent, &namespace, &observation)? != before {
                     return Err(ClaimError::ObservationChanged.into());
                 }
                 let named = fs::openat(parent, name, DIRECTORY, Mode::empty())?;
                 same_directory(&owned_directory(&named, false)?, &object)?;
+                if fs::fstat(&named)?.st_mode & 0o7777 != mode {
+                    return Err(ClaimError::ObservationChanged.into());
+                }
                 return Ok(fd);
             }
             Err(Errno::NOENT) => (),

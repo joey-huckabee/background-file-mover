@@ -519,11 +519,11 @@ Two further attempts were **invalidated by a shared Cargo target directory
 between #159 and main**. Exclude them entirely: they are neither passes nor
 failures. Do not count them as additional attempts supporting a comparison.
 
-The coordinator-confirmed sustained failure tally is **pre-fix 2/2; post-fix
-1/7 (only the first); baseline main/#157/#158 0/6**. The seven valid post-fix
-full runs are `5b1be2d1` A/B/C (one failure, two passes) and the four `1ce31068`
-runs (four passes). This agrees with the per-head list; both invalid shared-target
-attempts remain excluded.
+Through `1ce31068`, the tally was **pre-fix 2/2; post-claim-lane 1/7;
+baseline main/#157/#158 0/6**. Adding the two `ae09e357` full runs reported
+2026-12-15 gives the current **post-claim-lane 2 failures / 9 valid full runs**:
+`5b1be2d1` A/B/C (one failure, two passes), `1ce31068` (four passes), then
+`ae09e357` (one pass, one failure). Both invalid shared-target attempts stay excluded.
 
 At `5b1be2d1`, mover-store was **160/160**, mover-fs **81/81**; release startup
 **17.03 s**, retry discovery **584 ms**, queued scope **1.72 ms**, accept **80 ms**.
@@ -551,7 +551,7 @@ no additional per-phase trace or artifact ID was provided.
 The same test failed alongside sustained in #159 `5b1be2d1` run A and was the
 sole failure in `1ce31068` run 1 (179/180). Keep it separate from the sustained
 regression: baseline sustained had **0/6 failures** in the reported comparison,
-while #159 had repeated pre-fix sustained failures and one valid post-fix failure.
+while #159 had repeated pre-fix sustained failures and now two valid post-claim-lane failures.
 A baseline background-commit flake does not explain those sustained failures.
 Preserve the test's 202/commit/custody checks and deadlines; no relaxation or
 new cause is approved by this observation.
@@ -564,3 +564,25 @@ unit helpers and the SLES runner. Relative links and whitespace are checked.
 No local Cargo, timing experiment, fixture generation, installation, process
 kill, product edit or SLES execution was performed. All release restrictions
 and independent review requirements remain in force.
+
+
+## 2026-12-15 R04-3 slow late-claim completion under concurrent suite load
+
+At `ae09e357`, coordinator reports store 163/163, fs 82/82, TLS 39/39
+(admin retry 3/3), startup 16.85 s and retry discovery 554 ms. Full API run 1
+passed 182/182; run 2 missed sustained's complete timer handoff before 45 s.
+The failure-only timeline saw the late files written near +2 s, probe changes
++2.1–5.6 s, and continuing source claims through +44.7 s (roughly 2.4 s spacing).
+This is slow completion, not proof of a lost job or a stopped timer loop.
+The log is retained locally by the coordinator; no artifact/run ID was supplied.
+
+Code comparison against main `8fe7435a` confirms owner-turn amplification from
+the new destination journal, while each source claim still consumed 8–10 separate
+owner turns depending on size/timer checks. The authored optimization reduces
+fresh claims to four turns, fuses receipt/normal attachment, batches delivery
+reads and caches only Attached directory proofs. New-directory durability
+barriers remain. See the [counts, controls and commands](DURABLE-DELIVERY-ALLOCATION.md#writer-turn-reduction-after-ae09e357-2026-12-15-execution-pending).
+Per-command wait/commit latencies under that failed load are not measured; this
+structural reduction is not yet proof that the runtime regression is resolved.
+Three full-suite reruns and the original sustained assertions/deadlines remain
+required. Do not relabel the two failures as accepted baseline noise.

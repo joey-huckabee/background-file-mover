@@ -76,10 +76,10 @@ fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
         ("claim_allocation_synced", true, false),
         ("claim_allocation_before_receipt", true, false),
         ("claim_allocation_receipt_before_commit", true, false),
-        ("claim_allocation_receipt_after_commit", true, false),
+        ("claim_allocation_receipt_after_commit", true, true),
         ("claim_allocation_attach_before_commit", true, false),
         ("claim_allocation_attach_after_commit", true, true),
-        ("claim_allocation_receipted", true, false),
+        ("claim_allocation_receipted", true, true),
         ("claim_allocation_attached", true, true),
     ] {
         let mut f = Fixture::new(300);
@@ -115,6 +115,19 @@ fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {
             "{point}"
         );
         if recoverable {
+            if created {
+                let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+                let row = store.claim_allocation(1, 0).unwrap().unwrap();
+                assert_eq!(
+                    row.phase,
+                    mover_store::allocations::AllocationPhase::Attached,
+                    "{point}: receipt and normal intent must have committed together"
+                );
+                assert_eq!(
+                    store.claim_intent(1, 0).unwrap(),
+                    Some((row.intent().unwrap(), false))
+                );
+            }
             f.start();
             assert_eq!(f.post(&input).0, 202);
             wait_status(&f, "1", 30, |v| v["source_paths_released"] == true);
@@ -206,12 +219,10 @@ fn claim_allocation_sync_failure_keeps_prepared_and_production_ignores_the_fault
             b"original"
         );
         assert!(f.root.join("source/.file-mover/1-0").is_dir());
-        assert!(
-            std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
+        assert!(std::fs::read_dir(f.root.join("source/.file-mover/1-0"))
+            .unwrap()
+            .next()
+            .is_none());
         assert!(refused_start(&f.root.join("config.json")).contains("AllocationRecoveryRequired"));
     }
 }

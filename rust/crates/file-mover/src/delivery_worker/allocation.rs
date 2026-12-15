@@ -261,10 +261,29 @@ impl Session {
         )
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KnownDirectory {
+    job_id: i64,
+    relative_path: String,
+    object: String,
+    mode: u32,
+}
+impl From<mover_store::KnownAllocationDirectory> for KnownDirectory {
+    fn from(proof: mover_store::KnownAllocationDirectory) -> Self {
+        Self {
+            job_id: proof.job_id,
+            relative_path: proof.relative_path,
+            object: proof.object.encode(),
+            mode: proof.mode,
+        }
+    }
+}
 pub(super) struct ChildSink<'a> {
     pub(super) channel: &'a mut UnixStream,
     pub(super) sequence: u64,
     pub(super) authorization: AllocationAuthorization,
+    pub(super) known_directories: Vec<KnownDirectory>,
 }
 impl ChildSink<'_> {
     fn exchange(&mut self, event: Event) -> Result<Option<AllocationRecord>> {
@@ -330,6 +349,27 @@ impl mover_fs::allocation::AllocationSink for ChildSink<'_> {
             return Err("allocation receipt acknowledgement mismatch".into());
         }
         Ok(())
+    }
+    fn known_directory(
+        &self,
+        observation: &AllocationObservation,
+        actual: &ObjectIdentity,
+        mode: u32,
+    ) -> Result<bool> {
+        let Some(proof) = self.known_directories.iter().find(|proof|
+            proof.job_id == observation.job_id && proof.relative_path == observation.relative_path)
+            else { return Ok(false) };
+        let expected =
+            ObjectIdentity::decode(&proof.object).ok_or("invalid attached directory proof")?;
+        if observation.kind != AllocationKind::Directory
+            || proof.mode != 0o700
+            || mode != proof.mode
+            || (actual.device, actual.inode, actual.uid)
+                != (expected.device, expected.inode, expected.uid)
+        {
+            return Err("attached directory identity or mode changed".into());
+        }
+        Ok(true)
     }
     fn existing(&mut self, obs: &AllocationObservation, object: &ObjectIdentity) -> Result<()> {
         if self
@@ -536,6 +576,83 @@ mod tests {
         };
         assert_eq!(wire.decode().unwrap(), record);
         assert!(scope().complete(&[]).is_err());
+    }
+    #[test]
+    fn cached_attached_directory_checks_identity_mode_and_job_without_a_socket_round_trip() {
+        use mover_fs::allocation::AllocationSink;
+        let r = record();
+        let (mut peer, mut child) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let mut observation = r.observation;
+        observation.kind = AllocationKind::Directory;
+        observation.relative_path = "1/nested".into();
+        observation.file_index = -1;
+        observation.attempt = 0;
+        let object = observation.parent.clone();
+        let sink = ChildSink {
+            channel: &mut child,
+            sequence: 1,
+            authorization: r.authorization,
+            known_directories: vec![KnownDirectory {
+                job_id: 1,
+                relative_path: observation.relative_path.clone(),
+                object: object.encode(),
+                mode: 0o700,
+            }],
+        };
+        assert!(sink.known_directory(&observation, &object, 0o700).unwrap());
+        assert!(sink.known_directory(&observation, &object, 0o750).is_err());
+        let mut changed = object.clone();
+        changed.inode += 1;
+        assert!(sink.known_directory(&observation, &changed, 0o700).is_err());
+        observation.job_id = 2;
+        assert!(!sink.known_directory(&observation, &object, 0o700).unwrap());
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
+    fn attached_directory_cache_falls_back_at_the_prepare_assignment_bound() {
+        let t = scope().template;
+        let c = ClaimIntent {
+            job_id: t.job_id,
+            file_index: t.file_index,
+            root_path: "/source".into(),
+            source_name: "data".into(),
+            private_name: "1-0".into(),
+            root: t.root.clone(),
+            parent: t.parent.clone(),
+            area: t.area.clone(),
+            source: t.stage.clone(),
+        };
+        let proof = KnownDirectory {
+            job_id: t.job_id,
+            relative_path: "1/nested".into(),
+            object: t.parent.encode(),
+            mode: 0o700,
+        };
+        let mut request = Request {
+            version: 2,
+            sequence: 1,
+            command: Operation::Prepare {
+                assignment: Assignment::new(&t, &c),
+            },
+            source_authorization: None,
+            journal_allocations: true,
+            known_directories: Vec::new(),
+        };
+        let without = request_bytes(&mut request).unwrap();
+        request.known_directories = vec![proof.clone()];
+        assert!(request_bytes(&mut request).unwrap().len() <= 32768);
+        assert_eq!(request.known_directories.len(), 1);
+        let mut large = proof;
+        large.relative_path = "r".repeat(8192);
+        request.known_directories = vec![large; mover_store::KNOWN_DIRECTORY_LIMIT];
+        assert!(serde_json::to_vec(&request).unwrap().len() > 32768);
+        assert_eq!(request_bytes(&mut request).unwrap(), without);
+        assert!(request.known_directories.is_empty());
     }
     #[test]
     fn acknowledgement_cannot_grant_an_attached_or_retiring_create() {

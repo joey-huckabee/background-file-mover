@@ -7,7 +7,10 @@ pub(super) mod destination;
 /// Shared canonical envelope; retain the R04-2 name for claim-only transitions.
 pub type AllocationRecord = ClaimAllocation;
 pub(super) use claims::unresolved;
-pub use claims::{AllocationCheckpoint, ClaimAllocation, ClaimAllocationRetirement};
+pub use claims::{
+    AllocationCheckpoint, ClaimAllocation, ClaimAllocationCommit, ClaimAllocationRetirement,
+    ClaimAttachOutcome,
+};
 
 const LIMIT: usize = 65536;
 

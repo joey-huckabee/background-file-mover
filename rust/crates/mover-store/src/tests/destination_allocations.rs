@@ -1,8 +1,8 @@
 //! SQL transition controls; actual filesystem crash cells are in the API suite.
 use super::*;
 use crate::allocations::{
-    AllocationAuthorization, AllocationKind, AllocationObservation, AllocationReceipt,
-    AllocationRecord, allocation_digest,
+    allocation_digest, AllocationAuthorization, AllocationKind, AllocationObservation,
+    AllocationReceipt, AllocationRecord,
 };
 fn checkpoint(_: &'static str) -> std::io::Result<()> {
     Ok(())
@@ -652,4 +652,97 @@ fn destination_no_create_cannot_retire_attached_custody_or_a_forged_scope() {
     assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
     drop(store);
     drop(Store::open(f.db()).unwrap());
+}
+
+fn allocation_commands(store: &Store) -> usize {
+    store
+        .call(|_| Ok(OWNER_COMMANDS.with(std::cell::Cell::get)))
+        .unwrap()
+}
+#[test]
+fn delivery_snapshot_batches_reads_and_only_caches_attached_directory_receipts() {
+    let (_f, store, auth) = setup_files(&["nest/data", "nest/second"]);
+    let paths = vec!["1/nest".into(), "1/.staging".into()];
+    let r = records(&store, &auth);
+    let before = store.delivery_file_state(1, 1, paths.clone()).unwrap();
+    assert!(
+        before.directories.is_empty(),
+        "Receipted is not an Attached witness"
+    );
+    assert!(before.claim.unwrap().1);
+    assert!(before.transfer.is_none());
+    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    let start = allocation_commands(&store);
+    assert!(!store.cancellation_requested(1).unwrap());
+    assert!(store.claim_intent(1, 1).unwrap().unwrap().1);
+    assert!(store.transfer(1, 1).unwrap().is_none());
+    assert!(store.transfer(1, 0).unwrap().is_some());
+    assert!(store
+        .validate_destination_directory(1, "1/nest", &object(22))
+        .unwrap()
+        .is_some());
+    assert_eq!(allocation_commands(&store) - start - 1, 5);
+    let start = allocation_commands(&store);
+    let state = store.delivery_file_state(1, 1, paths.clone()).unwrap();
+    assert_eq!(allocation_commands(&store) - start - 1, 1);
+    assert!(!state.cancelled);
+    assert!(state.anchor.is_some());
+    assert_eq!(state.directories.len(), 2);
+    assert_eq!(state.directories[0].relative_path, "1/nest");
+    assert_eq!(state.directories[0].object.inode, 22);
+    assert_eq!(state.directories[0].mode, 0o700);
+    assert!(matches!(
+        store.delivery_file_state(1, 1, vec!["x".into(); 17]),
+        Err(StoreError::InvalidContext)
+    ));
+    store.admin_cancel(1, "operator", 1).unwrap();
+    let cancelled = store.delivery_file_state(1, 1, paths).unwrap();
+    assert!(cancelled.cancelled && cancelled.directories.is_empty());
+}
+fn delivery_setup_sample(combined: bool) -> (usize, Duration) {
+    let (_f, store, auth) = setup();
+    store.configure_limits(10, 1_000_000).unwrap();
+    let start = allocation_commands(&store);
+    let clock = std::time::Instant::now();
+    if combined {
+        let state = store.delivery_file_state(1, 0, Vec::new()).unwrap();
+        assert!(!state.cancelled && state.claim.unwrap().1 && state.transfer.is_none());
+    } else {
+        assert!(!store.cancellation_requested(1).unwrap());
+        assert!(store.claim_intent(1, 0).unwrap().unwrap().1);
+        assert!(store.transfer(1, 0).unwrap().is_none());
+    }
+    let hold = store.transfer_capacity(1, 0).unwrap();
+    let r = records(&store, &auth); // Three directories + one payload: 8 commands.
+    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    drop(hold); // Include the unchanged lifetime reservation release turn.
+    let elapsed = clock.elapsed();
+    let count = allocation_commands(&store) - start - 1;
+    assert_eq!(store.transfer(1, 0).unwrap(), Some(transfer()));
+    (count, elapsed)
+}
+#[test]
+fn delivery_setup_owner_turn_budget_preserves_each_new_directory_durability_barrier() {
+    assert_eq!(delivery_setup_sample(false).0, 14);
+    assert_eq!(delivery_setup_sample(true).0, 12);
+}
+#[test]
+#[ignore = "store-only command/timing microbenchmark; coordinator runs with gate SQLite flags"]
+fn allocation_writer_commands_per_file_benchmark() {
+    for combined in [false, true] {
+        let mut count = 0;
+        let mut elapsed = Duration::ZERO;
+        for _ in 0..16 {
+            let sample = delivery_setup_sample(combined);
+            count += sample.0;
+            elapsed += sample.1;
+        }
+        eprintln!(
+            "ALLOCATION_WRITER_DELIVERY combined={combined} files=16 new_dirs_per_file=3 \
+            commands={count} commands_per_file={} elapsed_ms={} filesystem_effects=false",
+            count / 16,
+            elapsed.as_millis()
+        );
+        assert_eq!(count, if combined { 192 } else { 224 });
+    }
 }
