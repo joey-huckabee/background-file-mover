@@ -613,3 +613,78 @@ fn nfs_eexist_policy_fences_but_pre_syscall_no_create_remains_valid() {
         }
     }
 }
+
+#[test]
+#[ignore = "same-host alone measurement; run once per main/candidate executable"]
+fn nested_two_file_delivery_latency() {
+    let variant =
+        std::env::var("FILE_MOVER_TEST_MEASUREMENT_VARIANT").unwrap_or_else(|_| "candidate".into());
+    assert!(matches!(variant.as_str(), "main" | "candidate"));
+    for sample in 0..3 {
+        let mut f = Fixture::new(300);
+        f.stop();
+        configure_space(
+            &f,
+            json!({
+                "enabled":true, "min_available_bytes":1, "min_available_percent":1,
+                "max_sample_age_seconds":30
+            }),
+        );
+        provision_destination(&f);
+        f.start();
+        f.write("sub/data", b"native statistics");
+        f.write("empty", b"");
+        let input = f.input(
+            "nested-latency",
+            json!([
+                {"name":"sub/data"}, {"name":"empty", "size_bytes":0}
+            ]),
+        );
+        let began = Instant::now();
+        assert_eq!(
+            space_post_until(&f, &input, 202)["source_paths_released"],
+            true
+        );
+        let accepted = Instant::now();
+        let deadline = accepted + Duration::from_secs(10);
+        let mut polls = 0;
+        loop {
+            let (code, current) = status(&f, "1");
+            assert_eq!(code, 200, "nested measurement status request failed");
+            polls += 1;
+            if current["state"] == "Committed" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nested measurement missed unchanged 10 s bound"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let committed = Instant::now();
+        assert_eq!(
+            std::fs::read(f.destination("1", "sub/data")).unwrap(),
+            b"native statistics"
+        );
+        assert_eq!(
+            std::fs::metadata(f.destination("1", "empty"))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            retention(&f, None).1["details"]["source_reserved_bytes"],
+            "17"
+        );
+        assert_eq!(f.post(&input).0, 202);
+        f.stop();
+        // No path, request IDs, payloads or credentials in measurement output.
+        eprintln!(
+            "NESTED_DELIVERY variant={variant} sample={sample} files=2 nested_dirs=1 \
+             admission_and_claim_ms={} post202_to_committed_ms={} total_ms={} status_polls={polls}",
+            accepted.duration_since(began).as_millis(),
+            committed.duration_since(accepted).as_millis(),
+            committed.duration_since(began).as_millis()
+        );
+    }
+}

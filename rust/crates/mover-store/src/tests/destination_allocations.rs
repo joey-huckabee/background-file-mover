@@ -701,12 +701,18 @@ fn delivery_snapshot_batches_reads_and_only_caches_attached_directory_receipts()
     let cancelled = store.delivery_file_state(1, 1, paths).unwrap();
     assert!(cancelled.cancelled && cancelled.directories.is_empty());
 }
-fn delivery_setup_sample(combined: bool) -> (usize, Duration) {
+#[derive(Clone, Copy, Debug)]
+enum DeliverySetup {
+    MainEquivalent,
+    BeforeBatching,
+    Batched,
+}
+fn delivery_setup_sample(mode: DeliverySetup) -> (usize, Duration) {
     let (_f, store, auth) = setup();
     store.configure_limits(10, 1_000_000).unwrap();
     let start = allocation_commands(&store);
     let clock = std::time::Instant::now();
-    if combined {
+    if matches!(mode, DeliverySetup::Batched) {
         let state = store.delivery_file_state(1, 0, Vec::new()).unwrap();
         assert!(!state.cancelled && state.claim.unwrap().1 && state.transfer.is_none());
     } else {
@@ -715,8 +721,15 @@ fn delivery_setup_sample(combined: bool) -> (usize, Duration) {
         assert!(store.transfer(1, 0).unwrap().is_none());
     }
     let hold = store.transfer_capacity(1, 0).unwrap();
-    let r = records(&store, &auth); // Three directories + one payload: 8 commands.
-    store.save_allocated_transfer(&transfer(), &r).unwrap();
+    if matches!(mode, DeliverySetup::MainEquivalent) {
+        // Main 8fe7435a: directories/payload were created outside SQLite, then
+        // one normal transfer save. Empty-journal legacy save remains valid.
+        // This counts owner turns; it does not emulate main's filesystem I/O.
+        store.save_transfer(&transfer()).unwrap();
+    } else {
+        let r = records(&store, &auth); // Three directories + one payload: 8 commands.
+        store.save_allocated_transfer(&transfer(), &r).unwrap();
+    }
     drop(hold); // Include the unchanged lifetime reservation release turn.
     let elapsed = clock.elapsed();
     let count = allocation_commands(&store) - start - 1;
@@ -725,26 +738,36 @@ fn delivery_setup_sample(combined: bool) -> (usize, Duration) {
 }
 #[test]
 fn delivery_setup_owner_turn_budget_preserves_each_new_directory_durability_barrier() {
-    assert_eq!(delivery_setup_sample(false).0, 14);
-    assert_eq!(delivery_setup_sample(true).0, 12);
+    assert_eq!(delivery_setup_sample(DeliverySetup::MainEquivalent).0, 6);
+    assert_eq!(delivery_setup_sample(DeliverySetup::BeforeBatching).0, 14);
+    assert_eq!(delivery_setup_sample(DeliverySetup::Batched).0, 12);
 }
 #[test]
 #[ignore = "store-only command/timing microbenchmark; coordinator runs with gate SQLite flags"]
 fn allocation_writer_commands_per_file_benchmark() {
-    for combined in [false, true] {
+    for mode in [
+        DeliverySetup::MainEquivalent,
+        DeliverySetup::BeforeBatching,
+        DeliverySetup::Batched,
+    ] {
         let mut count = 0;
         let mut elapsed = Duration::ZERO;
         for _ in 0..16 {
-            let sample = delivery_setup_sample(combined);
+            let sample = delivery_setup_sample(mode);
             count += sample.0;
             elapsed += sample.1;
         }
         eprintln!(
-            "ALLOCATION_WRITER_DELIVERY combined={combined} files=16 new_dirs_per_file=3 \
+            "ALLOCATION_WRITER_DELIVERY mode={mode:?} files=16 new_dirs_per_file=3 \
             commands={count} commands_per_file={} elapsed_ms={} filesystem_effects=false",
             count / 16,
             elapsed.as_millis()
         );
-        assert_eq!(count, if combined { 192 } else { 224 });
+        let expected = match mode {
+            DeliverySetup::MainEquivalent => 96,
+            DeliverySetup::BeforeBatching => 224,
+            DeliverySetup::Batched => 192,
+        };
+        assert_eq!(count, expected);
     }
 }

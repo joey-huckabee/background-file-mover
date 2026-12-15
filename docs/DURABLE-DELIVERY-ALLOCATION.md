@@ -651,3 +651,90 @@ cargo test --manifest-path rust/Cargo.toml -p file-mover --test api destination_
 
 Repeat the full API load as requested. Cargo unavailable here; new controls are
 not recorded as executed. No FR/RC-06 or custody/shutdown policy status changes.
+
+
+## Nested delivery residual latency: controls, not a relaxed bound (2026-12-15)
+
+Coordinator reported at `629077d3`: full API run 1 **183/183**; run 2 failed
+`enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`
+at its unchanged **10 s post-202 commitment bound**. It also failed once at
+`b471812`; coordinator has not observed it on main in approximately eight full
+runs. No run ID or per-phase timing for the failed job was provided. This remains
+a possible #159 regression, not accepted main noise or proof of its precise cause.
+The nested job creates `sub/data` plus an empty file. New layout creates still
+have mandatory journal traffic, which the earlier delivery microbenchmark did
+not compare to main. The source batching result does not remove that difference.
+
+### Main-equivalent command control
+
+The nested first-file Store benchmark now has three modes on the same current
+binary/fixture, with three new directories and one empty staging file:
+
+| Mode | Owner commands/file | Composition |
+| --- | --- | --- |
+| `MainEquivalent` (`8fe7435a` call sequence) | **6** | 3 state reads + capacity hold + normal transfer save + hold release; no allocation journal writes. |
+| `BeforeBatching` (#159 before `8cb60218`) | **14** | 3 state reads + hold + 8 per-object prepare/receipt commands + Attached save + hold release. |
+| `Batched` (`8cb60218` onward) | **12** | 1 state snapshot + hold + 8 per-object prepare/receipt commands + Attached save + hold release. |
+
+The mode is a Store-call **equivalence control**, not execution of the old Store
+implementation or main's filesystem path. The legacy empty-journal save still
+permits this control without changing product policy. Counts include read-only
+owner turns; timings exclude real filesystem effects. Existing successful claim
+counts (9→4 for unchecked timer claims) do not make nested destination allocation
+as cheap as main. The earlier delivery time sample (12336→12640 ms for 16 files)
+showed no speedup despite 14→12 commands. New six-command timings are pending.
+
+### Why the proposed all-directory batch is not applied
+
+The approved design's [writer ordering](DURABLE-ALLOCATION-DESIGN.md)
+requires each positive parent receipt to commit **before creating a dependent
+child**. A child's canonical Prepared descriptor includes its immediate parent's
+actual inode and modes. Those facts do not exist before that parent is created.
+Preparing all unknown parents up front would require speculative descriptors;
+creating the chain and committing all receipts at the end would violate the
+receipt-before-child crash proof. This patch does neither. Per the coordinator's
+explicit fallback, retain the per-directory barriers and record their cost.
+
+A different dependency-aware protocol could potentially combine receipt of an
+already-created parent and preparation of its next child in one transaction,
+committing before the next create. That is distinct from an all-prepares /
+all-receipts batch and from the current synchronous AllocationSink receipt ack.
+It would need new protocol/order/crash controls; no such optimization or latency
+improvement is claimed by this measurement change.
+
+Existing shared relative parents already return before prepare/exclusive create:
+they pass fresh authority/ancestry/identity checks, using an Attached witness or
+the existing writer lookup. No allocation intent or receipt is added for them.
+Recording, first-file staging and per-file staging directories are exclusive:
+EEXIST is not permission to skip a foreign/uncertain collision. Their authority
+rules and the NFS EEXIST refusal remain unchanged. No adoption is introduced.
+
+### End-to-end same-host, same-harness measurement
+
+`destination_allocations::nested_two_file_delivery_latency` is an ignored,
+three-sample **alone** measurement using the actual selected executable. It
+recreates the native source-space configuration and nested/empty payloads,
+measures submission/admission+claim time, post-202→recorded Committed time and
+total time, then checks delivered bytes, zero-length output, 17-byte source
+accounting, replay and clean stop. Startup, fixture setup and final checks are
+outside the timing. Status polling remains 20 ms; the original 10 s bound and
+original non-ignored test are unchanged. Only numeric durations/counters and a
+validated `main`/`candidate` label are printed, never executable paths or IDs.
+
+Build the baseline **`8fe7435a`** and candidate service binaries separately in the
+same release profile with the usual gate SQLite flags and separate target dirs.
+Keep this candidate checkout/test harness for **both** commands below, run one
+at a time on an idle host, and set the absolute executable paths to those builds.
+Do not interpret the current Store control as an actual-main latency result.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p mover-store --release --lib allocation_writer_commands_per_file_benchmark -- --ignored --nocapture --test-threads=1
+FILE_MOVER_TEST_MEASUREMENT_VARIANT=main FILE_MOVER_TEST_EXECUTABLE=/absolute/main-release/file-mover cargo test --manifest-path rust/Cargo.toml -p file-mover --release --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1
+FILE_MOVER_TEST_MEASUREMENT_VARIANT=candidate FILE_MOVER_TEST_EXECUTABLE=/absolute/candidate-release/file-mover cargo test --manifest-path rust/Cargo.toml -p file-mover --release --test api destination_allocations::nested_two_file_delivery_latency -- --exact --ignored --nocapture --test-threads=1
+```
+
+Repeat alternating main/candidate if host drift is suspected. **No before/after
+latency numbers are available yet.** Cargo is unavailable here; controls and
+counts remain execution-pending. Run the full API suite to assess the original
+under-load failure separately: an alone measurement cannot qualify loaded
+latency. No performance exception, release gate closure or bound change is made.

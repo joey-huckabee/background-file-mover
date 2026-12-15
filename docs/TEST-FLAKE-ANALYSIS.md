@@ -606,3 +606,22 @@ The cause is unproven. Preserve the exact success assertion and deadline. New
 test-only diagnostics report requested/observed signals, code and a sanitized
 bounded stderr tail without waiting for EOF from surviving descendants. Do not
 classify the failure as harmless timing noise or change the exit expectation.
+
+
+## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
+
+At `629077d3`, coordinator's full API run 1 passed **183/183**; run 2 missed the
+10 s Committed bound in `enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`.
+The same test failed once at `b471812`; coordinator reports no occurrence on
+main in approximately eight full runs. No run ID or detailed failed-job timing
+was provided. Treat the difference as a possible regression, not a proven flake.
+
+The test delivers a nested `sub/data` and an empty file. The retained directory
+journal adds real prepare/receipt barriers. A same-binary main-equivalent nested
+setup control now exposes **6 main-equivalent vs 14 pre-batching vs 12 current
+owner commands/file**; real-main and candidate end-to-end measurements use the
+same ignored harness test with separate selected service binaries. See [the
+commands, safety limits and pending measurements](DURABLE-DELIVERY-ALLOCATION.md#nested-delivery-residual-latency-controls-not-a-relaxed-bound-2026-12-15).
+The 10 s assertion, polling and original test remain unchanged. Preserve the
+per-parent durability proof; do not infer regression resolution from alone
+measurements or erase these observations because the sustained test now passes.

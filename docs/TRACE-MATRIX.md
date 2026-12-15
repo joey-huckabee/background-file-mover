@@ -207,3 +207,11 @@ new load-only destination-fence signal-stop failure separately. Test-only bounde
 stop diagnostics preserve exit-0 assertions and deadlines; root cause remains
 unresolved. See [the current evidence](DURABLE-DELIVERY-ALLOCATION.md#writer-batching-results-and-signal-stop-investigation-2026-12-15).
 No release/trace status changes.
+
+
+R17 update (2026-12-15, #159 nested latency): record the `629077d3` source-space
+nested/empty delivery commitment miss separately from the signal-stop finding.
+Add a main-equivalent Store command control and actual-main/candidate alone
+latency measurement; retain parent-receipt-before-child durability and the 10 s
+assertion. [Measurement/evidence status](DURABLE-DELIVERY-ALLOCATION.md#nested-delivery-residual-latency-controls-not-a-relaxed-bound-2026-12-15)
+is pending, with no gate/status closure.
