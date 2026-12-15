@@ -25,6 +25,8 @@ mod isolation {
 use serde_json::{Value, json};
 #[path = "support/account_cli.rs"]
 mod account_tests;
+#[path = "support/stop_diagnostics.rs"]
+mod stop_diagnostics;
 #[path = "support/load_diagnostics.rs"]
 mod load_diagnostics;
 #[path = "support/producer_clients.rs"]
@@ -2665,32 +2667,50 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    #[track_caller]
     fn stop(&mut self) {
         let mut child = self.child.take().unwrap();
+        let requested = if NEXT.load(Ordering::Relaxed).is_multiple_of(2) {
+            "-INT"
+        } else {
+            "-TERM"
+        };
+        let sent = Command::new("/bin/kill")
+            .args([requested, &child.id().to_string()])
+            .status()
+            .unwrap();
         assert!(
-            Command::new("/bin/kill")
-                .args([
-                    if NEXT.load(Ordering::Relaxed).is_multiple_of(2) {
-                        "-INT"
-                    } else {
-                        "-TERM"
-                    },
-                    &child.id().to_string()
-                ])
-                .status()
-                .unwrap()
-                .success()
+            sent.success(),
+            "signal sender failed: pid={} requested={requested} status={sent}",
+            child.id()
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
+                assert!(
+                    status.success(),
+                    "{}",
+                    stop_diagnostics::failure(
+                        &mut child,
+                        requested,
+                        status,
+                        self.diagnostics.as_deref()
+                    )
+                );
                 break;
             }
             if Instant::now() >= deadline {
                 child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("graceful shutdown timeout");
+                let status = child.wait().unwrap();
+                panic!(
+                    "graceful shutdown timeout: {}",
+                    stop_diagnostics::failure(
+                        &mut child,
+                        requested,
+                        status,
+                        self.diagnostics.as_deref()
+                    )
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }

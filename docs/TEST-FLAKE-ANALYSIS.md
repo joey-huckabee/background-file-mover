@@ -586,3 +586,23 @@ Per-command wait/commit latencies under that failed load are not measured; this
 structural reduction is not yet proof that the runtime regression is resolved.
 Three full-suite reruns and the original sustained assertions/deadlines remain
 required. Do not relabel the two failures as accepted baseline noise.
+
+
+## 2026-12-15 destination sync-failure fixture: non-zero signal stop under load
+
+At #159 `3febffd9`, sustained passed **3/3 full API runs**. Run 1 failed only the
+previously observed main background-multi-file timing test; run 2 passed 182/182;
+run 3 failed `destination_allocations::destination_sync_failure_fences_without_copy_and_production_ignores_selectors`
+at the shared fixture's signal-stop `status.success()` assertion. The requested
+signal was SIGINT or SIGTERM; the old failure did not print which, the exit code,
+termination signal or service stderr. At `629077d3` the destination test passed
+**5/5 alone** (~15 s). No run/artifact ID was provided for these local observations.
+
+A pending destination allocation is a custody fence, not by itself a service
+failure. Healthy requested drain should exit 0; a separately recorded lifecycle
+failure remains exit 1, including real persistence failures or worker panics
+encountered during drain. See [the code-path analysis and bounded diagnostics](DURABLE-DELIVERY-ALLOCATION.md#writer-batching-results-and-signal-stop-investigation-2026-12-15).
+The cause is unproven. Preserve the exact success assertion and deadline. New
+test-only diagnostics report requested/observed signals, code and a sanitized
+bounded stderr tail without waiting for EOF from surviving descendants. Do not
+classify the failure as harmless timing noise or change the exit expectation.

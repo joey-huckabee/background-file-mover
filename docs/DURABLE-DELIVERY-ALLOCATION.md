@@ -573,3 +573,81 @@ The NoCreate authorization-equality check deliberately refuses those old-session
 records rather than silently retiring them through a new worker. Preserve that
 fence and the recovery design's never-NFS rule; this correction grants no replay
 or adoption authority. R04-4 remains separate and no release gate closes.
+
+
+## Writer batching results and signal-stop investigation (2026-12-15)
+
+Coordinator measurements at `3febffd9` (`8cb60218` + fmt), WSL namespace:
+
+| Check | Reported result |
+| --- | --- |
+| Store / fs / TLS | **168/168**, **82/82**, **39/39** |
+| READ_STARTUP release writer validation | **16.63 s** |
+| Retry discovery release | **552 ms** |
+| Source command microbenchmark, 16 files | **9→4 commands/file**, **6887→4401 ms** |
+| Delivery setup microbenchmark, 16 nested first files | **14→12 commands/file**, **12336→12640 ms**; fewer commands did **not** improve this sample's elapsed time. |
+| Sustained test in three full API runs | **3/3 passed** |
+| Full API run 1 | Only `background_multi_file_delivery_commits_after_202_without_more_requests` failed (also observed on main). |
+| Full API run 2 | **182/182** |
+| Full API run 3 | Failed the signal-stop success assertion in `destination_allocations::destination_sync_failure_fences_without_copy_and_production_ignores_selectors`. |
+
+At `629077d3`, that destination test passed **5/5 alone** (~15 s each). These
+results are coordinator-reported, not worker executions; no finalized gate pack
+or run IDs were provided. The three sustained passes are evidence of improved
+concurrent progress, not grounds to hide the new shutdown failure. They do not
+qualify the later NFS EEXIST correction. Earlier 2/9 claim-lane failures remain
+historical evidence; do not combine changed-head populations into one rate.
+
+### Expected stop semantics (code inspection; product unchanged)
+
+A destination sync failure leaves an uncertain allocation journal and may move
+the **job** to ReviewRequired. That is not itself a lifecycle error stop:
+
+- `delivery_worker::deliver` returns the failure and suppresses new informational
+  problem generation when the service is already stopping.
+- The delivery loop in `lib.rs` records a problem and `delivery_failed` retry/
+  review metadata. Merely receiving a delivery error does **not** call
+  `Lifecycle::request_failure`. Those metadata writes do not require the pending
+  allocation to be reconciled or deleted. An actual failure of those writes
+  *does* record `delivery_problem_persist_failed` / `delivery_retry_persist_failed`
+  (and corresponding specialized reasons), even during drain. Store owner calls
+  wait for actual owner replies; queue pressure alone is not a command timeout.
+- `Worker::drop` requests stop, preserves custody and joins workers; an actual
+  join panic records a failure. `serve_inner` returns `lifecycle.result()` after
+  those joins. `Lifecycle::request_failure` preserves the first failure; a later
+  signal/operator stop cannot clear it or restart the shutdown deadline.
+
+Therefore a requested stop with only a pending fence and successfully drained
+workers should exit **0**, leaving state/objects intact and subsequent startup
+refused under the interim rule. A distinct lifecycle/persistence/panic failure
+still exits **1** by the existing #134 contract; a signal termination is a
+separate observed outcome. A clean stop must not be redefined as exit 1 solely
+because the allocation is fenced. The test's exact `status.success()` assertion
+and 5 s stop bound remain unchanged. There is not enough evidence yet to identify
+which outcome occurred in full run 3: its old assertion printed neither status
+nor stderr. The load-only failure remains **unresolved**, not an accepted flake.
+
+### Failure-only diagnostics
+
+The API fixture signal-stop helper now names the requested signal, observed exit
+code/signal/core-dump flag and bounded sanitized service stderr tail on failure.
+It reads at most 64 KiB from a nonblocking pipe, retains the last 8 KiB and emits
+at most 4 KiB of fixed diagnostic vocabulary (including known lifecycle reason
+codes). An inherited stderr FD cannot cause an EOF wait. Existing diagnosed
+fixtures reuse their bounded capture; capture loss/setup failure is named rather
+than treated as absence of an error. No success-path pipe draining, extra service
+requests, signals, sleeps, logging activation, assertion or deadline changes.
+
+Controls cover secret/path/JSON redaction, retained first-reason vocabulary,
+bounded reads and a live inherited pipe without EOF. The next failed full run
+can distinguish an exit-1 service reason from signal death. Product changes or
+an intentional non-zero expectation require that evidence; none is invented here.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml -p file-mover --test api stop_diagnostics -- --nocapture
+# With the matching executable/feature set and gate SQLite flags:
+cargo test --manifest-path rust/Cargo.toml -p file-mover --test api destination_allocations::destination_sync_failure_fences_without_copy_and_production_ignores_selectors -- --exact --nocapture
+```
+
+Repeat the full API load as requested. Cargo unavailable here; new controls are
+not recorded as executed. No FR/RC-06 or custody/shutdown policy status changes.

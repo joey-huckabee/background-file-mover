@@ -199,3 +199,11 @@ NoCreate only after a successful non-NFS parent-FD filesystem-type check. NFS
 EEXIST/unknown type remains Prepared/fenced; pre-syscall NoCreate remains valid.
 See [the controls and #160 rebase obligation](DURABLE-DELIVERY-ALLOCATION.md#non-nfs-only-eexist-proof-review-correction-2026-12-15).
 This records a guard correction, not qualification or a trace-status change.
+
+
+R17 update (2026-12-15, #159 signal-stop investigation): record coordinator's
+`3febffd9` three full-run sustained passes, Store command microbenchmarks and the
+new load-only destination-fence signal-stop failure separately. Test-only bounded
+stop diagnostics preserve exit-0 assertions and deadlines; root cause remains
+unresolved. See [the current evidence](DURABLE-DELIVERY-ALLOCATION.md#writer-batching-results-and-signal-stop-investigation-2026-12-15).
+No release/trace status changes.
