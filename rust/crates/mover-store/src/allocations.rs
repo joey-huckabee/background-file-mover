@@ -451,7 +451,8 @@ pub fn allocation_digest(
 
 pub(super) fn any_pending(c: &Connection) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM allocation_intents WHERE phase IN (0,1,3))",
+        "SELECT EXISTS(SELECT 1 FROM allocation_intents \
+         INDEXED BY allocation_pending WHERE phase IN (0,1,3))",
         [],
         |r| r.get(0),
     )?)

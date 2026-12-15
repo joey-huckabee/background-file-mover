@@ -144,6 +144,28 @@ impl Locations {
         }
     }
 }
+// Producer FileSpec deliberately rejects reserved names such as .staging.
+// Journal paths use a different, canonical descriptor grammar. Traverse only
+// validated components through owned, same-device, no-follow directory FDs.
+pub(super) fn destination_parent(
+    root: &OwnedFd,
+    observation: &AllocationObservation,
+) -> AllocationResult<(OwnedFd, String)> {
+    observation.encode()?;
+    let mut current = rustix::io::dup(root)?;
+    let device = fs::fstat(root)?.st_dev;
+    let mut parts = observation.relative_path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return Ok((current, part.to_owned()));
+        }
+        current = fs::openat(&current, part, DIRECTORY, Mode::empty())?;
+        if owned_directory(&current, false)?.device != device {
+            return Err("allocation cross-device traversal".into());
+        }
+    }
+    Err("empty allocation path".into())
+}
 fn locations(o: &AllocationObservation) -> AllocationResult<Locations> {
     let root = root(&o.root_path)?;
     let namespace = namespace(&root)?;
@@ -156,7 +178,7 @@ fn locations(o: &AllocationObservation) -> AllocationResult<Locations> {
             o.relative_path.rsplit('/').next().unwrap().to_owned(),
         )
     } else {
-        parent(&root, &o.relative_path)?
+        destination_parent(&root, o)?
     };
     for ((fd, wanted), mode) in [&root, &parent, &namespace]
         .into_iter()

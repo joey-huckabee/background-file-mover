@@ -113,6 +113,7 @@ fn destination_allocation_crash_cells_preserve_custody_and_fence_unattached_obje
             "attached",
         ] {
             let point = format!("{class}_allocation_{boundary}");
+            eprintln!("DESTINATION_ALLOCATION_CELL_BEGIN class={class} boundary={boundary}");
             let mut f = Fixture::new(300);
             f.stop();
             provision_destination(&f);

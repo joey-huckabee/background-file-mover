@@ -237,14 +237,30 @@ impl Store {
     }
 }
 
-/// One finite startup pass over retained headers. At most 32 job headers are
-/// visited in one owner command, even if only the last job is fenced.
+/// One finite startup pass over unresolved journal rows. At most 32 rows are
+/// returned in one owner command, using three bounded 32-row index ranges.
 pub struct PendingJobsPage {
     pub last: i64,
     pub through: i64,
     pub complete: bool,
     pub jobs: Vec<i64>,
 }
+// Keyset over unresolved journal rows only: never retained job headers or
+// Attached history. A row's owning job is returned once per bounded page.
+pub(super) const JOBS_PAGE_SQL: &str = concat!(
+    "SELECT allocation_id,job_id FROM (",
+    "SELECT allocation_id,job_id FROM (SELECT allocation_id,job_id FROM allocation_intents ",
+    "INDEXED BY allocation_pending WHERE phase=0 AND allocation_id>?1 ",
+    "AND allocation_id<=?2 ORDER BY allocation_id LIMIT 32) UNION ALL ",
+    "SELECT allocation_id,job_id FROM (SELECT allocation_id,job_id FROM allocation_intents ",
+    "INDEXED BY allocation_pending WHERE phase=1 AND allocation_id>?1 ",
+    "AND allocation_id<=?2 ORDER BY allocation_id LIMIT 32) UNION ALL ",
+    "SELECT allocation_id,job_id FROM (SELECT allocation_id,job_id FROM allocation_intents ",
+    "INDEXED BY allocation_pending WHERE phase=3 AND allocation_id>?1 ",
+    "AND allocation_id<=?2 ORDER BY allocation_id LIMIT 32)) ",
+    "ORDER BY allocation_id LIMIT 32"
+);
+
 impl Store {
     pub fn has_pending_allocations(&self) -> Result<bool> {
         self.call(|db| any_pending(&db.connection))
@@ -252,6 +268,8 @@ impl Store {
     pub fn allocation_fenced(&self, job: i64) -> Result<bool> {
         self.call(move |db| unresolved(&db.connection, job))
     }
+    /// Finite startup cursor: last/through are ALLOCATION IDs, not job IDs.
+    /// At most 32 unresolved rows are returned per call; no history traversal.
     pub fn pending_allocation_jobs(
         &self,
         after: i64,
@@ -262,31 +280,27 @@ impl Store {
             let through = match through {
                 Some(high) if high >= after && after >= 0 => high,
                 Some(_) => return Err(StoreError::InvalidContext),
-                None if after >= 0 => c
-                    .query_row(
-                        "SELECT seq FROM sqlite_sequence WHERE name='jobs'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .unwrap_or(0),
+                None if after >= 0 => c.query_row(
+                    "SELECT next_id-1 FROM allocation_sequence WHERE singleton=1",
+                    [],
+                    |r| r.get(0),
+                )?,
                 None => return Err(StoreError::InvalidContext),
             };
-            let mut q = c.prepare(
-                "SELECT job_id FROM jobs WHERE job_id>?1 AND job_id<=?2 \
-                 ORDER BY job_id LIMIT 32",
-            )?;
-            let ids = q
-                .query_map(params![after, through], |r| r.get::<_, i64>(0))?
+            let mut q = c.prepare(JOBS_PAGE_SQL)?;
+            let rows = q
+                .query_map(params![after, through], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            let last = ids.last().copied().unwrap_or(after);
-            let complete = ids.len() < 32 || last >= through;
-            let mut jobs = Vec::new();
-            for id in ids {
-                if unresolved(c, id)? {
-                    jobs.push(id)
-                }
-            }
+            let last = rows.last().map_or(after, |r| r.0);
+            let complete = rows.len() < 32 || last >= through;
+            let jobs = rows
+                .into_iter()
+                .map(|r| r.1)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
             Ok(PendingJobsPage {
                 last,
                 through,
@@ -429,4 +443,57 @@ pub(super) fn mark_fence_in(
         params![job, now],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn startup_discovery_visits_pending_rows_not_attached_history() {
+        // Query-cost control only: full descriptor validation is tested through
+        // Store::open elsewhere. Job IDs deliberately differ from allocation IDs.
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE allocation_intents (
+                allocation_id INTEGER PRIMARY KEY, job_id INTEGER, phase INTEGER);
+             CREATE INDEX allocation_pending ON allocation_intents(phase,allocation_id);
+             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)
+             INSERT INTO allocation_intents SELECT x,7,2 FROM n;
+             WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<75)
+             INSERT INTO allocation_intents
+             SELECT x+100000,1000+x,CASE x%3 WHEN 2 THEN 3 ELSE x%3 END FROM n;",
+        )
+        .unwrap();
+        let mut after = 0;
+        let mut ids = Vec::new();
+        loop {
+            let mut q = c.prepare(JOBS_PAGE_SQL).unwrap();
+            let page = q
+                .query_map(params![after, 100075], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(page.len() <= 32);
+            assert!(q.get_status(StatementStatus::VmStep) < 10000);
+            assert!(q.get_status(StatementStatus::FullscanStep) < 200);
+            let Some(last) = page.last() else { break };
+            assert!(*last > after);
+            after = *last;
+            ids.extend(page);
+        }
+        assert_eq!(ids, (100001..=100075).collect::<Vec<_>>());
+        c.execute("DELETE FROM allocation_intents WHERE phase!=2", [])
+            .unwrap();
+        let mut q = c.prepare(JOBS_PAGE_SQL).unwrap();
+        assert!(
+            !q.query(params![0, 100075])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_some()
+        );
+        assert!(q.get_status(StatementStatus::VmStep) < 200);
+    }
 }

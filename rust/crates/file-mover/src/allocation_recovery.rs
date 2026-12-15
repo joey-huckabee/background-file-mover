@@ -211,7 +211,27 @@ fn exchange(
             .source_authorization()
             .cloned()
             .ok_or("source authorization required")?,
-        destination_authorization: destination.destination_authorization().cloned(),
+        // Shared custody intentionally carries no per-job authorization. Use the
+        // current durable job binding/pin; the child checks these against both
+        // the live destination and the journal descriptor before any effect.
+        destination_authorization: if record.observation.kind == AllocationKind::Claim {
+            None
+        } else {
+            let job = store
+                .get(record.observation.job_id)?
+                .ok_or(StoreError::CorruptState)?;
+            Some(mover_fs::DestinationAuthorization {
+                binding: serde_json::from_str(
+                    job.context
+                        .destination_binding
+                        .as_deref()
+                        .ok_or(StoreError::DestinationEnrollmentRequired)?,
+                )?,
+                observation: store
+                    .destination_observation(record.observation.job_id)?
+                    .ok_or(StoreError::DestinationEnrollmentRequired)?,
+            })
+        },
         children: children
             .into_iter()
             .map(|child| ChildWire {
@@ -652,6 +672,7 @@ pub(crate) fn startup(
     }
     let mut after = 0;
     let mut through = None;
+    let mut seen = std::collections::BTreeSet::new();
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("allocation reconciliation stopped".into());
@@ -660,7 +681,11 @@ pub(crate) fn startup(
             store.pending_allocation_jobs(after, through)
         })?;
         for job in page.jobs {
-            reconcile_job(config, store, job, source, stop)?
+            // Fenced rows stay pending and can span multiple physical pages.
+            // Inspect/fence each affected job once in this finite startup pass.
+            if seen.insert(job) {
+                reconcile_job(config, store, job, source, stop)?;
+            }
         }
         if page.complete {
             store.complete_allocation_startup()?;

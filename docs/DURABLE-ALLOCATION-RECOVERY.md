@@ -15,8 +15,11 @@ journal* refusal does not remove any corruption checks.
 
 After enrollment, current limits and InstanceGuard/old-worker exclusion, but
 before readers, claim/delivery/observer workers and READY, the startup supervisor
-runs one finite reconciliation pass. It visits at most 32 retained job headers
-per writer command. Journal pages contain at most 64 pending units, keyed by
+runs one finite reconciliation pass. Each writer command returns at most 32
+unresolved journal rows from three bounded 32-row phase-index ranges, using an
+allocation-ID high-water mark.
+Owning jobs are deduplicated across pages; neither retained job headers nor
+Attached history are traversed to discover recovery work. Journal pages contain at most 64 pending units, keyed by
 allocation ID; an O1 object is one unit, and a complete P1 batch is one unit
 (up to 16 members, hence at most 1024 physical members per page). The three
 phase-index ranges avoid scanning Attached history; batches never split pages.
@@ -249,3 +252,64 @@ Retiring-source and real batched-create cuts), full store/fs/TLS suites, actual
 SLES gates, performance and independent review remain coordinator/CI work. No
 full-suite, target qualification, release gate or performance result is credited
 from source inspection, these cross builds or the focused emulated controls.
+
+### Qualification crash-cell correction after e6b772ee
+
+Coordinator results at e6b772ee: Store **188/188**, filesystem **83/83**, TLS
+**39/39**, production API **194/194 twice**, retry discovery **555 ms**; nested
+post-202 latency was about **2.3 s** on both main and candidate. The qualification
+crash matrix failed deterministically. These production passes do not supersede
+that failed qualification result.
+
+A disposable native reproduction identified two recovery plumbing defects:
+
+- Cell summaries were printed **after** each cell. The last summary named
+  `directory/prepare_before_commit`, but that rowless cell had passed. The next
+  `directory/prepare_after_commit` cell failed: shared destination custody
+  intentionally carries no per-job authorization. Recovery incorrectly tried to
+  obtain it from that lock. It now sends the current durable job binding and
+  pinned observation explicitly; the child still verifies the live marker,
+  inherited custody and exact journal authorization before an observation/effect.
+- After that fix, the first `.staging` recovery failed because the producer
+  filename validator rejects reserved service paths. Journal traversal now uses
+  the canonical allocation descriptor grammar, no-follow directory opens, owned
+  ancestors and same-device checks. Escape, empty/dot component and symlink
+  controls preserve refusal. No producer path rule was changed.
+
+The matrix now prints a cell-begin record before work, so a timeout identifies
+its actual boundary. Prepared objects that are present without receipts still
+remain fenced; neither correction adopts or removes an object.
+
+Discovery also no longer scans retained job headers when any pending row exists.
+It keysets unresolved allocation IDs through three bounded phase-index ranges,
+returns at most 32 rows per owner command, and reconciles each owning job once.
+The empty-journal checks explicitly select the phase index. A SQLite VM-step
+control seeds **100,000 Attached rows plus 75 pending rows**: pending pages remain
+bounded and an empty-pending query does not traverse Attached history.
+
+The reported READ_STARTUP release result **18.69 s** versus #159 **16.71 s** is
+recorded as a possible regression, not attributed to the daemon discovery scan:
+READ_STARTUP times Store::open, not pre-READY daemon reconciliation. The
+coordinator's alternating same-host comparison remains pending. No performance
+bound, corruption validation, crash deadline or release/trace status is relaxed.
+
+Worker verification of this correction (supplemental):
+
+- The unchanged 48-cell qualification API matrix failed before the fix and now
+  passes: **48/48 cells**, final-source rerun **60.60 s**, with the original
+  **15 s** commitment bound. A preceding diagnostic run also passed all cells.
+  This was a disposable native ARM64 reproduction using pinned Rust 1.99.0 and
+  gate SQLite flags, with two local-only st_nlink width casts needed to build
+  this x86-oriented tree. Those casts and temporary diagnostic logging are not
+  committed; the final rerun used ordinary fixture output handling.
+- x86_64 cross-compiled workspace test targets compile with --no-run in both
+  production and nfs-qualification; all-target clippy -D warnings passes in both.
+  Pinned cargo fmt, added-line <=100, whitespace and both trace checks pass.
+- Focused x86_64 emulated Store allocation controls: **55 passed, 3 ignored**;
+  reserved-layout/escape/symlink filesystem control: **1/1**. The new 100,000-row
+  query-cost control is included in the Store count. Ignored benchmarks were not
+  credited as executed.
+
+These checks do not qualify the SLES artifact, native WSL load or startup cost.
+Coordinator/CI reruns of qualification API and the same-host startup comparison
+remain required; all existing release gates and trace classifications stay open.

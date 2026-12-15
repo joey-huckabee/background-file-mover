@@ -688,4 +688,49 @@ mod tests {
         assert!(error.to_string().contains("errno=17"));
         assert_eq!(sink.0, 0, "NFS collision must keep Prepared/fenced");
     }
+    #[test]
+    fn recovery_parent_accepts_reserved_layout_but_refuses_escape_and_symlinks() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let scratch = std::env::temp_dir().join(format!(
+            "mover-fs-recovery-parent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&scratch)
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.join("1"))
+            .unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(scratch.join("1/.staging"))
+            .unwrap();
+        let root = root(scratch.to_str().unwrap()).unwrap();
+        let mut observation = record().observation;
+        observation.relative_path = "1/.staging/COMMITTED.part".into();
+        assert!(FileSpec::new(&observation.relative_path, None).is_err());
+        let (parent, name) = recovery::destination_parent(&root, &observation).unwrap();
+        assert_eq!(name, "COMMITTED.part");
+        assert_eq!(
+            fs::fstat(&parent).unwrap().st_ino,
+            std::fs::metadata(scratch.join("1/.staging")).unwrap().ino()
+        );
+        for path in ["1/../escape", "/absolute", "1//empty", "1/./dot"] {
+            observation.relative_path = path.into();
+            assert!(
+                recovery::destination_parent(&root, &observation).is_err(),
+                "{path}"
+            );
+        }
+        std::os::unix::fs::symlink(".staging", scratch.join("1/link")).unwrap();
+        observation.relative_path = "1/link/COMMITTED.part".into();
+        assert!(recovery::destination_parent(&root, &observation).is_err());
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
 }

@@ -1258,7 +1258,8 @@ impl Database {
             validate_contents(&connection, SCHEMA_VERSION)?;
         }
         let allocation_cutoff = connection.query_row(
-            "SELECT CASE WHEN EXISTS(SELECT 1 FROM allocation_intents WHERE phase IN (0,1,3)) \
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM allocation_intents \
+             INDEXED BY allocation_pending WHERE phase IN (0,1,3)) \
              THEN next_id-1 ELSE 0 END FROM allocation_sequence WHERE singleton=1",
             [],
             |r| r.get(0),
