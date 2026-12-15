@@ -681,3 +681,20 @@ sync-failure stop observation, without asserting a shared cause. See
 [the current PR analysis](DURABLE-ALLOCATION-RECOVERY.md#coordinator-crash-cell-rerun-and-unresolved-loaded-stop-failure).
 Keep the exact success assertion and five-second bound; no product change or
 acceptance of a non-zero clean stop follows from the isolated passes.
+
+
+### R04-4 merge follow-up: exposure count and stop-blocking recurrence
+
+Coordinator's final reported exposure count for the qualification Retiring-claim
+`f.stop()` failure above is **1 in 25 exposures**; cause remains **unknown**.
+This is the supplied aggregate, not a newly measured failure rate or proof of
+harmlessness. #160 was merged into its stale #159 base; #161 landed the same
+R04-4 head on main at **22fa254f**. The failure and its earlier 3/3 isolated
+passes remain evidence, with no invented exit status, stderr reason or shared
+cause with the #159 destination-stop symptom.
+
+**Any recurrence is stop-blocking until attributed.** Capture the existing
+status/signal/sanitized-tail diagnostic and source/area cell; do not hide it with
+a retry, relax the success assertion or redefine a fenced healthy stop as exit 1.
+The R04-2→R04-4 interim implementation hold is lifted by the merge, not the
+standing release restrictions, remaining R04-5/R04-6 work or this recurrence rule.
