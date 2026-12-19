@@ -698,3 +698,10 @@ status/signal/sanitized-tail diagnostic and source/area cell; do not hide it wit
 a retry, relax the success assertion or redefine a fenced healthy stop as exit 1.
 The R04-2→R04-4 interim implementation hold is lifted by the merge, not the
 standing release restrictions, remaining R04-5/R04-6 work or this recurrence rule.
+
+
+**User decision 2026-12-19:** block release until this existing qualification
+stop failure is explained. R04-6's exit criteria now include **"stop failure
+attributed"** with the explanation/evidence recorded for review. This is an
+active release blocker even without recurrence; additional green runs or the
+1/25 exposure count do not close it. The recurrence rule above also remains.
