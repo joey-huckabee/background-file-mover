@@ -38,6 +38,24 @@ must not turn NFS absence into a valid proof. A later remote proof requires its
 own reviewed target guarantee and evidence; human acknowledgement alone cannot
 supply it. A fence without such proof remains a documented availability limit.
 
+## Leftover states handled by R04-5
+
+The command addresses only these unresolved states, subject to all apply checks:
+
+| Leftover | R04-5 role |
+| --- | --- |
+| O1 Receipted + absent | After external resolution, verify absence and retire the receipt-bearing journal fact with its audit. R04-4 refuses missing receipted objects. |
+| Complete P1 Prepared groups | Retire the whole group only after every selected managed name is proven absent. This includes a group whose partial creates were handled externally; no member is treated as an O1 receipt. R04-4 fences P1 groups as units. |
+| R04-4-fenced dependency sets | Resolve an exact dependency-closed selection that R04-4 cannot continue, such as a selected absent ancestor with dependent pending units or a mixed O1/P1 set. Every member must meet the same absence, custody and eligibility checks; a fence label alone is not authority. |
+
+Do not duplicate R04-4's ordinary standalone **Prepared + absent with trusted
+local visibility** continuation or **Retiring + absent** metadata retirement.
+Direct those cases to the existing reconciliation path, without an operator
+acknowledgement. Such a member belongs in R04-5 only as part of an otherwise
+unresolved dependency-closed set; it does not make an ordinary resolvable set
+eligible. Present objects and uncertain visibility remain refusals, not extra
+retirement states.
+
 ## Proposed interface and review identity
 
 These are proposed syntax examples, not runnable operating instructions:
@@ -68,7 +86,8 @@ may change under the existing maintenance contract. It returns bounded JSON:
 - exact required acknowledgement: operator handled the selected allocation
   externally; mover will delete/adopt nothing; normal custody is preserved;
 - named refusal reasons and `apply_eligible_metadata` (never a filesystem promise);
-- request UUID and versioned `review_digest` binding the complete selection,
+- request UUID and immutable `request_digest`, derived as specified below;
+- versioned `review_digest` binding the complete selection,
   canonical authorization/descriptor/receipt bytes, current job/cancellation and
   relevant normal facts, current source/destination bindings and pins, and state
   instance. Include the current schema and command format version.
@@ -80,17 +99,47 @@ Human identity is not inferred: the audit records the effective OS UID/GID of th
 service-account invocation, not a dashboard identity or proof of who used sudo.
 Do not accept arbitrary paths or replacement object identities as apply authority.
 
-Apply recomputes the review under fresh exclusion. Changed facts, a different
-instance, selection, cancellation or binding require a new preview. A preview
-cannot authorize a later unknown object at the same name. Before accepting a
-request UUID already present in the audit, compare the full canonical request
-identity; exact replay returns the recorded outcome, differing input refuses.
+For apply/recovery, after exclusion **the first check is the audit lookup by
+request UUID**. Do it
+before loading selected units, recomputing the preview, checking current
+eligibility or starting the observation child. This requires a guarded,
+read-only audit lookup before the full Store/new-request validation path; basic
+argument, safe-state/schema-header and exclusion checks still apply. Validate
+the selected audit's bounded typed record without requiring its retired rows to
+exist in the live journal.
+
+Compute `request_digest` only from immutable command inputs: command format,
+state instance, request UUID, exact unit-ID selection and supplied confirmation
+review digest. Preview reports this proposed apply digest using the review it
+just generated. Replay derives it from the immutable apply inputs, without the
+old pending rows or current eligibility.
+On an audit hit, compare this digest and the supplied review digest directly
+against the stored request and review digests. Exact match returns the recorded
+outcome immediately; either mismatch refuses. **Never recompute the preview for
+a replay.** Later cancellation, normal facts or absent old allocation rows cannot
+invalidate an already committed outcome. Replay describes the historical commit,
+not current filesystem absence, and performs no observation or retirement.
+
+On an audit miss, load the selection. If any requested unit is no longer tracked,
+return the distinct outcome **`no_longer_tracked_outcome_unknown` — "no longer
+tracked; outcome unknown"** before new eligibility/proof work. In particular,
+this is the response after history clear removed both the audit and selected
+rows. Do not infer success, rollback or that clear definitely caused the missing
+records; do not reconstruct a tombstone or repeat the operation on new IDs.
+If all selected units remain, validate state and recompute the review for this
+new operation. Changed facts, instance, selection, cancellation or binding
+require a new preview. A preview cannot authorize a later unknown object at the
+same name.
 
 ## Apply checks: all before metadata retirement
 
-1. Validate config and existing schema/state. Refuse root, initialized-on-demand
-   state, migration-required/corrupt data, unsafe state paths, a live daemon or
-   surviving old worker. Keep all inherited guard descriptions until actual exit.
+1. Validate arguments/config and safe existing state/schema header; refuse root,
+   initialized-on-demand state, unsafe state paths, a live daemon or surviving
+   old worker. After exclusion, look up the request UUID first as above, before
+   loading units or any eligibility/observation work. Return exact audit replay,
+   digest conflict or, after a miss and missing units, the distinct unknown
+   outcome. Only a new operation continues to full state validation; corrupt or
+   migration-required data refuses. Keep guard descriptions until actual exit.
 2. Load the complete selected O1/P1 units in one serialized owner snapshot;
    decode/count/linkage validate them exactly as R04-4. Attached rows are not
    eligible. A P1 chain is indivisible even if only some creates ran before death.
@@ -132,8 +181,10 @@ identity; exact replay returns the recorded outcome, differing input refuses.
 9. In the writer transaction re-read exact rows, dependencies, cancellation,
    normal facts and the review identity. Any intervening change rolls back.
    Insert the audit and retire all selected journal rows atomically. No claim,
-   transfer, manifest, removal receipt, reservation, accounting or cancellation
-   fact is rewritten to force eligibility. Allocation IDs are never reused.
+   transfer, manifest, removal receipt, reservation-table or cancellation fact
+   is rewritten to force eligibility. Deleting pending allocation rows does
+   release their derived admission-byte charges, as specified below. Allocation
+   IDs are never reused.
 
 The observation protocol binds each result to the request UUID, review digest,
 complete unit/member digest, current maintenance epoch and live scope pins. It
@@ -156,12 +207,18 @@ sequenceDiagram
     participant P as Observation child
     participant W as Serialized Store owner
     O->>G: Exclude daemon and actual old workers
-    O->>W: Read complete units and verify review identity
-    O->>P: Inspect selected graph under inherited custody
-    P-->>O: Reliable local absence, sync and recheck proof
-    O->>W: Revalidate; audit INSERT + pending DELETE in one transaction
-    W-->>O: COMMIT outcome or uncertain acknowledgement
-    O->>W: Re-read by request UUID before reporting success
+    O->>W: First look up request UUID; compare stored digests
+    alt Exact audit replay
+        W-->>O: Recorded outcome; no preview or observation
+    else Audit miss
+        O->>W: Load complete units or return no-longer-tracked unknown
+        O->>W: Validate new-operation eligibility and review identity
+        O->>P: Inspect selected graph under inherited custody
+        P-->>O: Reliable local absence, sync and recheck proof
+        O->>W: Revalidate; audit INSERT + pending DELETE in one transaction
+        W-->>O: COMMIT outcome or uncertain acknowledgement
+        O->>W: Re-read by UUID and stored digests before reporting success
+    end
     O-->>G: Release only after child exit and SQLite closure
 ```
 
@@ -179,7 +236,7 @@ by this design PR.
 | Table | Proposed fields and invariants |
 | --- | --- |
 | `allocation_retirement_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
-| `allocation_retirements` | Positive retirement ID; unique canonical request UUID; request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative acknowledgement time; fixed reason `operator_external_resolution`; fixed outcome `retired_after_local_absence`; unit/member counts. No free-form operator message. |
+| `allocation_retirements` | Positive retirement ID; unique canonical request UUID; request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative acknowledgement time; fixed reason `operator_external_resolution`; fixed outcome `retired_after_local_absence`; unit/member counts and before/after source/destination pending-byte charges. No free-form operator message. |
 | `allocation_retirement_members` | Retirement FK; globally unique original allocation ID; unit first/last IDs, slot/count; exact original authorization, descriptor, phase and optional receipt; versioned absence-proof encoding with current root/ancestor/namespace pins, relative scope and sync/recheck result. O1 one member; P1 full contiguous validated group. |
 
 Use canonical bounded codecs for request and proof; reject unknown versions,
@@ -195,18 +252,43 @@ reviewed pending rows and advances the operation sequence. Verify exact affected
 row counts and post-state; rollback preserves all pending rows. At commit no ID
 may appear in both active journal and retirement members. Validate the allocation
 sequence against both live and retained retired IDs; never reset its high-water
-mark when either set is cleared. No source/reservation inventory is released by
-this transaction. A lost acknowledgement is resolved on the same owner or by a
-later guarded reopen, never by blindly repeating the retirement as a new request.
+mark when either set is cleared. Normal source/transfer facts and rows in the
+reservation table remain intact, but the deleted allocation rows release derived
+pending admission capacity. A lost acknowledgement is resolved by the first audit
+lookup on the same owner or a later guarded reopen, never by loading now-deleted
+units or blindly repeating retirement as a new request.
+
+### Accounting and externally relocated objects
+
+[retention.rs](../rust/crates/mover-store/src/retention.rs) derives pending charges
+from live allocation rows: claim **kind 0 / phases 0, 1, 3** contributes the
+observed source size, and payload **kind 2 / phases 0, 1** contributes the claimed
+size via the claims join. Directory and manifest rows add no payload bytes.
+Retiring those rows therefore reduces the corresponding admission-byte totals;
+archiving them in the audit must not keep charging them as pending allocations.
+Normal retained claims/transfers and unrelated allocations keep their charges.
+Record the before/after pending-byte values in the same retirement transaction.
+This is a release of mover admission accounting, not proof of freed disk space.
+
+**Same-filesystem external relocation is accepted** when the selected managed
+names are reliably absent and all other checks pass: the operator may have moved
+the objects outside the managed scope on the same filesystem. Their bytes can
+still occupy that filesystem even though mover pending charges fall. Do not
+require cross-filesystem relocation or physical deletion, and do not claim the
+mover freed those bytes. A renamed receipted claim still inside the checked
+managed namespace continues to refuse under the existing rule. The operator,
+not the mover, handles the external object; it is never adopted or deleted here.
 
 **Group-50 history clear still forgets all job linkage/results.** Keep this audit
 only while the job is tracked; successful eligible clear deletes its members and
 header in the same clear transaction as the other job facts. Pending uncertainty
 continues to block clear. Do not keep a permanent UUID/job/path tombstone or rebuild
 cleared history from this audit. Preserve only identity-free sequence high-water
-marks. A cleared audit cannot supply replay evidence; a stale request/review may
-not target newly allocated IDs after clear. Offline JSON output is not an
-additional mover-owned permanent audit database.
+marks. A cleared audit cannot supply replay evidence: the audit miss plus missing
+selected units returns `no_longer_tracked_outcome_unknown`, never replay success
+or presumed rollback. A stale request/review may not target newly allocated IDs
+after clear. Offline JSON output is not an additional mover-owned permanent
+audit database.
 
 Read-only inspection gains a separately paged retirement-audit view, not a merge
 of pending rows and retired rows. Output reports the recorded acknowledgement
@@ -225,17 +307,32 @@ empty-audit startup remains an indexed fast path. Preserve #140/#142 performance
 | NFS negative lookup, replaced scope, cross-device/symlink path, uncertain parent, extra dependency | Refuse, no partial retirement. Test P1 own children without adopting them. |
 | Death after absence observation, during sync/recheck or before owner command | Old pending rows remain; new apply requires fresh proof and guards. |
 | Writer before/after audit insert or after any selected delete, before COMMIT | Transaction rollback restores complete O1/P1 groups and audit/sequence pre-state. |
-| COMMIT applied, reply withheld; process death before result | Durable audit exists, selected rows are gone, sequences advanced; exact UUID replay returns that fact without new effects. |
+| COMMIT applied, reply withheld; process death before result | First UUID lookup finds the audit despite missing live units. Compare stored request/review digests, return the recorded fact, and run no preview, eligibility check or child. A differing digest refuses before all of them. |
 | Concurrent queued metadata/cancellation change before transaction | Re-read mismatch refuses; never trust preview-only eligibility. |
 | SQL, disk-full, helper error, malformed proof or lost reply | Preserve fence unless authoritative committed audit proves retirement. Distinguish refusal, commit applied and outcome unknown. |
 | Restart after acknowledgement | Cancellation remains; no automatic retry/adoption/copy/publication. Other pending units still fence the job. Normal safe settlement is separate. |
-| History clear rollback after audit-member/header deletes | All job/audit facts restored. Successful clear forgets linkage; IDs stay consumed; reopen validates. |
+| History clear rollback after audit-member/header deletes | All job/audit facts restored. Successful clear forgets linkage; IDs stay consumed; reopen validates. A later replay returns `no_longer_tracked_outcome_unknown`, not success or presumed rollback. |
+| External same-filesystem relocation, then retirement | Preserved external object still occupies space; pending admission charges fall by the exact retired claim/payload contribution, while normal/unrelated charges stay unchanged. Rollback changes no charge; exact replay releases nothing twice. |
 
 ## Implementation acceptance, after design review
 
 - Store tests cover every refusal and commit cut above, exact request replay vs
   conflict, complete P1 groups, dependency closure, receipt preservation, multiple
   independently fenced jobs, reservation invariants and group-50 clear rollback.
+  Pin replay ordering: after COMMIT/reply loss the selected live rows are absent;
+  exact replay succeeds from the stored digests even if current eligibility has
+  changed, with zero preview recomputations and zero observation-child starts.
+  Digest conflicts refuse at the same first lookup. After audit removal by clear,
+  assert the distinct no-longer-tracked/unknown outcome with no reconstruction.
+- Pin retention/admission before and after retirement for each charged claim
+  phase (0/1/3) and payload phase (0/1), including a complete P1 payload group.
+  Use a same-filesystem external relocation with the external inode/bytes
+  preserved. Assert the exact pending-byte decrease, unchanged normal and unrelated
+  charges/reservation-table rows, and matching audit values; audit history must
+  not re-charge the retired bytes. Test rollback before COMMIT, lost reply and
+  exact replay (no double release), plus an admission boundary whose result
+  changes by precisely that released charge. Do not equate this to more free
+  filesystem blocks or alter the pending capacity formula.
 - Filesystem/API qualification cells cover all four allocation classes and both
   O1/P1 encodings: present/absent/renamed/replaced objects, absent selected parents,
   failed fsync, helper death/reply loss, symlink/mount/pin/epoch changes and real
