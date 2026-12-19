@@ -279,6 +279,10 @@ mover freed those bytes. A renamed receipted claim still inside the checked
 managed namespace continues to refuse under the existing rule. The operator,
 not the mover, handles the external object; it is never adopted or deleted here.
 
+**User accepted 2026-12-19:** delete the retirement audit with job history, as
+specified below. This retention choice is settled; it does not approve the
+still-proposed command or settle cancellation-first/offline and NFS support.
+
 **Group-50 history clear still forgets all job linkage/results.** Keep this audit
 only while the job is tracked; successful eligible clear deletes its members and
 header in the same clear transaction as the other job facts. Pending uncertainty
@@ -348,8 +352,10 @@ empty-audit startup remains an indexed fast path. Preserve #140/#142 performance
   nested latency and full parallel sustained-load/API runs retain current bounds.
   Empty audit must add no history scan. Both SLES modes, full Store/fs/API/TLS,
   fmt/clippy and independent review remain required. The known qualification
-  Retiring-stop failure is **1/25, unattributed**; any recurrence is stop-blocking
-  until attributed, not waived by this command's tests.
+  Retiring-stop failure is **1/25, unattributed**; any recurrence is stop-blocking.
+  User decision 2026-12-19 also blocks release until the existing failure is
+  explained: R04-6 exit requires **"stop failure attributed"**, even without
+  recurrence. This command's tests do not waive that criterion.
 - R04-6 records exact executable/schema/profile/cell evidence. Passing local
   acknowledgement tests alone does not close RC-06, NFS authority or an FR gate.
 
