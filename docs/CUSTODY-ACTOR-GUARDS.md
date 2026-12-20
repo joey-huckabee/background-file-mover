@@ -50,6 +50,8 @@ eligibility or mutation:
 | `admin_retry` | Refuse new occurrences and existing outcome replay. |
 | `deletion_preview` | Refuse source/destination manual preview. |
 | `start_deletion` | Refuse new source/destination passes and existing pass replay. |
+| `admin_clear` | Refuse quarantined single-job clear before the busy callback. |
+| `clear_completed_history` | Skip quarantined jobs; process other eligible jobs normally. |
 
 The checks do not rely on recording cancellation: committed jobs are covered
 although `admin_cancel` skips them. Tests cover committed/uncommitted ×
@@ -93,3 +95,15 @@ cross-instance cursor control. The producer quarantine error-mapping test passed
 **1/1 in each mode**. Native API/TLS, SLES gate reports and independent review
 remain coordinator work. These results qualify neither an accepted custody
 record nor operational post-restart quarantine, and close no release gate.
+
+
+## Review follow-up
+
+Main #169 (`2283fcc2`) is merged into this branch without rebasing; both R17 and
+flake observations are retained. History clear checks immediately after computing
+eligibility: single clear refuses, batch clear skips, and neither forgets a
+Fenced/Resolved marker or its audit. Mixed batches still clear ordinary jobs.
+Admin response mappings explicitly return 409, non-retryable, for Quarantined;
+the proposed `job_quarantined` code awaits user confirmation, so the existing
+`recording_blocked` code remains temporarily. No 503 storage-error fallback is
+used for these refusals. The new code string is not treated as approved.

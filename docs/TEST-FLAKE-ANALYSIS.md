@@ -742,3 +742,14 @@ failures unique to the custody work. This observation does not attribute their
 mechanism or waive performance comparison for a future change. Assertions and
 deadlines remain intact; the native-fact/admin-guard chunk does not alter their
 claim/delivery scheduling paths.
+### Nested/empty source-space test recurrence reported 2026-12-20
+
+While reporting #168 merged, the coordinator reported one local production
+failure of
+`enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`,
+followed by a pass in the next run. Exact tested head, run ID and failed-job timing
+were not supplied. This is another observation of the previously recorded timing
+symptom, not an attribution or proof that the earlier latency concern is closed.
+The assertion and bound are unchanged. Diagnosis/fixes remain queued for the
+separate full-review flake work; no runtime source-space/delivery change is made
+by the migration close-checkpoint follow-up.

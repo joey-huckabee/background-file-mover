@@ -79,7 +79,12 @@ impl Store {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut cleared = 0;
             for id in job_ids {
-                if eligible(&tx, id)? == Some(true) {
+                let eligible = eligible(&tx, id)?;
+                match custody::require_normal_effects(&tx, id) {
+                    Err(StoreError::Quarantined) => continue,
+                    other => other?,
+                }
+                if eligible == Some(true) {
                     cleared += forget(&tx, id)?;
                 }
             }
@@ -104,7 +109,9 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if eligible(&tx, job_id)? != Some(true) {
+            let eligible = eligible(&tx, job_id)?;
+            custody::require_normal_effects(&tx, job_id)?;
+            if eligible != Some(true) {
                 return Ok(ClearOutcome::Skipped);
             }
             if busy(job_id) {

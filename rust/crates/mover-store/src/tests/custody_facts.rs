@@ -315,3 +315,46 @@ fn custody_native_registry_does_not_reinterpret_an_unknown_target_kind() {
         Err(StoreError::CorruptState)
     ));
 }
+
+#[test]
+fn custody_history_clear_refuses_single_and_skips_batch_without_forgetting_markers() {
+    for resolved in [false, true] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        let protected = history_job(&s, "protected-clear", 4);
+        let other = history_job(&s, "ordinary-clear", 4);
+        marker(&s, protected.job_id, resolved);
+        s.call(|db| {
+            db.history_clear = true;
+            Ok(())
+        })
+        .unwrap();
+        let before = s
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap();
+        blocked(s.admin_clear(protected.job_id, |_| {
+            panic!("must refuse before busy callback")
+        }));
+        assert_eq!(s.clear_completed_history(&[protected.job_id]).unwrap(), 0);
+        assert_eq!(
+            s.call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            s.clear_completed_history(&[protected.job_id, other.job_id])
+                .unwrap(),
+            1
+        );
+        assert!(s.get(protected.job_id).unwrap().is_some());
+        assert!(s.get(other.job_id).unwrap().is_none());
+        assert_eq!(
+            s.quarantine_state(protected.job_id).unwrap(),
+            Some(if resolved {
+                QuarantineState::Resolved
+            } else {
+                QuarantineState::Fenced
+            })
+        );
+    }
+}

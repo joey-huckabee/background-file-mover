@@ -305,3 +305,10 @@ resume, missing-reset, admin retry and manual deletion preview/start. This is
 partial actor coverage; persisted custody records still refuse. Full typed
 validation, worker/startup/accounting/source-hold guards precede activation.
 No trace status, RC closure or FR gate changes.
+## R17: Migration close-checkpoint follow-up (2026-12-20)
+
+#168 is merged (`91d1f973`). Its [migration follow-up](CUSTODY-SELECTION-REVIEW.md#migration-connection-follow-up)
+protects legacy/additive writable migration connections until COMMIT succeeds;
+pending-WAL refusal/cut and post-COMMIT controls supplement the open-path tests.
+Custody record activation remains gated on typed validators and complete actor
+guards. No trace status, RC closure or FR gate changes.
