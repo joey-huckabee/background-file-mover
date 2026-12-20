@@ -65,3 +65,38 @@ pub(super) fn validate_foundation(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
+
+/// A marker is a permanent normal-effect prohibition in BOTH states. Resolved
+/// means evidence resolved, never Running. Full persisted validation remains
+/// disabled until the complete guard set ships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuarantineState {
+    Fenced,
+    Resolved,
+}
+
+pub(super) fn marker(c: &Connection, job: i64) -> Result<Option<QuarantineState>> {
+    c.query_row(
+        "SELECT state FROM job_quarantines WHERE job_id=?1",
+        [job],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|state| match state {
+        0 => Ok(QuarantineState::Fenced),
+        1 => Ok(QuarantineState::Resolved),
+        _ => Err(StoreError::CorruptState),
+    })
+    .transpose()
+}
+pub(super) fn require_normal_effects(c: &Connection, job: i64) -> Result<()> {
+    if marker(c, job)?.is_some() {
+        return Err(StoreError::Quarantined);
+    }
+    Ok(())
+}
+impl Store {
+    pub fn quarantine_state(&self, job: i64) -> Result<Option<QuarantineState>> {
+        self.call(move |db| marker(&db.connection, job))
+    }
+}

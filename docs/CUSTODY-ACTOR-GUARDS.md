@@ -1,0 +1,82 @@
+# R04-5a Slice 3: native fact registry and admin actor guards
+
+This is an implementation chunk after #166/#168, not completed Slice 3 or an
+activated quarantine protocol. Persisted custody audit/quarantine rows still
+refuse in `custody::validate_foundation` before startup effects. No command can
+create accepted records. Full typed audit/marker validation and the remaining
+actor/accounting/source-hold guards must ship together before that refusal lifts.
+
+## Native fact references
+
+`StateInspection::normal_custody_facts` enumerates seven typed native row-key
+families: claims; every transfer attempt; manifests; legacy deletion targets;
+destination deletion targets; source cleanup; deletion passes. `NormalFactKind::ALL`
+is the registry. Allocation O1/P1 units retain their existing separate reader;
+normal facts never receive fake allocation IDs. The legacy deletion table's
+kind column is retained, including historical destination kinds.
+
+The result contains **references only**, not complete audit member records,
+uncertainty verdicts, final review hashes, filesystem evidence or action permits.
+Settled/Deleted/Removed rows remain references to their actual facts. A transfer
+phase alone does not prove that an effect is unprovable. The later guarded review
+must inspect original typed descriptors and qualify the relevant uncertainty.
+Do not treat this inventory as automatic quarantine eligibility.
+
+Each call uses a read transaction and a job/native-primary-key range, with at
+most 64 returned references and one lookahead. Cursors are bound to their state instance, job and
+kind; invalid bounds/cross-instance/cross-job/cross-kind cursors refuse. An unknown target kind
+refuses, rather than being reinterpreted. The caller holds continuous instance/
+worker exclusion across pages. There is no cross-page snapshot promise without
+that exclusion. No whole-history sort or repeated full typed job load is added.
+Tests cover one-row vs whole-page equivalence, all seven families, old attempts,
+missing jobs, cursor isolation and query plans using the existing key ranges.
+
+## Shared marker guard and first actor coverage
+
+The shared marker reader decodes `Fenced` and `Resolved`; **both** prohibit normal
+effects. Resolution is never a Running state. `require_normal_effects` returns a
+distinct `StoreError::Quarantined`, with a nonsecret logging code. The producer
+claim-error mapping treats it as 409 `recording_blocked`, non-retryable, matching
+an explicit preserved job fence rather than a temporary storage error.
+
+These entry points now check inside their transaction, before ordinary replay,
+eligibility or mutation:
+
+| Entry point | Guarded behavior |
+| --- | --- |
+| `resume_delivery` | Refuse new requests and existing resume-receipt replay. |
+| `reset_missing` | Refuse new requests and existing reset-receipt replay. |
+| `admin_retry` | Refuse new occurrences and existing outcome replay. |
+| `deletion_preview` | Refuse source/destination manual preview. |
+| `start_deletion` | Refuse new source/destination passes and existing pass replay. |
+
+The checks do not rely on recording cancellation: committed jobs are covered
+although `admin_cancel` skips them. Tests cover committed/uncommitted ×
+Fenced/Resolved, existing valid replay receipts, fresh requests, active deletion
+pass replay, unchanged rows across every refusal and an unrelated unmarked job.
+Opaque test rows are injected only into an already-open unit-test owner; Store
+and StateInspection must still refuse them on reopen. These are **not** accepted
+records or proof of operational post-restart quarantine support.
+
+This does not change the UUID-first audit replay requirement for the future
+custody command. That command's request audit lookup still comes before loading
+facts or recomputing a review. The above guards concern ordinary admin actions.
+
+## Remaining before activation
+
+This chunk is deliberately incomplete actor coverage. Still required:
+
+- Complete typed persisted audit/member/marker formats, normal-effect evidence
+  and shared eligibility/dependency validation.
+- Startup/R04-4 continuation, claim/allocation/receipt/attach and delivery guards.
+- Timer discovery, manual-delete dispatch/results, source-cleanup dispatch,
+  retry/results and retention-driven deletion guards, including committed jobs.
+- Derived counted-job and retained/pending-row byte predicates; original
+  inventories remain untouched. No quota release is implemented here.
+- Narrow claim-object/private-name fences and derived pre-quarantine NFS source
+  holds, with active-permit precedence. Qualified NFS release remains disabled.
+- Guarded offline commands, local absence proof and transaction/crash matrices.
+
+The original cancellation, no-adoption/no-delete and custody checks stay in
+force. No DDL or dependencies change. No trace, RC or FR status closes. Native
+API/TLS and both SLES gate modes remain required for substantive Rust changes.

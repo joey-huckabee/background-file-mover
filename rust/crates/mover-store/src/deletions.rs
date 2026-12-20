@@ -49,7 +49,7 @@ impl DeleteKind {
             Self::ManifestStaging => "UnfinishedManifestStaging",
         }
     }
-    fn decode(code: &str) -> Option<Self> {
+    pub(super) fn decode(code: &str) -> Option<Self> {
         [
             Self::RetainedSource,
             Self::DestinationStaging,
@@ -385,6 +385,7 @@ impl Store {
     ) -> Result<Option<(Vec<DeleteTarget>, String)>> {
         self.call(move |db| {
             let tx = db.connection.transaction()?;
+            custody::require_normal_effects(&tx, job_id)?;
             if stopped(&tx, job_id)? != Some(true) || active(&tx, job_id)? {
                 return Ok(None);
             }
@@ -429,6 +430,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             if load(&tx, job_id)?.is_none() {
                 return Ok(DeletionStart::Skipped);
             }

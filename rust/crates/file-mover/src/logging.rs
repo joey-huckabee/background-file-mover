@@ -182,6 +182,7 @@ impl Detail {
                 }
                 mover_store::StoreError::InvalidContext => ("store_invalid_context", None),
                 mover_store::StoreError::CorruptState => ("store_corrupt_state", None),
+                mover_store::StoreError::Quarantined => ("store_quarantined", None),
                 mover_store::StoreError::AllocationRecoveryRequired => {
                     ("store_allocation_recovery_required", None)
                 }

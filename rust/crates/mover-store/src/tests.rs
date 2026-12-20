@@ -5777,6 +5777,7 @@ fn cancellation_settlement_retries_busy_then_recovers_without_repeating_effects(
 mod allocation_recovery;
 mod allocations;
 mod claim_allocations;
+mod custody_facts;
 mod custody_foundation;
 mod custody_review;
 mod destination_allocations;

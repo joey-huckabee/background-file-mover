@@ -295,3 +295,13 @@ connections from checkpointing committed WAL on close. Pending-WAL byte controls
 and a successful-open checkpoint control supplement the existing refusal tests.
 This is the first small Slice 3 chunk; typed custody records and complete actor
 guards remain ahead of table activation. No trace status, RC or FR gate changes.
+
+
+## R17: Slice 3 native registry/admin guards (2026-12-20)
+
+The [native-fact/admin-guard chunk](CUSTODY-ACTOR-GUARDS.md) adds bounded typed
+normal-effect row references and transaction-local Fenced/Resolved checks for
+resume, missing-reset, admin retry and manual deletion preview/start. This is
+partial actor coverage; persisted custody records still refuse. Full typed
+validation, worker/startup/accounting/source-hold guards precede activation.
+No trace status, RC closure or FR gate changes.

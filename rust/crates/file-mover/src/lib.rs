@@ -1161,9 +1161,9 @@ fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
         mover_fs::ClaimError::Store(StoreError::Cancelled) => {
             error(409, "recording_cancelled", false, Some(id))
         }
-        mover_fs::ClaimError::Store(StoreError::AllocationRecoveryRequired) => {
-            error(409, "recording_blocked", false, Some(id))
-        }
+        mover_fs::ClaimError::Store(
+            StoreError::AllocationRecoveryRequired | StoreError::Quarantined,
+        ) => error(409, "recording_blocked", false, Some(id)),
         mover_fs::ClaimError::Store(_) => error(503, "storage_unavailable", true, Some(id)),
         _ => error(409, "recording_blocked", false, Some(id)),
     }
@@ -3093,6 +3093,19 @@ async fn serve_inner(
 
 #[cfg(test)]
 mod history_tests {
+    #[test]
+    fn quarantined_claim_refusal_keeps_the_recording_blocked_contract() {
+        let response = super::claim_error(
+            mover_fs::ClaimError::Store(mover_store::StoreError::Quarantined),
+            7,
+        );
+        assert_eq!(response.status, 409);
+        assert_eq!(response.error, Some("recording_blocked"));
+        assert_eq!(response.job_id.as_deref(), Some("7"));
+        assert!(!response.retryable);
+        assert!(!response.source_paths_released);
+    }
+
     #[test]
     fn retry_epoch_is_null_unless_delivery_review_is_eligible() {
         use super::retry_review_epoch as e;
