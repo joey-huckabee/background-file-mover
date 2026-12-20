@@ -705,3 +705,27 @@ stop failure is explained. R04-6's exit criteria now include **"stop failure
 attributed"** with the explanation/evidence recorded for review. This is an
 active release blocker even without recurrence; additional green runs or the
 1/25 exposure count do not close it. The recurrence rule above also remains.
+
+
+### Admin/producer fixture port collision (2026-12-20)
+
+The coordinator reported one CI failure in
+`native_listener::admin::producer_and_admin_load_cannot_take_the_operator_slot`
+at `tls_listener/admin.rs:194`: "admin listener must not share the producer
+listener". No CI run/job ID was supplied. The fixture stops its initial producer
+invocation before asking the OS for an admin ephemeral port, so that selection
+can return the stopped producer's configured port. This is a fixture setup
+collision, not evidence that the operator-slot assertion failed under load.
+
+The test-only selector now rejects that port, keeping the colliding socket bound
+while selecting a replacement. A deterministic control forces the collision and
+also checks the already-distinct path. This guarantees that the configured ports
+are different; it does not claim to eliminate unrelated processes racing to bind
+ports after their reservation sockets are released. Existing load assertions and
+deadlines are unchanged. Native load-test rerun remains coordinator work.
+
+Worker verification (supplemental): production and nfs-qualification
+workspace/all-test-target compilation and Clippy `-D warnings` passed with the
+gate SQLite flags. The deterministic socket-selection control passed **1/1 in
+each mode** under x86-64 emulation; rustfmt and both trace checks passed. These
+controls do not execute the credential-backed load case or replace native gates.
