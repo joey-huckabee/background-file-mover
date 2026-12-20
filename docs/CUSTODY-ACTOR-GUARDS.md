@@ -12,7 +12,8 @@ actor/accounting/source-hold guards must ship together before that refusal lifts
 families: claims; every transfer attempt; manifests; legacy deletion targets;
 destination deletion targets; source cleanup; deletion passes. `NormalFactKind::ALL`
 is the registry. Allocation O1/P1 units retain their existing separate reader;
-normal facts never receive fake allocation IDs. The legacy deletion table's
+normal facts never receive fake allocation IDs. Registry variants select native
+rows; they do not activate a persisted numeric audit-tag codec. The legacy deletion table's
 kind column is retained, including historical destination kinds.
 
 The result contains **references only**, not complete audit member records,
@@ -80,3 +81,15 @@ This chunk is deliberately incomplete actor coverage. Still required:
 The original cancellation, no-adoption/no-delete and custody checks stay in
 force. No DDL or dependencies change. No trace, RC or FR status closes. Native
 API/TLS and both SLES gate modes remain required for substantive Rust changes.
+
+
+## Worker verification (2026-12-20, supplemental)
+
+Both production and nfs-qualification workspace/all-test-target compilation and
+Clippy `-D warnings` passed with gate SQLite flags; rustfmt and both trace checks
+passed. Final x86-64 emulated store: **215 passed**, six ignored, two process-self-
+exec controls excluded. This includes all five new store tests and the final
+cross-instance cursor control. The producer quarantine error-mapping test passed
+**1/1 in each mode**. Native API/TLS, SLES gate reports and independent review
+remain coordinator work. These results qualify neither an accepted custody
+record nor operational post-restart quarantine, and close no release gate.
