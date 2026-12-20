@@ -50,17 +50,23 @@ moves an object. This is a **metadata quarantine**.
 
 **Cancellation first remains required.** For an uncommitted recording, require
 the existing Pending/Cancelled request; do not force Pending to Cancelled while
-normal effects remain uncertain. `admin_cancel` currently skips a committed
-recording. For that case, propose a separate explicit offline work-cancellation
-action, `--cancel-quarantine-work CONFIG --job-id ID --request-id UUID`, preview
-by default and applied only with `--confirm-review SHA256`. Under the same guards
-it persists a `quarantine_work_cancellations` row and an audit before quarantine
-is allowed. The row cancels all future mover work for that job; it neither
-cancels/rolls back the committed recording nor changes ordinary admin-cancel
-semantics, receipts or output. Actor/startup gates honor this stop request even
-if the process dies before quarantine; quota is unchanged until quarantine
-COMMIT. This is the proposed command detail for review to preserve both
-cancellation-first and coverage of post-commit uncertainty.
+normal effects remain uncertain. `admin_cancel` skips committed recordings.
+For a committed job, the **same `--quarantine-job` preview** must show the exact
+typed eligible fence, original fact keys/digests, and that committed-job work
+will be stopped. A routine committed job with no eligible uncertainty refuses.
+Confirmation binds that fence and work-stop consequence in its review digest.
+
+On confirmed apply, recheck eligibility and insert the committed-job
+`quarantine_work_cancellations` row, quarantine audit/member snapshots and
+`job_quarantines` marker **in one offline owner transaction**. Insert the work-stop
+fact before the marker within that transaction; COMMIT makes work cancellation,
+quarantine and quota release visible together. Preserve the recorded Committed
+status, ordinary cancel API behavior, receipts and output. **There is no
+standalone `--cancel-quarantine-work` command or independently committed stop
+request**: rollback/crash before COMMIT leaves no stranded work-stop state,
+while COMMIT/reply loss leaves a complete replayable quarantine. No ordinary
+cleanup can be disabled through this route without the same typed eligible
+fence, preview and guarded confirmation required for quarantine.
 
 The unit is the **whole job**, including every complete pending O1/P1 group and
 all normal custody/inventory facts, even if there are **zero allocation rows**. A partial selection may not release a job
@@ -184,6 +190,12 @@ and target qualification stays open; do not hide that failure by reinstating the
 rejected broad source-path fence or by skipping the old effect's custody checks.
 This decision changes the overlap policy, not the evidence of an old RPC outcome.
 
+**Accepted fail-closed availability cost:** device/inode identifiers can be
+reused. An unrelated object that reuses a fenced device/inode can therefore be
+refused until eligible history clear removes that fence. Do not auto-expire the
+fence, infer a new owner from a pathname/timestamp, or weaken its identity match
+to avoid this false positive. This cost does not add a source-pathname fence.
+
 ### Scope fence and crash-safe transaction
 
 Keep a validated indexed `quarantine_claim_fences` projection of the original
@@ -202,14 +214,21 @@ the journal is unchanged until an explicit reviewed resolution command. This
 also applies after restart. Metadata-only cancellation settlement/inspection
 remain permitted when their normal safety checks pass; unresolved normal effects
 still prevent settlement until a valid kind-specific disposition exists. A
-work-cancellation record also stops future effects before quarantine is committed;
-it is not a normal effect-outcome receipt or a quota release.
+committed-job work-cancellation record is visible only with its quarantine
+marker. Every actor must test `job_quarantines` independently of
+`cancellations::requested`: the latter remains false for committed jobs and
+cannot protect them. Apply this check to both Fenced and Resolved, before any
+target-selection preview, command preparation or dispatch and again in the owner
+mutation. Stale queued/cached eligibility cannot override the marker. The
+work-stop record is not a normal effect-outcome receipt.
 
-In one immediate owner transaction: recheck the applicable cancellation/work-stop
-request, actual worker exclusion and complete job snapshot, including every
-uncertain normal effect. Do not require normal-effect settlement. Insert the
-immutable quarantine audit
-and member snapshots; insert the quarantine marker; record before/after counted
+In one immediate owner transaction: recheck the existing uncommitted-job
+cancellation or the committed-job preview's explicit work-stop confirmation,
+typed fence eligibility, actual worker exclusion and complete job snapshot,
+including every uncertain normal effect. For committed jobs insert the linked
+work-stop record as part of this same transaction. Do not require normal-effect
+settlement. Insert the immutable quarantine audit and member snapshots; insert
+the quarantine marker; record before/after counted
 jobs/source/destination bytes. **Do not remove or rewrite allocation rows.**
 The marker's visibility, effect exclusion and quota release are atomic. No
 actor may cache permission across that commit. Actual process/worker exclusion
@@ -243,6 +262,46 @@ review digests before live-unit eligibility or any child. Exact replay performs
 no further release; conflicts refuse. If eligible history clear later removes
 the audit, return **no longer tracked; outcome unknown**, not assumed success.
 
+### Evidence required for `externally_handled`
+
+`externally_handled` is a **proved disposition**, never an operator assertion or
+an escape from normal custody checks. For each selected fact, build a complete
+bounded set of uncertain names/known aliases and object identities from its
+original intent, assignment and receipts. Require at least the **same reliable
+managed-scope absence proof as allocation retirement for every member**, bound
+to the request/review, fact keys, full name/identity-set digest, original scope
+pins and current maintenance lifetime. Known receipted claim inodes require the
+same complete bounded renamed-inode/private-namespace check. A missing member,
+unsearchable identity/alias scope or partial enumeration leaves it Fenced.
+This proves the required managed-scope disposition, not global inode destruction.
+
+On NFS additionally require the R04-5b **qualified prior-operation settlement
+witness**, uncached server absence/identity observations and target durability
+proof. Neither a human statement, pathname ENOENT, a stale handle, timeout nor an
+unqualified cache hit is evidence. If a corresponding identity/name cannot be
+proved absent by the qualified method, retain quarantine; don't infer that it
+was handled somewhere else. Same-filesystem relocation remains possible only
+when all these managed-scope checks pass; no external object is adopted/deleted.
+
+| Fact kind | Minimum evidence for `externally_handled` |
+| --- | --- |
+| Allocation O1/P1 | Reliable absence for every selected allocation name, all possible child/dependent names and known receipted identity aliases; complete P1 coverage and retirement's root/parent/namespace checks. |
+| Claim | Reliable absence for all uncertain private claim-area/file names and known claim identity aliases; complete receipt-inode namespace check and original ClaimIntent custody checks. Unknown original link/unlink outcome is not resolved by the producer path string or a different current object. |
+| Copy/verification | Reliable absence for every uncertain attempt staging/partial name and known stage-identity alias; retain positive original source-custody evidence. No claim that partial bytes verified or a copy completed. |
+| Payload publication | Reliable absence for both stage and possible published names and all known aliases of the original stage identity, with the original publish intent/no-clobber checks. A present target needs a separately proved `settled_applied_preserved` outcome; it cannot be labelled externally handled. |
+| Manifest/commit | Reliable absence for every uncertain staging/publication name and manifest-identity alias; bind exact bytes/hash and original phase/commit evidence. Preserve any already recorded Committed status; absence is not a replacement commitment receipt. |
+| Manual deletion | Reliable absence for each uncertain authorized target and identity alias under its original pass/ownership proof. Record external disposition, not a successful mover unlink or an incremented Deleted count. |
+| Source cleanup | Reliable absence for every uncertain held-source/file/area name the recorded cleanup could affect, plus known claim-identity aliases and original cleanup authorization/manifest evidence. Never fabricate Removed. |
+| Custody/identity observation | Restore/prove the original scope authority and satisfy the underlying kind's complete name/identity checks. A replaced/unavailable scope, unknown location or failed identity proof leaves quarantine intact; no rebind/adoption waiver. |
+
+Each proof is persisted in the resolution audit and checked for full coverage
+before Resolved or eligible clear. **Never remove a claim-object fence without
+its required proof**: Resolved itself retains the fence, and clear must refuse
+if any original claim identity/private name lacks a valid disposition/proof.
+A bare marker, expired deadline or operator note cannot substitute. If no such
+proof method is supported for a kind, `externally_handled` is unavailable for
+that kind; the quarantine remains Fenced and off quota.
+
 ### Later operator resolution and audit lifetime
 
 The operator restores storage and handles preserved objects outside mover
@@ -265,8 +324,9 @@ not rewrite old phases as Claimed/Published/Committed/Deleted/Removed. No step
 may complete a copy, unlink, publication or adoption to make its proof succeed.
 A positive observation requires the existing original custody proof; an
 unreceipted object cannot be adopted. If proof needs another mover effect, keep
-the quarantine instead. Unsupported normal-effect resolution stays a named
-unqualified kind; broad quarantine coverage does not fabricate resolution proof. Each resolution audit links the originating quarantine. In the
+the quarantine instead. `externally_handled` must satisfy the preceding evidence
+table in addition to those checks. Unsupported normal-effect resolution stays a
+named unqualified kind; broad quarantine coverage does not fabricate proof. Each resolution audit links the originating quarantine. In the
 same owner transaction as the last valid resolution, mark quarantine `Resolved`
 only if every captured uncertainty has a valid kind-specific disposition, no
 allocation uncertainty remains, and original normal custody checks pass. A bare
@@ -289,15 +349,21 @@ sequence high-water marks. Never keep a hidden UUID/path tombstone after clear.
 | Crash/refusal cell | Required result |
 | --- | --- |
 | Preview, corrupt state, changed selection/cancellation or old worker still alive | No marker, quota change, effect permission or object change. Valid normal-effect uncertainty is eligible; NAS absence is not required for quarantine. |
-| Committed cleanup/deletion fence; recording cancel API skips | Require the separate durable work-cancellation request before quarantine. Recording/manifest remain Committed; the stop request alone releases no quota and survives a crash before quarantine. |
-| Death after audit/member insert or marker insert, before COMMIT | All roll back; original quota and fence remain. |
+| Committed cleanup/deletion fence; recording cancel API skips | Require the same typed eligible fence and confirmed preview. One transaction commits work-stop + marker/audit + quota release; recording/manifest remain Committed. A routine committed job or mismatching/stale fence preview refuses with no work-stop record. |
+| Death after committed work-stop insert, audit/member insert or marker insert, before COMMIT | All roll back, including work-stop; no stranded job. Original quota/fence remain. After COMMIT/reply loss, every linked fact exists and exact replay returns the recorded quarantine. |
 | COMMIT succeeds, reply lost, coordinator dies | Reopen sees marker plus audit, journal unchanged and job off quota; all effects remain fenced. Exact replay releases nothing twice. |
 | Startup R04-4 with quarantined Prepared+absent or Retiring+absent, also mixed O1/P1 dependencies | Skip the whole startup continuation, including the otherwise metadata-only Retiring+absent retirement. Journal, marker and audits remain unchanged: no recreation, receipt, retirement or adoption. Jobs using other objects, including reused source pathnames, still admit/progress at the quota boundary. |
 | History clear while quarantine is Fenced | Refuse and change nothing: job/UUID, journal, custody facts, marker, audit, sequences and derived quota totals are unchanged. |
 | Same-UUID established 202 replay, admin resume, missing-reset, admin retry and retry-scope discovery; Fenced/Resolved, each before/after restart | Established 202 returns only the existing historical replay, with no new effect. Every other action refuses or is a no-op; discovery excludes the job. No deadline/review-state mutation, retry scheduling, worker dispatch, new receipt or filesystem effect. |
+| Committed quarantined job, Fenced/Resolved × before/after restart: manual delete preview and start | Both refuse before actionable target selection, confirmation/pass creation or unlink dispatch; no target/pass/result/authorization mutation. Test with no recording-cancellation row to prove quarantine, not `cancellations::requested`, protects it. |
+| Same committed-job matrix: source-cleanup retry | Refuse/no-op before retry-state mutation or scheduling; keep original cleanup authorization, attempts/results, claim/manifest bytes and quota evidence unchanged. |
+| Same committed-job matrix: automatic cleanup dispatch | Exclude job during discovery and recheck before command preparation/dispatch. No queued worker or unlink, including a stale pre-quarantine candidate and restart with cleanup enabled. |
+| Same committed-job matrix: retention-driven deletion | Quota pressure never selects/prepares/dispatches deletion for this job; direct Store/CLI entry points also refuse. No audit-marker state authorizes eviction of preserved bytes. |
 | Re-enrollment or binding change when all remaining jobs are quarantined | Refuse as non-empty tracked state; preserve original enrollment/bindings, job/journal/audit facts and all objects. Zero counted quota is not empty state. |
 | Same-FS external relocation; uncertain server outcome; NAS offline | Quarantine can preserve uncertainty and release quota without claiming physical space or absence; a live old worker still prevents the command. |
 | New job reuses old source pathname with a different inode; same uncertain inode at a different name; attempted private-claim-name reuse | Accept the different object under ordinary checks; fence the uncertain device/inode and private claim name. Test before/after restart and Resolved, preserving both old/private and new source bytes. No pathname-prefix fence is added. |
+| `externally_handled` missing any name/identity proof, renamed receipt scan incomplete or NFS witness unqualified | Refuse resolution/clear; keep every claim-object fence, marker, original fact and quota exclusion unchanged, even if an operator says work is complete. |
+| Inode reuse while Fenced/Resolved, before/after restart and before clear | Matching device/inode remains refused as an accepted availability cost. Only proof-backed eligible history clear removes the fence; no auto-expiry or pathname heuristic. |
 | Partial proved resolution, resolution COMMIT/reply loss | Retire only proved complete units, retain other journal facts, keep job off quota and fenced. Replay doesn't release twice. |
 | Last valid resolution / history clear rollback / clear COMMIT | Mark Resolved only with complete kind-specific proof; work remains cancelled and off quota, original recording status is preserved, and the narrow object fence persists through restart until eligible clear. Rollback restores marker/audits/work-stop/fence projection/facts; committed clear forgets all linkage and removes the fence. |
 
@@ -326,7 +392,7 @@ syscall. Add these effect-specific cells:
 | Payload publication | LINK/rename publication pending or applied with reply withheld; preserve both names and identities. No clobber, unlink or inferred Published state. Resolution without full original custody/settlement proof refuses. |
 | Manifest/commit | Write/sync/publication reply loss before local phase update, or contradictory phase-4 evidence; freeze exact bytes/hash/phase, emit no new commit success and never uncommit an established recording. Missing or mismatched proof refuses resolution/clear. |
 | Manual deletion | Source or destination unlink applied/unknown before result persistence; preserve target/pass/results without another unlink or fabricated Deleted count. Known unaffected retained objects stay protected. |
-| Source cleanup | Post-commit removal pending/applied-withheld before persistence; preserve cleanup authorization/claim/manifest, no auto retry or Removed invention. Crash between work-cancel and quarantine keeps effects stopped, original quota and Committed status. |
+| Source cleanup | Post-commit removal pending/applied-withheld before persistence; preserve cleanup authorization/claim/manifest, no auto retry or Removed invention. A crash before atomic work-stop/quarantine COMMIT rolls back both; after COMMIT both persist, with Committed status unchanged. The committed-job refusal matrix must pass in Fenced and Resolved, before/after restart. |
 | Custody observation | Valid intent but unavailable/replaced inode/root/marker/receipt; quarantine only the original valid facts and object fence, without rebinding or adopting replacement data. Invalid/corrupt metadata or a live guard still refuses. |
 
 For each kind test (a) audit/marker transaction rollback, (b) COMMIT/reply loss
