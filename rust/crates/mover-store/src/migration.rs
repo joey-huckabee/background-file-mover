@@ -26,6 +26,9 @@ impl StateInspection {
                 | OpenFlags::SQLITE_OPEN_FULL_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        // Refusal/rollback must not checkpoint existing committed target WAL.
+        let no_close_checkpoint = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        c.set_db_config(no_close_checkpoint, true)?;
         c.busy_timeout(Duration::from_secs(5))?;
         c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA writable_schema=OFF; PRAGMA legacy_alter_table=OFF; PRAGMA synchronous=FULL; PRAGMA foreign_keys=OFF;")?;
         let fk: i64 = c.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
@@ -89,6 +92,8 @@ impl StateInspection {
         tx.pragma_update(None, "user_version", 12)?;
         checkpoint("before_commit")?;
         tx.commit()?;
+        // A later error is post-COMMIT; restore ordinary close behavior now.
+        c.set_db_config(no_close_checkpoint, false)?;
         checkpoint("after_commit")?;
         c.pragma_update(None, "foreign_keys", "ON")?;
         let fk: i64 = c.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
@@ -193,6 +198,9 @@ impl StateInspection {
                 | OpenFlags::SQLITE_OPEN_FULL_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        // Refusal/rollback must not checkpoint existing committed target WAL.
+        let no_close_checkpoint = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        c.set_db_config(no_close_checkpoint, true)?;
         c.busy_timeout(Duration::from_secs(5))?;
         c.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA writable_schema=OFF; PRAGMA legacy_alter_table=OFF; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -222,6 +230,8 @@ impl StateInspection {
         tx.pragma_update(None, "user_version", from + 1)?;
         checkpoint("before_commit")?;
         tx.commit()?;
+        // A later error is post-COMMIT; restore ordinary close behavior now.
+        c.set_db_config(no_close_checkpoint, false)?;
         checkpoint("after_commit")?;
         drop(c);
         drop(self);

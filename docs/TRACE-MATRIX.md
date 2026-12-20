@@ -295,3 +295,12 @@ connections from checkpointing committed WAL on close. Pending-WAL byte controls
 and a successful-open checkpoint control supplement the existing refusal tests.
 This is the first small Slice 3 chunk; typed custody records and complete actor
 guards remain ahead of table activation. No trace status, RC or FR gate changes.
+
+
+## R17: Migration close-checkpoint follow-up (2026-12-20)
+
+#168 is merged (`91d1f973`). Its [migration follow-up](CUSTODY-SELECTION-REVIEW.md#migration-connection-follow-up)
+protects legacy/additive writable migration connections until COMMIT succeeds;
+pending-WAL refusal/cut and post-COMMIT controls supplement the open-path tests.
+Custody record activation remains gated on typed validators and complete actor
+guards. No trace status, RC closure or FR gate changes.

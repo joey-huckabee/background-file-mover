@@ -219,3 +219,38 @@ controls**. The pending-WAL control failed on the pre-fix implementation at the
 post-refusal main-file byte comparison; it passes after suppressing close
 checkpoints. Native API/SLES and performance confirmation remain coordinator
 work; no native qualification result is claimed.
+
+
+### Migration connection follow-up
+
+#168 is merged on main at `91d1f973`; reviewer approval and green native/CI
+results were reported by the coordinator. The next small Slice 3 prerequisite
+extends the close-checkpoint protection to `migrate_legacy` and the shared
+`additive_upgrade` path. Each writable connection sets
+`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` before its first database read, keeps it on
+refusal/rollback, and clears it immediately after `tx.commit()` succeeds, before
+`after_commit`. A reported post-COMMIT error remains a committed migration,
+never permission to restore an old snapshot. Existing checkpoints are unchanged.
+
+Controls exercise legacy 11→12 and additive 19→20 with a committed metadata frame
+left in WAL and no live reader on the target. An independently verified inspection
+copy avoids a target reader accidentally masking a close checkpoint. They cover
+changed-target DDL refusal, injected cuts at `before_create` and `before_commit`,
+success and an injected `after_commit` error: six pre-COMMIT cells preserve exact
+main/WAL bytes; four committed cells preserve the new version and metadata and
+restore normal close checkpointing. The pre-fix legacy changed-target control
+failed its main-file comparison, confirming the test detects the reported bug.
+
+This prevents a connection close from checkpointing prior committed frames; it
+is not a promise that a large attempted migration can never spill uncommitted
+frames to WAL. These small rollback fixtures fit in cache. No backup, exclusion,
+comparison, refusal, migration-stage or actor/table-activation rule is weakened.
+Typed registry/guard work remains subsequent, with all release gates open.
+
+Worker verification (2026-12-20, supplemental): production and nfs-qualification
+workspace/all-test-target compilation and Clippy `-D warnings` passed with gate
+SQLite flags; rustfmt and both trace checks passed. The focused migration-WAL
+tests passed **2/2**, covering ten cells. Final x86-64 emulated store results:
+**212 passed**, six ignored, two process-self-exec controls excluded. Native
+API/SLES qualification remains coordinator work; these results do not close a
+trace status, RC item or release gate.

@@ -729,3 +729,15 @@ workspace/all-test-target compilation and Clippy `-D warnings` passed with the
 gate SQLite flags. The deterministic socket-selection control passed **1/1 in
 each mode** under x86-64 emulation; rustfmt and both trace checks passed. These
 controls do not execute the credential-backed load case or replace native gates.
+
+### Nested/empty source-space test recurrence reported 2026-12-20
+
+While reporting #168 merged, the coordinator reported one local production
+failure of
+`enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`,
+followed by a pass in the next run. Exact tested head, run ID and failed-job timing
+were not supplied. This is another observation of the previously recorded timing
+symptom, not an attribution or proof that the earlier latency concern is closed.
+The assertion and bound are unchanged. Diagnosis/fixes remain queued for the
+separate full-review flake work; no runtime source-space/delivery change is made
+by the migration close-checkpoint follow-up.
