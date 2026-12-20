@@ -462,3 +462,123 @@ fn custody_review_old_schema_twenty_without_release_job_index_refuses_unchanged(
     ));
     assert_eq!(std::fs::read(f.db()).unwrap(), before);
 }
+
+#[test]
+fn custody_review_old_schema_twenty_in_pending_wal_refuses_without_checkpoint() {
+    let f = Fixture::new();
+    drop(Store::open(f.db()).unwrap());
+    let main = std::fs::read(f.db()).unwrap();
+    let c = Connection::open(f.db()).unwrap();
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute_batch("DROP INDEX source_release_jobs").unwrap();
+    drop(c); // No writer remains to prevent a refused open's close checkpoint.
+    let wal_path = f.db().with_file_name("state.sqlite-wal");
+    let wal = std::fs::read(&wal_path).unwrap();
+    assert!(wal.len() > 32, "control must contain committed WAL frames");
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "database bytes changed"
+    );
+
+    assert!(matches!(
+        StateInspection::open(f.db()),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "database bytes changed"
+    );
+    assert!(
+        std::fs::read(&wal_path).unwrap() == wal,
+        "WAL bytes changed"
+    );
+    assert!(matches!(
+        Store::check_compatibility(f.db(), false),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "database bytes changed"
+    );
+    assert!(
+        std::fs::read(&wal_path).unwrap() == wal,
+        "WAL bytes changed"
+    );
+    assert!(matches!(
+        Store::open_for_history_clear(f.db()),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "database bytes changed"
+    );
+    assert!(
+        std::fs::read(&wal_path).unwrap() == wal,
+        "WAL bytes changed"
+    );
+    assert!(matches!(
+        Store::open(f.db()),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "database bytes changed"
+    );
+    assert!(
+        std::fs::read(&wal_path).unwrap() == wal,
+        "WAL bytes changed"
+    );
+}
+
+#[test]
+fn custody_review_successful_open_restores_close_checkpoint_behavior() {
+    let f = Fixture::new();
+    drop(Store::open(f.db()).unwrap());
+    let main = std::fs::read(f.db()).unwrap();
+    let c = Connection::open(f.db()).unwrap();
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute_batch("INSERT INTO metadata VALUES('wal-control','committed')")
+        .unwrap();
+    drop(c);
+    assert!(
+        std::fs::read(f.db()).unwrap() == main,
+        "control checkpointed early"
+    );
+    let s = Store::open(f.db()).unwrap();
+    let disabled = s
+        .call(|db| {
+            Ok(db
+                .connection
+                .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?)
+        })
+        .unwrap();
+    assert!(
+        !disabled,
+        "successful owner must restore normal close behavior"
+    );
+    let value = s
+        .call(|db| {
+            Ok(db.connection.query_row(
+                "SELECT value FROM metadata WHERE key='wal-control'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(value, "committed");
+    drop(s);
+    assert!(
+        std::fs::read(f.db()).unwrap() != main,
+        "successful close did not checkpoint"
+    );
+}
