@@ -668,6 +668,13 @@ fn combined_claim_commit_preserves_refusal_receipts_and_transaction_rollback() {
             let error = result.expect_err("injected SQL refusal");
             assert!(error.to_string().contains("injected fused claim rollback"));
             assert_eq!(store.claim_allocation(1, 0).unwrap(), Some(p));
+            // The rollback fault has fired; restore supported DDL before reopen.
+            store
+                .call(|db| {
+                    db.connection.execute_batch("DROP TRIGGER fail_fused")?;
+                    Ok(())
+                })
+                .unwrap();
         } else {
             let result = result.unwrap();
             let expected = match refusal {

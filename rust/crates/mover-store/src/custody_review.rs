@@ -187,43 +187,55 @@ fn rows(hash: &mut Sha256, c: &Connection, label: &str, sql: &str, job: i64) -> 
     hash.update(b"Z");
     Ok(())
 }
-fn metadata_digest(
+// One registry drives hashing and the schema-inventory regression. Every new
+// job-scoped table must be included here or explicitly excluded with a reason.
+pub(crate) const JOB_SNAPSHOT_TABLES: &[(&str, &str)] = &[
+    ("jobs", "job_id"),
+    ("files", "file_index"),
+    ("reservations", "file_index"),
+    ("active_source_reservations", "file_index"),
+    ("claims", "file_index"),
+    ("missing", "file_index"),
+    ("transfers", "file_index,attempt"),
+    ("manifests", "job_id"),
+    ("destination_bindings", "job_id"),
+    ("delivery_failures", "job_id"),
+    ("cancellations", "job_id"),
+    ("job_problems", "job_id"),
+    ("operator_resumes", "command_id"),
+    ("missing_resets", "command_id"),
+    ("retry_contexts", "context_key"),
+    ("retry_outcomes", "context_key,occurrence"),
+    ("deletion_passes", "job_id"),
+    ("deletion_targets", "file_index,kind"),
+    ("destination_deletion_targets", "kind,file_index,attempt"),
+    ("source_cleanups", "file_index"),
+    ("allocation_intents", "allocation_id"),
+    ("custody_resolution_audit", "operation_id"),
+    ("job_quarantines", "job_id"),
+    ("quarantine_work_cancellations", "job_id"),
+    ("quarantine_claim_fences", "source_scope,fence_key"),
+    (
+        "source_path_releases",
+        "operation_id,source_scope,source_path,fact_kind,fact_key",
+    ),
+];
+
+pub(crate) fn metadata_digest(
     c: &Connection,
     instance: &str,
     ids: &AllocationSelection,
     job: i64,
 ) -> Result<String> {
     let mut hash = Sha256::new();
-    hash.update(b"custody-allocation-metadata-v1\0");
+    hash.update(b"custody-allocation-metadata-v2\0");
     field(&mut hash, b'V', &SCHEMA_VERSION.to_be_bytes());
     field(&mut hash, b'S', instance.as_bytes());
     field(&mut hash, b'U', ids.canonical().as_bytes());
     // All rows are streamed in stable key order, with indexed job predicates.
     // Include unselected allocations: a changed retained dependency stales the
     // metadata snapshot. No whole-history scan or source/destination I/O.
-    for (table, order) in [
-        ("jobs", "job_id"),
-        ("files", "file_index"),
-        ("reservations", "file_index"),
-        ("active_source_reservations", "file_index"),
-        ("claims", "file_index"),
-        ("missing", "file_index"),
-        ("transfers", "file_index,attempt"),
-        ("manifests", "job_id"),
-        ("destination_bindings", "job_id"),
-        ("delivery_failures", "job_id"),
-        ("cancellations", "job_id"),
-        ("job_problems", "job_id"),
-        ("operator_resumes", "command_id"),
-        ("missing_resets", "command_id"),
-        ("retry_contexts", "context_key"),
-        ("retry_outcomes", "context_key,occurrence"),
-        ("deletion_passes", "job_id"),
-        ("deletion_targets", "file_index,kind"),
-        ("destination_deletion_targets", "kind,file_index,attempt"),
-        ("source_cleanups", "file_index"),
-        ("allocation_intents", "allocation_id"),
-    ] {
+    for (table, order) in JOB_SNAPSHOT_TABLES {
         rows(
             &mut hash,
             c,
@@ -247,6 +259,15 @@ fn metadata_digest(
         "allocation_problem_starts",
         "SELECT s.* FROM allocation_problem_starts s JOIN allocation_intents a \
          USING(allocation_id) WHERE a.job_id=?1 ORDER BY s.allocation_id",
+        job,
+    )?;
+    rows(
+        &mut hash,
+        c,
+        "custody_resolution_members",
+        "SELECT m.* FROM custody_resolution_members m \
+         JOIN custody_resolution_audit a USING(operation_id) \
+         WHERE a.job_id=?1 ORDER BY m.operation_id,m.fact_kind,m.fact_key",
         job,
     )?;
     Ok(format!("{:x}", hash.finalize()))

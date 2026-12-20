@@ -86,6 +86,8 @@ CREATE TABLE source_path_releases (
     PRIMARY KEY(operation_id,source_scope,source_path,fact_kind,fact_key)
 );
 CREATE INDEX source_release_paths ON source_path_releases(source_scope,source_path,job_id);
+CREATE INDEX source_release_jobs ON source_path_releases
+    (job_id,operation_id,source_scope,source_path,fact_kind,fact_key);
 
 -- Optional diagnostic timing, not effect authorization. Predecessor rows have
 -- unknown start times. New pending intents are stamped inside their prepare

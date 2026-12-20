@@ -28,7 +28,7 @@ P1 encoding, phase and receipt presence); a complete group is decoded at a time.
 The response also exposes the recorded cancellation and Committed state. Those
 are observations, **not an eligibility verdict or absence claim**.
 
-The version-1 `metadata_digest` binds schema, state instance, canonical selection,
+The current version-2 `metadata_digest` binds schema, state instance, canonical selection,
 all stored facts for that job (including retained/unselected allocation units),
 and shared source enrollment/ownership. Rows stream in stable key order through
 length/type-framed SHA-256; original bytes are preserved, never normalized or
@@ -110,3 +110,73 @@ The x86-64 emulated full store suite passed **204 executable tests**, six ignore
 with two process-self-exec controls excluded because this emulator cannot execute
 their child invocations. Native API/SLES and exact-artifact evidence remain
 coordinator work; no native qualification/performance result is claimed here.
+
+
+## Slice 3 prerequisite: complete custody digest coverage
+
+#165 is merged on main at `e4a42279`; the coordinator reported reviewer approval,
+native-suite success and green CI. Before Slice 3 accepts persisted custody
+records, this separate prerequisite adds `custody_resolution_audit`,
+`job_quarantines`, `quarantine_work_cancellations`, `quarantine_claim_fences` and
+`source_path_releases` to the same job-filtered digest registry. Audit member
+rows are also included by joining through their owning audit's job ID, rather
+than treating them as global or omitting them because they lack `job_id`.
+
+A schema-inventory regression reads table/column metadata (including generated
+and differently cased column names) and requires every table with `job_id` to be
+in the actual hashing registry or an explicitly reasoned exclusion. There are
+currently no exclusions. It rejects stale/duplicate registry entries and proves
+that a planted future job table is detected. Mutation controls cover all five
+tables plus members: same-job changes stale the digest; other-job changes do not.
+The opaque synthetic fixtures remain refused by Store and StateInspection; they
+are not accepted quarantine or NFS witness records.
+
+The source-path release table gains a job-leading index matching the new filtered
+ordering, with a query-plan control. This extends unreleased schema-20 DDL: older
+disposable schema-20 fixtures must be recreated and mismatched DDL refuses rather
+than silently migrating. Normal 19→20 migration creates the empty index under
+the existing verified-backup contract. No stored custody fact changes.
+
+Because framed coverage changes, the intermediate digest domain advances to
+`custody-allocation-metadata-v2`. The immutable CR1 command codec/request digest
+is unchanged. Old intermediate metadata hashes were never final apply tokens;
+fresh future review must use the current format. No actor/table activation,
+quarantine mutation, proof provider or command is enabled here. This prerequisite
+must land before Slice 3 activates those tables; its typed-record and complete
+actor-guard implementation remains subsequent work.
+
+
+Prerequisite worker verification (2026-12-20, supplemental): production and
+nfs-qualification workspace/all-test-target compilation and Clippy `-D warnings`
+passed with the gate SQLite flags. Rustfmt and both trace checks passed. The
+focused review tests passed **9/9**; the x86-64 emulated store suite passed
+**207 executable tests**, six ignored, with two process-self-exec controls
+excluded because this emulator cannot execute their child invocations. Native
+API/SLES qualification remains coordinator work; these are not native gate results.
+
+
+### Schema-20 DDL freeze
+
+Schema-20 DDL may be amended only before the first run that retains state between
+runs: R04-5b lab-NAS qualification, R04-6 target evidence, or any release candidate.
+All Slice 3 DDL amendments must land before any such persistent lab state exists.
+After that boundary, every DDL change requires schema 21 and a guarded migration;
+recreating disposable fixtures is no longer an upgrade strategy. A regression
+creates a fresh schema-20 database, drops `source_release_jobs`, and requires both
+Store and StateInspection to return `UnsupportedSchema` without changing database
+file bytes, checked separately after each refusal.
+
+The old-layout control exposed that direct `Store::open` previously relied on
+external compatibility/inspection checks for exact DDL. It now invokes the same
+schema validator before writable settings and typed-state reads, so direct opens
+also refuse the missing index. This is a startup refusal strengthening, not just
+a test/documentation change; native startup and suite verification should include
+this follow-up head.
+
+Follow-up worker verification (2026-12-20, supplemental): both workspace/all-test
+compile modes and Clippy `-D warnings` passed, with rustfmt and both trace checks.
+The final x86-64 emulated store run passed **208 executable tests**, six ignored,
+two process-self-exec controls excluded. Two rollback fixtures now install their
+fault triggers after supported-DDL validation and remove them before reopening;
+the rollback and retained-fact assertions remain. Native qualification is pending
+on this follow-up head.
