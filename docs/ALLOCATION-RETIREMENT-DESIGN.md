@@ -289,6 +289,9 @@ Retiring those rows therefore reduces the corresponding admission-byte totals;
 archiving them in the audit must not keep charging them as pending allocations.
 Normal retained claims/transfers and unrelated allocations keep their charges.
 Record the before/after pending-byte values in the same retirement transaction.
+Quota counts and byte totals are derived from the live facts/predicates, never stored
+as authoritative mutable counters. Audit before/after values are historical
+evidence only; replay or restart must not use them to restore/decrement capacity.
 This is a release of mover admission accounting, not proof of freed disk space.
 Quarantine instead excludes the whole cancelled job from quota accounting while
 retaining these live rows and their custody facts; its separate accounting view

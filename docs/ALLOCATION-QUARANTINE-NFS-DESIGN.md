@@ -61,7 +61,9 @@ Use a durable `allocation_quarantines` marker, linked to an action-specific
 resolution audit, while **keeping the live allocation rows**. `Fenced` and
 `Resolved` quarantines both remain off quota until eligible history clear; there
 is no command to restore a quarantined job to Running or counting. This prevents
-quota from suddenly returning when its pending journal is later retired.
+quota from suddenly returning when its pending journal is later retired. The
+**same scope fence persists in Resolved until successful eligible history clear**;
+Resolved is not an effect permit or a narrower fence.
 Established 202 replay stays an established replay; pre-handoff cancelled retries
 still refuse. Neither can start new effects. Never delete reservations as a
 shortcut: retry discovery's reservation/claim invariant remains intact.
@@ -76,6 +78,18 @@ retained copies blocking admission forever. Raw tracked-job/inventory counts
 remain separately available and accurately labelled. State-empty/enrollment and
 corruption checks still consider **all tracked jobs**, including quarantine;
 never reuse the quota predicate to authorize re-enrollment over retained custody.
+
+All live quota counts and byte totals are **derived from authoritative rows**, never
+stored as mutable counters or restored from audit snapshots. Apply the quarantine
+predicate inside **each retention query**, including the pending kind-0 allocation
+scan and the kind-2 allocation-to-claims join in `retention.rs`, as well as normal
+claim/transfer contributions. Filtering only `count(*) FROM jobs` is insufficient:
+quarantined pending rows must not keep consuming byte admission capacity.
+Both pending queries correlate the exclusion to the allocation row's job ID
+(`NOT EXISTS (SELECT 1 FROM allocation_quarantines q WHERE q.job_id=a.job_id)`,
+with `a` the allocation alias); excluding only the outer job count does not do so.
+Before/after values recorded in an audit are immutable evidence of that commit,
+not a current count, balance, decrement instruction or source of effect authority.
 
 Reports expose `counted_jobs`, `quarantined_jobs`, counted source/destination
 bytes and quarantined known/reserved-byte estimates. Keep existing raw inventory
@@ -105,8 +119,11 @@ Never reinterpret a copied database or changed root as a new empty namespace.
 All actor predicates must check quarantine **before** continuation: startup
 R04-4, claim/timer discovery, allocation prepare/receipt/attach, delivery, admin
 retry, cleanup/deletion and direct CLI effects. In particular, startup may not
-recreate a quarantined Prepared+absent object. Metadata-only cancellation
-settlement/inspection remain permitted when their normal safety checks pass;
+recreate a quarantined Prepared+absent object. Skip the entire R04-4 continuation
+for quarantined jobs, **including metadata-only Retiring+absent retirement**:
+the journal is unchanged until an explicit reviewed resolution command. This
+also applies after restart. Metadata-only cancellation settlement/inspection
+remain permitted when their normal safety checks pass;
 this is not permission to alter normal receipts or force settlement.
 
 In one immediate owner transaction: recheck cancellation, no active/uncertain
@@ -150,7 +167,9 @@ proof in 5b. Each resolution audit links the originating quarantine. In the
 same owner transaction as the last valid retirement, mark quarantine `Resolved`
 only if no pending allocation or uncertain normal effect remains. Its job stays
 terminal/cancelled and off quota. Normal safe cancellation settlement is still
-required before history clear; no resume or return to quota is implied.
+required before history clear; no resume or return to quota is implied. The
+original scope fence continues after Resolved and after restart, until history
+clear atomically removes it with the job and audits.
 
 Unresolved quarantine **blocks history clear**, but holds no counted history
 slot. This is distinct from group-50 forgetting. On successful eligible clear,
@@ -163,11 +182,14 @@ sequence high-water marks. Never keep a hidden UUID/path tombstone after clear.
 | Preview, corrupt state, changed selection/cancellation, normal uncertainty, old worker still alive | No marker, quota change, effect permission or object change. NAS absence is not required for a valid quarantine preview/apply. |
 | Death after audit/member insert or marker insert, before COMMIT | All roll back; original quota and fence remain. |
 | COMMIT succeeds, reply lost, coordinator dies | Reopen sees marker plus audit, journal unchanged and job off quota; all effects remain fenced. Exact replay releases nothing twice. |
-| Restart with Prepared O1, mixed dependency or partly created P1 group | Skip automatic allocation continuation for this job. No new object, receipt or adoption. Non-overlapping jobs still admit/progress at quota boundary. |
+| Startup R04-4 with quarantined Prepared+absent or Retiring+absent, also mixed O1/P1 dependencies | Skip the whole startup continuation, including the otherwise metadata-only Retiring+absent retirement. Journal, marker and audits remain unchanged: no recreation, receipt, retirement or adoption. Non-overlapping jobs still admit/progress at quota boundary. |
+| History clear while quarantine is Fenced | Refuse and change nothing: job/UUID, journal, custody facts, marker, audit, sequences and derived quota totals are unchanged. |
+| Same-UUID established 202 replay, admin resume, missing-reset, admin retry and retry-scope discovery; Fenced/Resolved, each before/after restart | Established 202 returns only the existing historical replay, with no new effect. Every other action refuses or is a no-op; discovery excludes the job. No deadline/review-state mutation, retry scheduling, worker dispatch, new receipt or filesystem effect. |
+| Re-enrollment or binding change when all remaining jobs are quarantined | Refuse as non-empty tracked state; preserve original enrollment/bindings, job/journal/audit facts and all objects. Zero counted quota is not empty state. |
 | Same-FS external relocation; uncertain server outcome; NAS offline | Quarantine can preserve uncertainty and release quota without claiming physical space or absence; a live old worker still prevents the command. |
 | New job overlaps quarantined source/name/alias | Refuse before effect, even with free quota. Disjoint jobs on the same NAS are not blocked by the quarantine's quota. |
 | Partial proved resolution, resolution COMMIT/reply loss | Retire only proved complete units, retain other journal facts, keep job off quota and fenced. Replay doesn't release twice. |
-| Last valid resolution / history clear rollback / clear COMMIT | Mark Resolved only with complete proof; cancelled job remains off quota. Clear rollback restores marker/audits/facts; committed clear forgets all linkage. |
+| Last valid resolution / history clear rollback / clear COMMIT | Mark Resolved only with complete proof; cancelled job remains off quota and the scope fence persists, including after restart, until eligible clear. Clear rollback restores marker/audits/facts; committed clear forgets all linkage and removes the fence. |
 
 Tests pin all counted and quarantined totals before/after, including normal
 retained bytes, pending source/destination bytes, directories/manifest zero-byte
