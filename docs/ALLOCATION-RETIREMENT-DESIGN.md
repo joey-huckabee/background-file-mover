@@ -11,7 +11,10 @@ RC-06 and all eight FR gates remain open.
 **Additional user answers, 2026-12-19:** quarantine covers any valid unprovable
 allocation **or normal-effect** fence, not allocation-only. Cross-job source
 fencing is limited to uncertain claim device/inode identities and exact private
-claim names; new jobs may reuse source pathnames with different objects. The
+claim names. Local source pathname reuse is immediate for different objects;
+for NFS only, hold the job's exact recorded source pathnames until the qualified
+old-operation settlement witness, then lift that temporary path fence without
+waiting for object resolution/history clear. It is not a permanent blocklist. The
 companion's kind table and crash cells define the preserved evidence and quota
 release; no existing normal-effect custody check is waived.
 
@@ -268,11 +271,12 @@ by this design PR.
 | Table | Proposed fields and invariants |
 | --- | --- |
 | `custody_resolution_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
-| `custody_resolution_audit` | Positive operation ID; unique canonical request UUID; action (`retire`, `quarantine`, `resolve_quarantine`); request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative time; typed reason/outcome; unit/member counts and before/after counted jobs/source/destination admission charges. No free-form operator message. Retirement outcomes distinguish qualified local and NFS proofs; quarantine outcome is `quarantined_preserved_unproven`, never an absence outcome. |
+| `custody_resolution_audit` | Positive operation ID; unique canonical request UUID; action (`retire`, `quarantine`, `resolve_quarantine`, `settle_paths`); request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative time; typed reason/outcome; unit/member counts and before/after counted jobs/source/destination admission charges. No free-form operator message. Retirement outcomes distinguish qualified local and NFS proofs; quarantine outcome is `quarantined_preserved_unproven`, never an absence outcome. |
 | `custody_resolution_members` | Operation FK plus typed fact kind/key form the key. Allocation members carry a real allocation ID, first/last IDs and slot/count, exact authorization/descriptor/phase/receipt, and indivisible P1 grouping. Normal members carry canonical job/file/attempt/pass keys and original intent/phase/identity/hash/result facts, with no fake allocation ID or allocation phase. Evidence/proof is action-specific. Quarantine snapshots can appear in later resolution audits; an allocation is retired only once. Quarantine itself has no outcome/absence proof. |
 | `job_quarantines` | One marker per job, with originating quarantine operation FK, snapshot/scope digests, state `Fenced` or `Resolved`, and optional resolution operation FK. Both states stay excluded from admission/history quotas until eligible history clear. Authoritative journal and normal facts remain intact, including normal-effect-only jobs with no allocation rows. See companion for invariants and indexes. |
 | `quarantine_work_cancellations` | Job key with a deferred FK to its quarantine marker, the same operation/audit reference, typed eligible-fence/work-stop reason, effective actor and time. Insert only with committed-job quarantine in the same transaction after its fence preview/confirmation; no independently committed stop or standalone command. Never reclassifies Committed status. Actors check quarantine independently of recording cancellation; clear removes this row with eligible history. |
-| `quarantine_claim_fences` | Validated indexed projection of the originating uncertainty snapshot: only known uncertain claim device/inode identities and exact private claim names from unresolved claim facts. No producer pathname/prefix blocklist. Retain through Resolved until clear; do not populate it with every known source object merely because another effect is uncertain. |
+| `quarantine_claim_fences` | Validated indexed projection of the originating uncertainty snapshot: only known uncertain claim device/inode identities and exact private claim names from unresolved claim facts. This identity projection has no producer pathname/prefix keys; the distinct temporary NFS path set is below. Retain through Resolved until clear; do not populate it with every known source object merely because another effect is uncertain. |
+| `quarantine_source_paths` | NFS source only: job/source-scope and each exact canonical recorded source path form the key; original path/request-set digests and nullable `released_by_operation` audit FK. Create the complete held set with quarantine. Qualified settlement audit and all release references commit together. No prefixes, independent boolean expiry or local-source entries. Validate proof coverage; clear removes the settled set with the job/audits. |
 
 Use canonical bounded codecs for request and proof; reject unknown versions,
 fields, phases, duplicate/missing slots, mixed jobs/instances, forged digests,

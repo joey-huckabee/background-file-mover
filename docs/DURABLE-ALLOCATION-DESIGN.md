@@ -267,8 +267,11 @@ releases quota counting without deletion, adoption, forgetting or resume.
 Further user answers on 2026-12-19 extend quarantine to any valid unprovable
 normal-effect fence as well as allocations, while preserving all original
 custody checks. Cross-job source fences cover only uncertain claim device/inode
-identities and exact private claim names; new jobs can reuse source pathnames
-with different objects. The companion defines each eligible kind and its cells.
+identities and exact private claim names. The user's NFS refinement on the same
+date additionally holds only the exact recorded NFS source paths until a
+qualified old-operation settlement witness, then releases those paths; local
+pathname reuse is immediate under normal checks. This is not a permanent
+blocklist. The companion defines the witness, each eligible kind and its cells.
 
 The alternatives and their consequences remain recorded:
 
