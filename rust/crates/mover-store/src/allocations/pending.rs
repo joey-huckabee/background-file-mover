@@ -429,7 +429,9 @@ pub(super) fn mark_fence_in(
     } else {
         "delivery"
     };
-    // Keep an earlier allocation fence or an error no older than this intent.
+    // Keep an earlier fence only for an allocation still pending for this job,
+    // or an ordinary error no older than this intent. A resolved fence cannot
+    // fall through to the ordinary-error time rule.
     // An unrelated stale problem must not hide the new fence. Missing timing
     // cannot establish association. This changes no authoritative effect gate.
     tx.execute(
@@ -437,9 +439,14 @@ pub(super) fn mark_fence_in(
          ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage, \
          diagnostic=excluded.diagnostic,file_index=excluded.file_index, \
          recorded_at=excluded.recorded_at \
-         WHERE substr(job_problems.diagnostic,1,11)!='allocation ' \
-         AND NOT coalesce(job_problems.recorded_at >= \
-         (SELECT started_at FROM allocation_problem_starts WHERE allocation_id=?6),0)",
+         WHERE NOT CASE WHEN substr(job_problems.diagnostic,1,11)='allocation ' \
+         THEN EXISTS(SELECT 1 FROM allocation_intents prior \
+           WHERE prior.allocation_id=CAST(substr(job_problems.diagnostic,12) AS INTEGER) \
+           AND prior.job_id=?1 AND prior.phase!=2 \
+           AND job_problems.diagnostic LIKE \
+               'allocation '||prior.allocation_id||': %; preserve objects') \
+         ELSE coalesce(job_problems.recorded_at >= \
+           (SELECT started_at FROM allocation_problem_starts WHERE allocation_id=?6),0) END",
         params![job, stage, diagnostic, file, now, id],
     )?;
     tx.execute(

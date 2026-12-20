@@ -29,7 +29,7 @@ fn object(inode: u64) -> ObjectIdentity {
         links: 1,
     }
 }
-fn pending_fixture() -> (Fixture, Store) {
+pub(super) fn pending_fixture() -> (Fixture, Store) {
     let f = Fixture::new();
     let store = Store::open(f.db()).unwrap();
     store
@@ -479,15 +479,15 @@ fn allocation_fencing_replaces_stale_or_unknown_problems_but_keeps_associated_er
                 .unwrap();
         }
         let diagnostic = if allocation_fence {
-            "allocation 1: previous fence; preserve objects"
+            format!("allocation {}: previous fence; preserve objects", record.id)
         } else {
-            "retention_capacity errno=28"
+            "retention_capacity errno=28".into()
         };
         store
             .record_problem(
                 3,
                 ProblemStage::Delivery,
-                diagnostic,
+                &diagnostic,
                 Some(0),
                 began + offset,
             )
@@ -592,4 +592,93 @@ fn allocation_problem_timing_corruption_refuses_before_effects() {
             "{sql}"
         );
     }
+}
+
+#[test]
+fn allocation_fencing_replaces_resolved_or_foreign_fences_even_when_recent() {
+    for prior in [1, 2, 99999] {
+        let (_f, store) = pending_fixture();
+        let record = store
+            .pending_allocation_objects_for_job(3, 0, 64)
+            .unwrap()
+            .remove(0);
+        let began = problem_start(&store, record.id);
+        // 1 is Attached, 2 is pending for another job, 99999 is absent.
+        store
+            .record_problem(
+                3,
+                ProblemStage::Claim,
+                &format!("allocation {prior}: old fence; preserve objects"),
+                None,
+                began + 10,
+            )
+            .unwrap();
+        store
+            .mark_allocation_fence(&record, "current uncertainty", began + 20)
+            .unwrap();
+        assert_eq!(
+            store
+                .status(3)
+                .unwrap()
+                .unwrap()
+                .problem
+                .unwrap()
+                .diagnostic,
+            format!(
+                "allocation {}: current uncertainty; preserve objects",
+                record.id
+            )
+        );
+    }
+    let (f, store) = pending_fixture();
+    let record = store
+        .pending_allocation_objects_for_job(3, 0, 64)
+        .unwrap()
+        .remove(0);
+    let retired = store.retire_claim_allocation(&record, checkpoint).unwrap();
+    store
+        .finish_claim_allocation_retirement(
+            &retired,
+            crate::allocations::ClaimAllocationRetirement::RemovedAndSynced,
+            checkpoint,
+        )
+        .unwrap();
+    let next = store
+        .prepare_claim_allocation(
+            record.authorization,
+            record.observation,
+            false,
+            || 0,
+            checkpoint,
+        )
+        .unwrap()
+        .unwrap();
+    let began = problem_start(&store, next.id);
+    store
+        .record_problem(
+            3,
+            ProblemStage::Claim,
+            &format!("allocation {}: resolved fence; preserve objects", record.id),
+            None,
+            began + 10,
+        )
+        .unwrap();
+    store
+        .mark_allocation_fence(&next, "new uncertainty", began + 20)
+        .unwrap();
+    let expected = store.status(3).unwrap().unwrap().problem.unwrap();
+    assert_eq!(
+        expected.diagnostic,
+        format!("allocation {}: new uncertainty; preserve objects", next.id)
+    );
+    drop(store);
+    assert_eq!(
+        Store::open(f.db())
+            .unwrap()
+            .status(3)
+            .unwrap()
+            .unwrap()
+            .problem,
+        Some(expected)
+    );
 }
