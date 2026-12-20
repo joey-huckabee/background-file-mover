@@ -38,14 +38,15 @@ full CLI migration crash controls also compare both explicitly, not just the
 old static table list. The disposable reverse SQL under test fixtures only builds
 predecessor controls; it is never an operational downgrade command.
 
-Generic allocation fencing preserves an existing allocation-fence diagnostic or
+Generic allocation fencing preserves a diagnostic naming an allocation still
+pending for that job, or
 a native problem recorded at/after that intent began. An unrelated stale problem
 is replaced with the allocation-specific diagnostic. The allocation journal
 remains the authoritative effect gate; diagnostic timing grants no permission.
 
 ## Remaining build order
 
-1. Review and qualify this schema/backup foundation.
+1. Schema/backup foundation merged as #164 (`d0709024`).
 2. Add versioned typed custody records and shared eligibility/marker guards,
    including committed cleanup prohibitions, counted-job/pending-row predicates,
    narrow claim-object fencing and derived pre-quarantine NFS source-path holds.
@@ -237,3 +238,10 @@ are not new measurements of this correction.
 The rebuilt non-CLI filesystem backup subset also passed **4/4**, with its
 predecessor-artifact controls ignored and CLI controls still reserved for native
 artifact runs. No trace status or release gate is closed by these corrections.
+
+
+The next [typed selection/identity slice](CUSTODY-SELECTION-REVIEW.md) retains
+future-record refusal and narrows allocation-fence preservation to a still-pending
+named allocation in the same job. An old resolved/foreign marker cannot qualify
+through the ordinary-error time rule. No command or quarantine activation is
+claimed by that follow-up.

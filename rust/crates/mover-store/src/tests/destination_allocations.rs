@@ -18,7 +18,7 @@ fn object(inode: u64) -> ObjectIdentity {
         links: 1,
     }
 }
-fn setup() -> (Fixture, Store, AllocationAuthorization) {
+pub(super) fn setup() -> (Fixture, Store, AllocationAuthorization) {
     setup_files(&["nest/data"])
 }
 fn setup_files(paths: &[&str]) -> (Fixture, Store, AllocationAuthorization) {
@@ -811,7 +811,9 @@ fn count_chain_commits(stage: &'static str) -> std::io::Result<()> {
     }
     Ok(())
 }
-fn chain_proposal(auth: &AllocationAuthorization) -> crate::allocations::chain::PreparedChain {
+pub(super) fn chain_proposal(
+    auth: &AllocationAuthorization,
+) -> crate::allocations::chain::PreparedChain {
     use crate::allocations::chain::{ChainParent, ChainPlan, PreparedChain};
     let entries = [
         (

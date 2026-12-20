@@ -20,6 +20,7 @@ mod admin_retry;
 pub mod allocations;
 mod cancellations;
 mod custody;
+pub mod custody_review;
 mod deletions;
 pub mod liveness;
 mod private_leftovers;

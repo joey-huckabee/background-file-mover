@@ -5,7 +5,7 @@ use super::*;
 pub mod chain;
 mod claims;
 mod pending;
-mod pending_group;
+pub(crate) mod pending_group;
 pub use pending::{AllocationChild, PENDING_PAGE_LIMIT, PendingJobsPage};
 pub use pending_group::PendingAllocation;
 pub(super) mod destination;
@@ -204,14 +204,14 @@ fn object(value: &ObjectIdentity) -> bool {
         && value.uid != u32::MAX
         && value.modified_nanos < 1_000_000_000
 }
-fn pack(tag: &str, fields: &[String]) -> String {
+pub(crate) fn pack(tag: &str, fields: &[String]) -> String {
     let mut result = tag.to_owned();
     for field in fields {
         result.push_str(&format!("{}:{field}", field.len()));
     }
     result
 }
-fn unpack<'a>(value: &'a str, tag: &str, count: usize) -> Result<Vec<&'a str>> {
+pub(crate) fn unpack<'a>(value: &'a str, tag: &str, count: usize) -> Result<Vec<&'a str>> {
     if value.len() > LIMIT {
         return corrupt();
     }

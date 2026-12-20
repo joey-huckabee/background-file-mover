@@ -5766,6 +5766,7 @@ mod allocation_recovery;
 mod allocations;
 mod claim_allocations;
 mod custody_foundation;
+mod custody_review;
 mod destination_allocations;
 mod retry_discovery;
 mod writer_scheduling;
