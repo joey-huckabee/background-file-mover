@@ -4,6 +4,10 @@
 [operator-acknowledged retirement](ALLOCATION-RETIREMENT-DESIGN.md) records the
 **2026-12-19 user decisions**: cancellation-first/offline are accepted; the final
 target is an NFS NAS; provide quarantine now and qualify a real NFS absence proof.
+The user's further answers on that date narrow the cross-job source fence to
+uncertain claim-object identities/private names, accept reuse of source path
+names, and extend quarantine to **any valid unprovable custody/effect fence**,
+including normal publication/cleanup uncertainty without allocation rows.
 No command, profile, schema or operational change is implemented here. No NAS has
 supplied evidence for this proof. Production NFS remains disabled.
 
@@ -11,7 +15,8 @@ supplied evidence for this proof. Production NFS remains disabled.
 
 - **R04-5a: local proof plus quarantine**, implementable after this design review.
   Local evidenced retirement removes only the reviewed journal facts. Quarantine
-  needs no absence proof and may cover an uncertain NFS allocation, but leaves
+  needs no absence proof and covers allocation or normal-effect uncertainty,
+  including NFS, but leaves
   all custody/fence facts present. Neither action deletes/adopts/resumes anything.
 - **R04-5b: NFS proof**, implemented only after the lab-NAS method below is
   qualified and reviewed. Qualification uses a disposable probe/fault fixture
@@ -27,27 +32,42 @@ supplied evidence for this proof. Production NFS remains disabled.
 Use a separate explicit offline command, proposed syntax:
 
 ```text
-file-mover --quarantine-allocations CONFIG --job-id ID --request-id UUID
-file-mover --quarantine-allocations CONFIG --job-id ID --request-id UUID \
+file-mover --quarantine-job CONFIG --job-id ID --request-id UUID
+file-mover --quarantine-job CONFIG --job-id ID --request-id UUID \
   --confirm-review SHA256
 ```
 
-Default preview, non-root service account, cancellation already requested,
-validated original state, actual old-worker exit and continuous InstanceGuard
-exclusion are the same as retirement. Require at least one valid unresolved
-allocation journal unit that fences the job; this is not a generic quota bypass
-for ordinary completed/cancelled history. Unfinished normal custody/publication/
-cleanup effects must be reconciled under their existing rules first. Quarantine
-cannot hide corrupt descriptors or bypass a surviving worker. It does not need
-NAS access or a failed proof attempt first: lack of trustworthy absence is the
-reason for choosing it. It never opens payload roots to create a quarantine
-folder or moves an object into one. This is a **metadata quarantine**.
+Default preview, non-root service account, validated original state, actual
+old-worker exit and continuous InstanceGuard exclusion are unchanged. Require at
+least one typed unprovable fence from the table below. **A valid unresolved normal
+effect is eligible, not a reason to refuse quarantine.** This is not a generic
+quota bypass for routine completed/cancelled history, a known ordinary failed
+attempt or a temporary missing input with no custody uncertainty. Corruption,
+missing original state and surviving workers still refuse; quarantine cannot
+manufacture valid facts or bypass the lifetime guard. NAS access or a failed
+proof attempt is not required first. It never creates a quarantine folder or
+moves an object. This is a **metadata quarantine**.
+
+**Cancellation first remains required.** For an uncommitted recording, require
+the existing Pending/Cancelled request; do not force Pending to Cancelled while
+normal effects remain uncertain. `admin_cancel` currently skips a committed
+recording. For that case, propose a separate explicit offline work-cancellation
+action, `--cancel-quarantine-work CONFIG --job-id ID --request-id UUID`, preview
+by default and applied only with `--confirm-review SHA256`. Under the same guards
+it persists a `quarantine_work_cancellations` row and an audit before quarantine
+is allowed. The row cancels all future mover work for that job; it neither
+cancels/rolls back the committed recording nor changes ordinary admin-cancel
+semantics, receipts or output. Actor/startup gates honor this stop request even
+if the process dies before quarantine; quota is unchanged until quarantine
+COMMIT. This is the proposed command detail for review to preserve both
+cancellation-first and coverage of post-commit uncertainty.
 
 The unit is the **whole job**, including every complete pending O1/P1 group and
-all normal custody/inventory facts. A partial selection may not release a job
+all normal custody/inventory facts, even if there are **zero allocation rows**. A partial selection may not release a job
 slot while leaving unaccounted siblings eligible for effects. Preview streams
-that job's units in existing bounded pages and hashes the complete canonical
-snapshot and fence scope; do not truncate or split P1 groups. The owner rechecks
+that job's allocation units and typed normal-effect facts in bounded pages and
+hashes the complete canonical snapshot and fence scope. Do not truncate or split
+P1 groups; normal records use their real typed keys, not fake allocation IDs. The owner rechecks
 that complete snapshot in the transaction. An oversized reply is paged; no
 unbounded JSON/FD list is held and no whole-history scan is needed.
 
@@ -55,15 +75,16 @@ unbounded JSON/FD list is held and no whole-history scan is needed.
 | --- | --- |
 | One counted retained-history/admission **job slot**. | The jobs/files row set, UUID/replay facts, original allocation IDs/descriptors/phases/receipts and worker epoch, and every normal claim/transfer/manifest/reservation fact. No job is forgotten. |
 | That job's contributions to **source and destination admission-byte limits**, both normal retained facts and pending allocation charges. | The corresponding custody/inventory evidence and a separately reported estimate of quarantined bytes. Neither a physical disk-space measurement nor a claim that files were freed. |
-| Quota capacity for unrelated, non-overlapping new jobs. | The complete job/scope fence: no timer retry, allocation replay, create, copy, publication, cleanup, deletion, adoption, resume or automatic quarantine expiry. |
+| Quota capacity for new jobs, including source-path reuse with a different object. | The old job's effect fence and the narrow cross-job claim-object keys: no timer retry, allocation replay, create, copy, publication, cleanup, deletion, adoption, resume or automatic quarantine expiry. |
 
-Use a durable `allocation_quarantines` marker, linked to an action-specific
+Use a durable `job_quarantines` marker, linked to an action-specific
 resolution audit, while **keeping the live allocation rows**. `Fenced` and
 `Resolved` quarantines both remain off quota until eligible history clear; there
 is no command to restore a quarantined job to Running or counting. This prevents
 quota from suddenly returning when its pending journal is later retired. The
-**same scope fence persists in Resolved until successful eligible history clear**;
-Resolved is not an effect permit or a narrower fence.
+**same narrow claim-object fence and old-job effect prohibition persist in
+Resolved until successful eligible history clear**; Resolved is not an effect
+permit or a source-path fence.
 Established 202 replay stays an established replay; pre-handoff cancelled retries
 still refuse. Neither can start new effects. Never delete reservations as a
 shortcut: retry discovery's reservation/claim invariant remains intact.
@@ -86,17 +107,19 @@ scan and the kind-2 allocation-to-claims join in `retention.rs`, as well as norm
 claim/transfer contributions. Filtering only `count(*) FROM jobs` is insufficient:
 quarantined pending rows must not keep consuming byte admission capacity.
 Both pending queries correlate the exclusion to the allocation row's job ID
-(`NOT EXISTS (SELECT 1 FROM allocation_quarantines q WHERE q.job_id=a.job_id)`,
+(`NOT EXISTS (SELECT 1 FROM job_quarantines q WHERE q.job_id=a.job_id)`,
 with `a` the allocation alias); excluding only the outer job count does not do so.
 Before/after values recorded in an audit are immutable evidence of that commit,
 not a current count, balance, decrement instruction or source of effect authority.
+Apply the same job predicate to normal claim/transfer charges for quarantines
+with no allocation rows; a pending-row-only filter would not cover them.
 
 Reports expose `counted_jobs`, `quarantined_jobs`, counted source/destination
 bytes and quarantined known/reserved-byte estimates. Keep existing raw inventory
 fields truthful; add explicit quota breakdown fields rather than silently
 renaming raw retained counts to counted values. Any admin-wire exposure needs
 its contract/tests updated in the implementation PR; no new remote action is
-part of quarantine. Unknown allocation effects
+part of quarantine. Unknown allocation or normal effects
 stay explicitly **unmeasured/uncertain**, not zero physical usage. A matching
 normal fact and pending charge retain the existing formula until the counting
 predicate excludes the job; do not invent a second deduplication policy. Actual
@@ -106,39 +129,104 @@ it cannot promise admission onto a full or unavailable filesystem or bypass an
 unrelated safety refusal. Quarantine metadata can grow on local disk and requires
 operator resolution; it is never evicted to reclaim quota.
 
+### Eligible fence kinds and their retained evidence
+
+Every eligible kind releases **one counted job/history slot and that job's full
+derived source/destination admission-byte charges** at the same job-wide COMMIT.
+Release only its actual contributions: a normal-effect-only job does not invent
+pending-allocation bytes, and an already deleted/removed fact does not release
+bytes twice. This common release is **Q** in the table. All original facts remain
+available in raw inventory and the audit; no physical space is claimed as freed.
+
+| Typed fence kind | Eligibility/evidence retained | Releases | Still fenced/preserved |
+| --- | --- | --- | --- |
+| Allocation outcome unknown | Valid unresolved O1 Prepared/Receipted/Retiring or complete P1 group, including dependent sets. | Q | Original journal and planned private names; known claim-object identities. No allocation continuation/receipt/attach. |
+| Claim outcome unknown | Normal `claims` intent with `done=0`, or a persisted claim custody conflict that prevents proving the original move/link/unlink outcome. No allocation row is required. | Q | Exact ClaimIntent/receipts, private claim names and known uncertain claim device/inode identities. No link, unlink, handoff confirmation or source release is inferred. |
+| Copy/verification outcome unknown | Transfer Intent/Copied/Verified whose completion, bytes or hash cannot be proved under existing checks. An ordinary retryable error alone is insufficient. | Q | Exact attempt, staging inode/receipts, sizes/hashes and normal source custody. No copy, verification-success promotion, retry or new attempt. |
+| Payload publication outcome unknown | PublishIntent or conflicting publication evidence/identity at another phase, including NFS reply loss. | Q | Stage/target identities, original publish intent and both-name evidence; existing no-clobber/ownership rules. No publication, removal, adoption or fabricated Published result. |
+| Manifest/commit outcome unknown | Manifest intent/allocation/write/publication or contradictory phase-4 evidence, whose actual outcome cannot be proved. | Q | Exact manifest bytes/hash, inode/receipt and phase. No rewrite, publication or new Committed response; already recorded Committed stays recorded. |
+| Manual deletion outcome unknown | Retained-source or destination deletion target/pass whose unlink/result is uncertain, rather than simply queued. | Q | Exact authorized target/pass, ownership and intent/results. No further unlink, auto-retry or invented Deleted result; committed output remains protected. |
+| Automatic source-cleanup outcome unknown | Source-cleanup Intent/failed-persistence uncertainty after commit, including uncertain removal/remote completion. | Q | Authorization, source claim identity, committed manifest and cleanup facts. No retry/unlink or invented Removed result. Existing Committed status is preserved; work cancellation is required. |
+| Custody/identity observation unprovable | Valid original metadata, but a missing/changed/inaccessible scope, inode or receipt prevents proving one of the above effects. Capture that underlying kind plus this reason. | Q | Original pins, identities and evidence; no rebinding, repair, re-enrollment or adoption. Global state/guard validation remains mandatory. |
+
+Do not require these effects to be settled before quarantine: preserving their
+uncertainty is its purpose. Require actual workers to be gone, freeze the whole
+job and leave every normal-effect custody check intact. Metadata corruption,
+invalid original descriptors, an unavailable local state/guard or merely wanting
+to evade a full history limit are **not** new eligible fence kinds. If a future
+protocol adds an unprovable fence, extend this typed registry and its cells;
+never silently treat an unknown effect tag as safely handled.
+
+### Accepted narrow claim-object fence
+
+**User decision 2026-12-19:** do not quarantine source path strings or directory
+prefixes. Cross-job source protection is limited to the **uncertain claim objects
+themselves**: recorded device/inode identities and the exact private claim names
+of unresolved claim rows/claim-allocation descriptors, under the original valid
+scope. If a receipt has no object identity, preserve its private-name fence;
+do not invent an identity from a current same-name object.
+
+A new UUID/job reusing the **same source pathname with a different object is
+accepted** under normal admission/custody checks. The old pathname is historical
+evidence, not a blocklist. The same uncertain device/inode reached through another
+name is still fenced; renaming/hard-linking it does not evade identity protection.
+Keep the old job's frozen UUID/replay/normal facts, without broadening the source
+fence to its root, recording directory, siblings or every later file at its old
+name. Existing same-filesystem identity/ownership/link-count and no-clobber checks
+still apply. No quarantine-specific destination-wide admission fence is added;
+normal per-object destination/publication custody rules are preserved.
+
+Actual old-worker exclusion and qualified remote-operation settlement remain
+independent requirements. Accepting a new pathname must never be treated as proof
+that an old NFS unlink/link has stopped: test delayed old mutations against a new
+inode at that path. If the target cannot preserve the new inode, the cell fails
+and target qualification stays open; do not hide that failure by reinstating the
+rejected broad source-path fence or by skipping the old effect's custody checks.
+This decision changes the overlap policy, not the evidence of an old RPC outcome.
+
 ### Scope fence and crash-safe transaction
 
-Fence the job's UUID, private allocation/recording names, normal retained effect
-names and recorded source paths/identities under their original bindings. Reject
-new overlapping/reused source scopes, destination scopes and aliases before any
-payload effect. Do not fence every unrelated recording on the same NAS simply
-because one job is quarantined. Reuse existing canonical path/alias/marker
-checks; ambiguous overlap refuses rather than inventing a narrower safe scope.
-Never reinterpret a copied database or changed root as a new empty namespace.
+Keep a validated indexed `quarantine_claim_fences` projection of the original
+uncertain claim facts: known device/inode and exact private-name keys with source/
+namespace authority and audit provenance. Rebuild/check it against the immutable
+snapshot; never derive it from whatever now occupies an old pathname. A
+publication-only quarantine creates no extra source fence for settled claims.
+The projection survives allocation retirement and Resolved until history clear.
 
 All actor predicates must check quarantine **before** continuation: startup
-R04-4, claim/timer discovery, allocation prepare/receipt/attach, delivery, admin
+R04-4, normal-effect startup recovery, claim/timer discovery, allocation prepare/receipt/attach, delivery, admin
 retry, cleanup/deletion and direct CLI effects. In particular, startup may not
 recreate a quarantined Prepared+absent object. Skip the entire R04-4 continuation
 for quarantined jobs, **including metadata-only Retiring+absent retirement**:
 the journal is unchanged until an explicit reviewed resolution command. This
 also applies after restart. Metadata-only cancellation settlement/inspection
-remain permitted when their normal safety checks pass;
-this is not permission to alter normal receipts or force settlement.
+remain permitted when their normal safety checks pass; unresolved normal effects
+still prevent settlement until a valid kind-specific disposition exists. A
+work-cancellation record also stops future effects before quarantine is committed;
+it is not a normal effect-outcome receipt or a quota release.
 
-In one immediate owner transaction: recheck cancellation, no active/uncertain
-normal effect and complete job snapshot; insert the immutable quarantine audit
+In one immediate owner transaction: recheck the applicable cancellation/work-stop
+request, actual worker exclusion and complete job snapshot, including every
+uncertain normal effect. Do not require normal-effect settlement. Insert the
+immutable quarantine audit
 and member snapshots; insert the quarantine marker; record before/after counted
 jobs/source/destination bytes. **Do not remove or rewrite allocation rows.**
 The marker's visibility, effect exclusion and quota release are atomic. No
 actor may cache permission across that commit. Actual process/worker exclusion
 prevents an already-dispatched effect from racing the offline command.
 
-Use the primary design's proposed schema-20 resolution tables, with action in
+Use the primary design's proposed schema-20 `custody_resolution_*` tables and
+`job_quarantines` (generalizing the earlier allocation-only table proposals), with action in
 the request digest and typed outcome `quarantined_preserved_unproven`. Quarantine
-has no absence proof. An allocation can appear in its quarantine audit and later
-retirement audit; only a retirement deletes the active row. Validate full group
-membership, audit/marker links and sequence high-water marks. Add a job-keyed
+has no absence proof. Audit members have a typed `fact_kind`/`fact_key`: allocation
+IDs for O1/P1; job/file/attempt keys for claims/transfers; job for manifests;
+job/pass/kind/file/attempt for deletion; job/file for source cleanup. Store exact
+canonical original rows and relevant receipts/pins, uncertainty reason and
+snapshot digest. Non-allocation facts have no fabricated allocation ID or phase.
+An allocation can appear in quarantine and later retirement audits; only a
+proved retirement deletes that allocation row. Normal facts are preserved, not
+deleted by quarantine. Validate all typed snapshots, complete P1 membership,
+audit/marker links and sequence high-water marks. Add a job-keyed
 index for quota/fence predicates; an empty quarantine set must not reintroduce
 #140/#142 history or per-file scans. Migration preserves all prior facts and
 starts with an empty quarantine set; old binaries refuse schema 20.
@@ -157,47 +245,96 @@ the audit, return **no longer tracked; outcome unknown**, not assumed success.
 
 ### Later operator resolution and audit lifetime
 
-The operator restores storage and handles the preserved objects outside mover
-operations. A matching filesystem inode is never adopted, even if it was likely
-created by the old worker. Present/renamed/uncertain names keep their fence.
+The operator restores storage and handles preserved objects outside mover
+operations. A matching filesystem inode is never adopted merely because it was
+likely created by the old worker. Allocation retirement still refuses present
+unreceipted objects. Normal-effect resolution can observe a previously authorized
+positive outcome only under that effect's full original custody/receipt checks;
+it never adopts a new object by matching a name. Unproven outcomes retain their
+narrow object/private-name fence.
 
 After external handling, the normal reviewed retirement command can retire a
-complete selected dependency set using local proof in 5a or **qualified** NFS
-proof in 5b. Each resolution audit links the originating quarantine. In the
-same owner transaction as the last valid retirement, mark quarantine `Resolved`
-only if no pending allocation or uncertain normal effect remains. Its job stays
-terminal/cancelled and off quota. Normal safe cancellation settlement is still
-required before history clear; no resume or return to quota is implied. The
-original scope fence continues after Resolved and after restart, until history
-clear atomically removes it with the job and audits.
+complete selected allocation dependency set using local proof in 5a or
+**qualified** NFS proof in 5b. For normal effects, propose the explicit offline
+`--resolve-quarantine CONFIG --job-id ID --request-id UUID --confirm-review SHA256`
+(default preview without confirmation). It records a kind-specific disposition
+only after original intent/identity/hash/receipt and qualified visibility/
+settlement checks establish `settled_applied_preserved`, `settled_not_applied` or
+`externally_handled`. These audit dispositions are not success receipts and do
+not rewrite old phases as Claimed/Published/Committed/Deleted/Removed. No step
+may complete a copy, unlink, publication or adoption to make its proof succeed.
+A positive observation requires the existing original custody proof; an
+unreceipted object cannot be adopted. If proof needs another mover effect, keep
+the quarantine instead. Unsupported normal-effect resolution stays a named
+unqualified kind; broad quarantine coverage does not fabricate resolution proof. Each resolution audit links the originating quarantine. In the
+same owner transaction as the last valid resolution, mark quarantine `Resolved`
+only if every captured uncertainty has a valid kind-specific disposition, no
+allocation uncertainty remains, and original normal custody checks pass. A bare
+"operator handled it" is insufficient. Its job's work stays cancelled and off
+quota; existing recording status/receipts, including Committed, are preserved. Normal safe cancellation settlement is still
+required before history clear; no resume or return to quota is implied. Extend
+clear/terminal-settlement predicates only for complete, evidenced quarantine
+dispositions under their original custody checks; never merely because a marker
+exists. Pending normal facts without such proof still block clear. The recording
+cancel API continues to skip committed recordings. The
+narrow claim-object fence and old-job effect prohibition continue after Resolved
+and after restart, until history clear removes them with the job and audits.
 
 Unresolved quarantine **blocks history clear**, but holds no counted history
 slot. This is distinct from group-50 forgetting. On successful eligible clear,
-delete the quarantine marker and all linked resolution audits/member snapshots
-with the job, as the user accepted on 2026-12-19. Preserve only identity-free
+delete the quarantine marker, claim-fence projection, work-cancellation record
+and all linked resolution audits/member snapshots with the job, as the user accepted on 2026-12-19. Preserve only identity-free
 sequence high-water marks. Never keep a hidden UUID/path tombstone after clear.
 
 | Crash/refusal cell | Required result |
 | --- | --- |
-| Preview, corrupt state, changed selection/cancellation, normal uncertainty, old worker still alive | No marker, quota change, effect permission or object change. NAS absence is not required for a valid quarantine preview/apply. |
+| Preview, corrupt state, changed selection/cancellation or old worker still alive | No marker, quota change, effect permission or object change. Valid normal-effect uncertainty is eligible; NAS absence is not required for quarantine. |
+| Committed cleanup/deletion fence; recording cancel API skips | Require the separate durable work-cancellation request before quarantine. Recording/manifest remain Committed; the stop request alone releases no quota and survives a crash before quarantine. |
 | Death after audit/member insert or marker insert, before COMMIT | All roll back; original quota and fence remain. |
 | COMMIT succeeds, reply lost, coordinator dies | Reopen sees marker plus audit, journal unchanged and job off quota; all effects remain fenced. Exact replay releases nothing twice. |
-| Startup R04-4 with quarantined Prepared+absent or Retiring+absent, also mixed O1/P1 dependencies | Skip the whole startup continuation, including the otherwise metadata-only Retiring+absent retirement. Journal, marker and audits remain unchanged: no recreation, receipt, retirement or adoption. Non-overlapping jobs still admit/progress at quota boundary. |
+| Startup R04-4 with quarantined Prepared+absent or Retiring+absent, also mixed O1/P1 dependencies | Skip the whole startup continuation, including the otherwise metadata-only Retiring+absent retirement. Journal, marker and audits remain unchanged: no recreation, receipt, retirement or adoption. Jobs using other objects, including reused source pathnames, still admit/progress at the quota boundary. |
 | History clear while quarantine is Fenced | Refuse and change nothing: job/UUID, journal, custody facts, marker, audit, sequences and derived quota totals are unchanged. |
 | Same-UUID established 202 replay, admin resume, missing-reset, admin retry and retry-scope discovery; Fenced/Resolved, each before/after restart | Established 202 returns only the existing historical replay, with no new effect. Every other action refuses or is a no-op; discovery excludes the job. No deadline/review-state mutation, retry scheduling, worker dispatch, new receipt or filesystem effect. |
 | Re-enrollment or binding change when all remaining jobs are quarantined | Refuse as non-empty tracked state; preserve original enrollment/bindings, job/journal/audit facts and all objects. Zero counted quota is not empty state. |
 | Same-FS external relocation; uncertain server outcome; NAS offline | Quarantine can preserve uncertainty and release quota without claiming physical space or absence; a live old worker still prevents the command. |
-| New job overlaps quarantined source/name/alias | Refuse before effect, even with free quota. Disjoint jobs on the same NAS are not blocked by the quarantine's quota. |
+| New job reuses old source pathname with a different inode; same uncertain inode at a different name; attempted private-claim-name reuse | Accept the different object under ordinary checks; fence the uncertain device/inode and private claim name. Test before/after restart and Resolved, preserving both old/private and new source bytes. No pathname-prefix fence is added. |
 | Partial proved resolution, resolution COMMIT/reply loss | Retire only proved complete units, retain other journal facts, keep job off quota and fenced. Replay doesn't release twice. |
-| Last valid resolution / history clear rollback / clear COMMIT | Mark Resolved only with complete proof; cancelled job remains off quota and the scope fence persists, including after restart, until eligible clear. Clear rollback restores marker/audits/facts; committed clear forgets all linkage and removes the fence. |
+| Last valid resolution / history clear rollback / clear COMMIT | Mark Resolved only with complete kind-specific proof; work remains cancelled and off quota, original recording status is preserved, and the narrow object fence persists through restart until eligible clear. Rollback restores marker/audits/work-stop/fence projection/facts; committed clear forgets all linkage and removes the fence. |
 
 Tests pin all counted and quarantined totals before/after, including normal
 retained bytes, pending source/destination bytes, directories/manifest zero-byte
 charges, unresolved physical bytes and same-FS relocation. At the exact job/byte
 limit, one explicit quarantine must permit a disjoint new job while retaining
-all old bytes/facts and refusing the same UUID/path effect. Test reload,
+all old bytes/facts, refusing any new effect for the quarantined UUID/uncertain
+claim inode/private name, and accepting a new UUID reusing a source pathname
+with a different inode. Test reload,
 rollback, reply loss, reopen, parallel callers and audit clear. No timing or
 capacity bound is relaxed and no automatic deletion follows.
+
+### Per-kind crash/refusal acceptance
+
+Run the generic transaction/replay/restart/clear cells above **for every fence
+kind**, including zero-allocation normal-effect jobs. Pin Q's exact before/after
+job/byte totals, preserve every original fact/receipt and verify no destructive
+syscall. Add these effect-specific cells:
+
+| Kind | Crash/unknown input and required refusal/preservation |
+| --- | --- |
+| Allocation | Every O1 boundary and P1 mid-chain crash; keep all members/objects. Quarantine needs no receipt; startup performs neither creation nor Retiring+absent retirement. |
+| Claim | LINK/source-unlink pending, applied/reply withheld and worker death; quarantine preserves exact normal ClaimIntent and never confirms handoff. Reuse the old source pathname with a new inode, and delay the old mutation: any damage is a failed target cell. Same uncertain inode/private-name reuse refuses. |
+| Copy/verification | Copy/verify interruption, partial bytes or hash uncertainty; staging/source bytes and original phase/hash remain. No copy, hash-success promotion or delivery retry on restart. |
+| Payload publication | LINK/rename publication pending or applied with reply withheld; preserve both names and identities. No clobber, unlink or inferred Published state. Resolution without full original custody/settlement proof refuses. |
+| Manifest/commit | Write/sync/publication reply loss before local phase update, or contradictory phase-4 evidence; freeze exact bytes/hash/phase, emit no new commit success and never uncommit an established recording. Missing or mismatched proof refuses resolution/clear. |
+| Manual deletion | Source or destination unlink applied/unknown before result persistence; preserve target/pass/results without another unlink or fabricated Deleted count. Known unaffected retained objects stay protected. |
+| Source cleanup | Post-commit removal pending/applied-withheld before persistence; preserve cleanup authorization/claim/manifest, no auto retry or Removed invention. Crash between work-cancel and quarantine keeps effects stopped, original quota and Committed status. |
+| Custody observation | Valid intent but unavailable/replaced inode/root/marker/receipt; quarantine only the original valid facts and object fence, without rebinding or adopting replacement data. Invalid/corrupt metadata or a live guard still refuses. |
+
+For each kind test (a) audit/marker transaction rollback, (b) COMMIT/reply loss
+and exact replay, (c) full restart with zero redispatch, (d) failed resolution
+and fenced clear (no change), (e) only complete proof marking Resolved, and
+(f) unchanged narrow fence until eligible history clear. Repeat normal effects
+on the qualified NAS with actual delayed/replayed operations; pre-call pauses
+alone do not prove safety. R04-6 retains every unsupported/unobserved cell.
 
 ## R04-5b candidate NFS absence profile: NMP-41R
 
@@ -265,6 +402,15 @@ unqualified newer syscall/libc requirement in the SLES artifact.
 NFSv4.1 session sequencing is useful evidence to correlate requests, not an
 application-wide drain guarantee: [RFC 8881 §2.10.6](https://www.rfc-editor.org/rfc/rfc8881.html#section-2.10.6).
 
+Normal-effect resolution is not reducible to an absent name. A positive
+publication/manifest outcome requires the original intent, owned inode/receipt,
+bytes/hash and no-clobber checks; source claims and deletions require their
+original identity/outcome proofs, not a new object's current pathname. Absence
+plus quota release cannot prove a copy, publication or unlink succeeded. The
+same target-qualified settlement window must prevent a late old effect from
+invalidating the proof or harming a new inode at a reused source path. An
+unprovable positive outcome stays quarantined, with no adoption or redispatch.
+
 ### Lab-NAS evidence gate and failure matrix
 
 The **lab NAS**, not the shared WSL/container fixture alone, must produce a
@@ -284,7 +430,7 @@ CI artifacts. Runtime provider acceptance is limited to that evidenced tuple.
 | Lost proof reply, request timeout, D-state/surviving worker, stale handle, permission error | No absence receipt; original lifetime exclusion and quarantine remain. Hard calls may outlive controller bounds. |
 | Rename to unknown sibling, truncated/cached READDIR, cookie-verifier change | No claim-area absence proof without a complete fresh bounded check. No scan outside the managed scope and no deletion. |
 | NAS restart/failover and adequate abrupt-loss namespace durability fault during/after handling | Re-established target witness and durable absence or retained refusal. Clean server/container shutdown and local fsync-only completion cannot fill a stronger fault cell. |
-| All four classes, O1/P1/dependency groups, before/after proof and retirement COMMIT, reply loss/replay | Original/foreign bytes preserved, correct cancellation, audit-first idempotence, quota accounting exact, no late effect/adoption; independent reads from the NAS confirm observations. |
+| All four allocation classes plus every normal-effect kind, O1/P1/dependencies, proof/resolution COMMIT and reply loss/replay | Original/foreign bytes preserved, correct cancellation, audit-first idempotence, quota accounting exact, no late effect/adoption; independent reads from the NAS confirm observations. |
 
 **No valid NFS proof exists today.** Configuration matches, successful local
 checks, two clients agreeing or a missing outgoing RPC do not substitute for this

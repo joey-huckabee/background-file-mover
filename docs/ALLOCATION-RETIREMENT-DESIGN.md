@@ -8,6 +8,13 @@ This proposes the command, durable audit and crash behavior required before its
 implementation. R04-6 exact-artifact/target qualification remains separate;
 RC-06 and all eight FR gates remain open.
 
+**Additional user answers, 2026-12-19:** quarantine covers any valid unprovable
+allocation **or normal-effect** fence, not allocation-only. Cross-job source
+fencing is limited to uncertain claim device/inode identities and exact private
+claim names; new jobs may reuse source pathnames with different objects. The
+companion's kind table and crash cells define the preserved evidence and quota
+release; no existing normal-effect custody check is waived.
+
 ## Accepted boundary and build order
 
 **User decisions 2026-12-19:** cancellation-first and the offline-only command
@@ -42,6 +49,10 @@ settled cancellation would deadlock: `settle_cancellations` deliberately refuses
 while unresolved allocation rows exist. The command neither creates cancellation
 nor bypasses its checks. This accepted restriction preserves the existing
 preserve-files cancellation contract.
+This is the allocation-retirement eligibility rule. Quarantine does not require
+normal-effect settlement first; it freezes that uncertainty. The companion also
+specifies explicit work cancellation for committed jobs without changing their
+recorded Committed status or the ordinary recording-cancel API.
 
 R04-5a retirement requires **trustworthy local absence** under the existing
 allowed filesystem/binding rules. NFS absence remains unqualified; changed
@@ -165,8 +176,10 @@ same name.
 3. Require cancellation requested, not committed output, and no unfinished claim
    intent, uncertain transfer/publication, manifest write/publication, deletion or
    cleanup effect involving the selected scope. Existing normal facts remain
-   authoritative. An unresolved normal effect must use its existing reconciliation
-   path first; acknowledgement never erases it. Use shared typed predicates, not
+   authoritative. Unresolved normal effects may be quarantined without settling
+   them first, but this allocation-retirement path may not erase them. Any later
+   normal-effect resolution must pass the original kind-specific custody checks
+   through the companion's observation-only resolution procedure. Use shared typed predicates, not
    a new weaker interpretation of phase numbers.
 4. Require a dependency-closed selection. A retained allocation or normal fact
    cannot depend on a directory being retired. Include dependent pending units
@@ -244,7 +257,7 @@ sequenceDiagram
 ## Proposed durable facts and compatibility
 
 Recommend **schema 20**, with a guarded offline 19→20 migration and fresh-state
-creation; normal startup never migrates. The audit changes validation and clear
+creation; normal startup never migrates. The custody audit, work-stop and quarantine facts change validation and clear
 semantics, so adding an ignored table to schema 19 is unsafe. Schema-19 binaries
 must refuse 20 before effects. Extend the existing verified-backup migration chain,
 rollback/cut tests and predecessor refusal test. Valid O1/P1 pending and Retiring
@@ -254,10 +267,12 @@ by this design PR.
 
 | Table | Proposed fields and invariants |
 | --- | --- |
-| `allocation_resolution_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
-| `allocation_resolution_audit` | Positive operation ID; unique canonical request UUID; action (`retire`, `quarantine`, `resolve_quarantine`); request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative time; typed reason/outcome; unit/member counts and before/after counted jobs/source/destination admission charges. No free-form operator message. Retirement outcomes distinguish qualified local and NFS proofs; quarantine outcome is `quarantined_preserved_unproven`, never an absence outcome. |
-| `allocation_resolution_members` | Operation FK and allocation ID form the key; unit first/last IDs, slot/count; exact original authorization, descriptor, phase and optional receipt; action-specific bounded proof/evidence. O1 one member; P1 complete group. A quarantine snapshot can later appear in a retirement audit; an ID can be retired only once. Quarantine has no absence proof. |
-| `allocation_quarantines` | One marker per job, with originating quarantine operation FK, snapshot/scope digests, state `Fenced` or `Resolved`, and optional resolution operation FK. Both states stay excluded from admission/history quotas until eligible history clear. Authoritative journal and normal facts remain intact. See companion for invariants and indexes. |
+| `custody_resolution_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
+| `custody_resolution_audit` | Positive operation ID; unique canonical request UUID; action (`retire`, `quarantine`, `cancel_work`, `resolve_quarantine`); request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative time; typed reason/outcome; unit/member counts and before/after counted jobs/source/destination admission charges. No free-form operator message. Retirement outcomes distinguish qualified local and NFS proofs; quarantine outcome is `quarantined_preserved_unproven`, never an absence outcome. |
+| `custody_resolution_members` | Operation FK plus typed fact kind/key form the key. Allocation members carry a real allocation ID, first/last IDs and slot/count, exact authorization/descriptor/phase/receipt, and indivisible P1 grouping. Normal members carry canonical job/file/attempt/pass keys and original intent/phase/identity/hash/result facts, with no fake allocation ID or allocation phase. Evidence/proof is action-specific. Quarantine snapshots can appear in later resolution audits; an allocation is retired only once. Quarantine itself has no outcome/absence proof. |
+| `job_quarantines` | One marker per job, with originating quarantine operation FK, snapshot/scope digests, state `Fenced` or `Resolved`, and optional resolution operation FK. Both states stay excluded from admission/history quotas until eligible history clear. Authoritative journal and normal facts remain intact, including normal-effect-only jobs with no allocation rows. See companion for invariants and indexes. |
+| `quarantine_work_cancellations` | Job FK, request/audit reference, typed work-stop reason, effective actor and time. Explicit offline cancellation of future mover work for a committed job; never reclassifies the recording or releases quota itself. Actors honor it through crashes before quarantine. Clear removes it with eligible job history. |
+| `quarantine_claim_fences` | Validated indexed projection of the originating uncertainty snapshot: only known uncertain claim device/inode identities and exact private claim names from unresolved claim facts. No producer pathname/prefix blocklist. Retain through Resolved until clear; do not populate it with every known source object merely because another effect is uncertain. |
 
 Use canonical bounded codecs for request and proof; reject unknown versions,
 fields, phases, duplicate/missing slots, mixed jobs/instances, forged digests,
@@ -293,7 +308,7 @@ Quota counts and byte totals are derived from the live facts/predicates, never s
 as authoritative mutable counters. Audit before/after values are historical
 evidence only; replay or restart must not use them to restore/decrement capacity.
 This is a release of mover admission accounting, not proof of freed disk space.
-Quarantine instead excludes the whole cancelled job from quota accounting while
+Quarantine instead excludes the whole work-cancelled job from quota accounting while
 retaining these live rows and their custody facts; its separate accounting view
 and exact before/after tests are specified in the companion. Never subtract a
 quarantined job's charges a second time when it is later retired.

@@ -264,6 +264,11 @@ and audit deletion with eligible history clear. The linked design now separates
 R04-5a local proof plus preserved-fence quarantine from R04-5b final-target NFS
 proof, whose validity and implementation require lab-NAS qualification. Quarantine
 releases quota counting without deletion, adoption, forgetting or resume.
+Further user answers on 2026-12-19 extend quarantine to any valid unprovable
+normal-effect fence as well as allocations, while preserving all original
+custody checks. Cross-job source fences cover only uncertain claim device/inode
+identities and exact private claim names; new jobs can reuse source pathnames
+with different objects. The companion defines each eligible kind and its cells.
 
 The alternatives and their consequences remain recorded:
 
