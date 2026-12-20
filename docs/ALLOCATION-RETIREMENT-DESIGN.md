@@ -12,9 +12,10 @@ RC-06 and all eight FR gates remain open.
 allocation **or normal-effect** fence, not allocation-only. Cross-job source
 fencing is limited to uncertain claim device/inode identities and exact private
 claim names. Local source pathname reuse is immediate for different objects;
-for NFS only, hold the job's exact recorded source pathnames until the qualified
-old-operation settlement witness, then lift that temporary path fence without
-waiting for object resolution/history clear. It is not a permanent blocklist. The
+for NFS only, derive an exact source-path hold from any unresolved source-effect
+fact lacking qualified release, including before quarantine. Quarantine preserves
+the facts/hold. Qualified old-operation settlement can release the covered old
+facts without waiting for object resolution/history clear. It is not a permanent blocklist. The
 companion's kind table and crash cells define the preserved evidence and quota
 release; no existing normal-effect custody check is waived.
 
@@ -276,7 +277,9 @@ by this design PR.
 | `job_quarantines` | One marker per job, with originating quarantine operation FK, snapshot/scope digests, state `Fenced` or `Resolved`, and optional resolution operation FK. Both states stay excluded from admission/history quotas until eligible history clear. Authoritative journal and normal facts remain intact, including normal-effect-only jobs with no allocation rows. See companion for invariants and indexes. |
 | `quarantine_work_cancellations` | Job key with a deferred FK to its quarantine marker, the same operation/audit reference, typed eligible-fence/work-stop reason, effective actor and time. Insert only with committed-job quarantine in the same transaction after its fence preview/confirmation; no independently committed stop or standalone command. Never reclassifies Committed status. Actors check quarantine independently of recording cancellation; clear removes this row with eligible history. |
 | `quarantine_claim_fences` | Validated indexed projection of the originating uncertainty snapshot: only known uncertain claim device/inode identities and exact private claim names from unresolved claim facts. This identity projection has no producer pathname/prefix keys; the distinct temporary NFS path set is below. Retain through Resolved until clear; do not populate it with every known source object merely because another effect is uncertain. |
-| `quarantine_source_paths` | NFS source only: job/source-scope and each exact canonical recorded source path form the key; original path/request-set digests and nullable `released_by_operation` audit FK. Create the complete held set with quarantine. Qualified settlement audit and all release references commit together. No prefixes, independent boolean expiry or local-source entries. Validate proof coverage; clear removes the settled set with the job/audits. |
+| `unresolved_nfs_source_effects` / `source_path_holds` | Derived views/shared queries over original unresolved claim intents/allocations, source-cleanup and source-deletion facts, mapped to exact recorded source paths. Subtract only validated, fact-bound qualified release coverage. No quarantine prerequisite, stored held bit or write at uncertainty/fence time; pre-existing unresolved facts participate immediately. |
+| `source_path_releases` | Immutable `settle_paths` audit reference, originating job/scope, typed source-effect key/digest/epoch and complete covered source-path/request set. Qualified audit and coverage insert atomically; a new/uncovered fact or another job's fact is never suppressed. Releasing frozen quarantined work changes no original phase or quota; eligible clear removes coverage with resolved history. |
+| `reservations` / `active_source_reservations` | Preserve existing per-job/file reservation facts under a job/file key, with original root/path fields indexed. Separate active path permits retain the current unique root/path key and reference those facts. Quarantine atomically releases only its active permits, never the preserved facts. The derived NFS hold remains independent and still blocks while an unresolved source effect lacks release. See companion for guarded schema-20 rekey/migration and invariant tests. |
 
 Use canonical bounded codecs for request and proof; reject unknown versions,
 fields, phases, duplicate/missing slots, mixed jobs/instances, forged digests,

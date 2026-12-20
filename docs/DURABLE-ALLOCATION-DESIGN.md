@@ -268,8 +268,9 @@ Further user answers on 2026-12-19 extend quarantine to any valid unprovable
 normal-effect fence as well as allocations, while preserving all original
 custody checks. Cross-job source fences cover only uncertain claim device/inode
 identities and exact private claim names. The user's NFS refinement on the same
-date additionally holds only the exact recorded NFS source paths until a
-qualified old-operation settlement witness, then releases those paths; local
+date additionally holds exact NFS source paths derived from unresolved source
+effects, even before quarantine, unless a qualified old-operation release covers
+them; quarantine preserves those facts. Local
 pathname reuse is immediate under normal checks. This is not a permanent
 blocklist. The companion defines the witness, each eligible kind and its cells.
 

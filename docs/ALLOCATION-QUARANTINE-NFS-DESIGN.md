@@ -8,9 +8,11 @@ The user's further answers on that date narrow the cross-job source fence to
 uncertain claim-object identities/private names, accept reuse of source path
 names, and extend quarantine to **any valid unprovable custody/effect fence**,
 including normal publication/cleanup uncertainty without allocation rows.
-**NFS refinement, user decision 2026-12-19:** additionally hold the quarantined
-job's exact recorded NFS source pathnames until a qualified settlement witness
-closes the old remote operations, then lift only that temporary pathname fence.
+**NFS refinement, user decision 2026-12-19:** hold exact recorded NFS source
+pathnames while their source-path effects remain unresolved and lack a qualified
+release, **whether or not the old job is quarantined**. Derive this protection
+from the effect facts; quarantine preserves it rather than creating it. A
+qualified settlement witness closes the old operations and can release the hold.
 Local source filesystems permit pathname reuse immediately under normal checks.
 No command, profile, schema or operational change is implemented here. No NAS has
 supplied evidence for this proof. Production NFS remains disabled.
@@ -21,9 +23,9 @@ supplied evidence for this proof. Production NFS remains disabled.
   Local evidenced retirement removes only the reviewed journal facts. Quarantine
   needs no absence proof and covers allocation or normal-effect uncertainty,
   including NFS, but leaves
-  all custody/fence facts present. It also installs the temporary NFS source-path
-  fence; only 5b's qualified witness may release it. Local paths have no such
-  hold. Neither action deletes/adopts/resumes anything.
+  all custody/fence facts present. The derived NFS source-path hold already
+  applies before quarantine; 5a must enforce it. Local paths have no such hold.
+  5b supplies qualified release without requiring an absence claim. Neither action deletes/adopts/resumes anything.
 - **R04-5b: NFS proof**, implemented only after the lab-NAS method below is
   qualified and reviewed. Qualification uses a disposable probe/fault fixture
   before adding an accepted provider to the service. Until then a service NFS
@@ -185,15 +187,40 @@ or hard-linking does not evade that fence. No source-directory/root/prefix fence
 or quarantine-specific destination-wide admission fence is added. Existing
 ownership, link-count, alias and no-clobber checks remain.
 
-For **NFS source filesystems only**, also fence **each exact recorded source
-pathname** of the quarantined job while its old remote operations lack a
-qualified settlement witness. The set is the original canonical source-root/
-relative-directory/file paths under the stored binding/export authority, not
-siblings, prefixes or a newly scanned directory. It blocks even a different
-inode at that exact path until settlement; unrelated names remain eligible.
-Record it with the quarantine transaction. Classify the source from its original
-validated filesystem/binding metadata, never a caller assertion or current leaf
-lookup. A local source with an NFS destination gets no NFS source-path hold.
+For **NFS source filesystems only**, an exact recorded source pathname is held
+while **any job** has an unresolved source-path effect on it with no qualified
+release covering that exact fact/operation. This includes an old job already
+fenced by R04-4 **before any quarantine preview or transaction**. The set is the
+original canonical source-root/relative-directory/file paths under stored binding/
+export authority, not siblings/prefixes or a scanned directory. A different inode
+at the same held path still refuses; unrelated names remain eligible. Classify
+NFS from original validated filesystem/binding metadata, not a caller assertion
+or current leaf lookup. Local source/NFS destination alone adds no path hold.
+
+Derive `unresolved_nfs_source_effects` from the original durable facts:
+
+| Source-path fact | Hold interval and provenance |
+| --- | --- |
+| Normal claim intent `done=0` | From intent COMMIT, before link/unlink dispatch, through a positively completed normal claim or a qualified release. Include its exact source name/identity and original scope. |
+| Unresolved claim allocation | Claim-kind O1 Prepared/Receipted/Retiring, or any supported grouped claim form; use its recorded source name, not merely its private allocation name. Atomic attachment transfers protection to the normal `done=0` intent without a gap. |
+| Uncertain source cleanup | Intent/pending removal or a Failed result without positive outcome/no-effect proof; map the original claim/file key back to its recorded source name. Do not treat an error string alone as settled. |
+| Uncertain retained-source deletion | The authorized source-deletion intent/target/pass while its result is pending or unprovable; include the recorded source name. Destination-only deletion/publication does not invent a source hold. |
+
+Use shared typed uncertainty predicates and original row/assignment/receipt
+keys, not `job_quarantines`, a ReviewRequired diagnostic, or a later worker-death
+notification. Existing pre-effect intent COMMITs start the hold; **no new state
+write is needed when the operation becomes uncertain or fencing is reported**.
+A job with only destination uncertainty and no unresolved source-path fact adds
+no NFS source-name hold merely by being quarantined.
+
+Admission and source-effect authorization must check this derived set in their
+serialized owner transactions. Check a new UUID before inserting its job or
+reservations; recheck at claim preparation/redispatch before issuing effects.
+Intent creation and its hold become visible atomically, closing the check/dispatch
+race. Existing owned continuation/reconciliation still requires the exact normal
+intent/custody checks; this is not a blind same-job exemption. Preserve established
+202 replay without starting new effects. One covering release for job A never
+suppresses job B's unresolved fact at the same path, or a new attempt/fact.
 
 **This is not a permanent blocklist.** The qualified witness defined with 5b
 below permits an explicit atomic release of the pathname set **before object
@@ -202,8 +229,10 @@ new object at the same pathname is accepted under ordinary checks; the old
 claim-object/private-name fence and old-job effect prohibition remain. Release
 neither proves absence nor resumes/reconciles the old job. Timeout, elapsed time,
 process exit, an operator assertion or quota release cannot lift it. No witness
-is qualified today, so 5a installs/retains the NFS hold and 5b supplies its
-release method only after lab-NAS qualification.
+is qualified today, so 5a enforces the derived hold and 5b supplies qualified
+release only after lab-NAS qualification. Ordinary positive completion may also
+end a fact's unresolved status under its existing protocol; quarantine itself
+never completes a fact.
 
 **Accepted fail-closed availability cost:** device/inode identifiers can be
 reused. An unrelated object that reuses a fenced device/inode can therefore be
@@ -211,6 +240,66 @@ refused until eligible history clear removes that fence. Do not auto-expire the
 fence, infer a new owner from a pathname/timestamp, or weaken its identity match
 to avoid this false positive. This identity-reuse cost is separate from the
 NFS-only pathname hold, whose lifetime ends with the qualified settlement proof.
+
+### Preserved reservations versus active path permits
+
+The current schema keys `reservations` by `(source_root_id, source_relative_path)`.
+Keeping that unique key unchanged would reject approved local pathname reuse
+for a different object even after quarantine. In proposed schema 20, preserve
+the **same reservation facts** under `(job_id, file_index)` with root/path indexes,
+and move exclusive active-path arbitration into `active_source_reservations`,
+keyed uniquely by `(source_root_id, source_relative_path)` and FK-linked to the
+preserved job/file reservation. Admission inserts both atomically. All ordinary
+non-quarantined path exclusivity and source-custody checks remain.
+
+Quarantine releases only that job's **active permits** in its owner transaction;
+it does not delete/reconstruct the preserved reservation rows, change their
+per-job counts, or hide an unfinished job from retry discovery. Normal completed
+claim/history-clear transactions remove facts and linked permits atomically as
+before. The independent derived NFS hold still refuses conflicting admission,
+even if quarantine already removed an active permit. Never use lack of an active
+permit, a quarantine marker or a zero quota count as proof of remote settlement.
+
+Guarded migration copies all schema-19 reservation fields unchanged into the
+rekeyed facts and creates their active permits (the old unique key guarantees
+no initial conflict); old binaries refuse schema 20. Validators enforce complete
+per-job/file facts, correct active-permit ownership and uniqueness, no active
+permit for quarantined jobs, and the existing unfinished-claim/reservation-count
+invariant. Tests cover rollback, lost replies, restart, ordinary competing jobs,
+local reused paths with two preserved job ledgers, and NFS refusal before/after
+quarantine. Do not silently drop reservation safety to implement pathname reuse.
+
+### Producer response for held-path admission
+
+After ordinary request validation and established-replay handling, a **new UUID**
+whose source path is held gets **HTTP 409 Conflict**, existing code
+`recording_blocked`, **`retryable:false`**, `retry_after_seconds:null` and no
+Retry-After header. Use the existing producer error envelope, for example:
+
+```json
+{
+  "recording_id": "11111111-1111-4111-8111-111111111111",
+  "error": "recording_blocked",
+  "retryable": false,
+  "retry_after_seconds": null,
+  "source_paths_released": false
+}
+```
+
+The ID is the incoming UUID, not the blocking job's ID. Omit `job_id` and
+`accepted`; disclose no blocking path, inode or private job identity. No new job,
+reservation, acceptance receipt or source effect is created on this admission
+refusal. `retryable:false` means no automatic timed retry: the custody condition
+needs normal proven resolution or qualified operator settlement. It does not
+invalidate the UUID; the producer may resubmit that same new UUID after the hold
+clears. A refusal is not a NAS lock: the producer must honor unreleased-path
+custody and must not write/reuse held names contrary to the protocol; this
+response cannot physically protect an independently overwritten name from an
+already pending old RPC. Never send 202 or permit producer path reuse based on a held request.
+Pin exact status/body/header, no-state-change and later successful resubmission
+in the pre-quarantine and quarantined cells. If a hold appears after an earlier
+admission but before claim dispatch, use the same custody-blocked response with
+no false handoff/released-path success; preserve its already durable job facts.
 
 ### Scope fence and crash-safe transaction
 
@@ -220,13 +309,28 @@ namespace authority and audit provenance. Rebuild/check it against the immutable
 snapshot; never derive it from whatever now occupies an old pathname. A
 publication-only quarantine creates no extra source fence for settled claims.
 The projection survives allocation retirement and Resolved until history clear.
-Keep the separate immutable `quarantine_source_paths` set for NFS source names,
-with a nullable `released_by_operation` reference. A qualified `settle_paths`
-audit and release references commit atomically for the complete original path
-set. Validate its digest, original operation scope/epoch and witness coverage;
-no independently toggled boolean or mutable quota counter is authoritative.
-Admission and claim preparation check exact unreleased path keys independently
-of inode fences, including after restart; stale cached eligibility must recheck.
+Use `unresolved_nfs_source_effects` / `source_path_holds` as **derived views or
+shared queries**, not a stored held-bit table created by quarantine. Index the
+underlying kind/phase/job/file/path keys and target the requested paths; do not
+load typed jobs across all retained history for each admission. Include unresolved
+claim-done, allocation-kind/phase, cleanup-state and source-deletion-state indexes
+and verify the actual query plans. Test 10K×256 settled history, including **zero
+quarantines**: this always-on predicate must not scan every retained claim/job or
+repeat typed reconstruction. Existing valid
+pre-quarantine facts participate immediately after startup/migration. Store only
+qualified `source_path_releases` tied to a `settle_paths` audit, exact origin
+fact/digest/epoch and complete covered path/request set; revalidate that coverage
+in the derived predicate. Missing/stale/partial coverage leaves the hold active.
+The fact, not the quarantine marker or release table alone, determines its hold.
+
+A qualified release may suppress only the frozen old request set: the reviewed
+settlement command requires the old job's durable quarantine/work prohibition,
+so it cannot dispatch a new operation under the released intent. New/different
+facts or attempts are never covered by an older witness. Non-quarantined owned
+recovery keeps its unresolved fact visible until normal positive completion;
+any new authorization publishes its unresolved fact before dispatch. No stale
+witness can mask renewed source mutation. Object/private-name fences are a
+separate predicate and retain their existing lifetime.
 
 All actor predicates must check quarantine **before** continuation: startup
 R04-4, normal-effect startup recovery, claim/timer discovery, allocation prepare/receipt/attach, delivery, admin
@@ -251,8 +355,9 @@ typed fence eligibility, actual worker exclusion and complete job snapshot,
 including every uncertain normal effect. For committed jobs insert the linked
 work-stop record as part of this same transaction. Do not require normal-effect
 settlement. Insert the immutable quarantine audit and member snapshots; insert
-the quarantine marker and, for an NFS source, the unreleased exact-path set;
-record before/after counted
+the quarantine marker and release only its active source-path permits. Do not
+create, remove or activate an NFS path hold here: it is already derived from the
+preserved source-effect facts. Record before/after counted
 jobs/source/destination bytes. **Do not remove or rewrite allocation rows.**
 The marker's visibility, effect exclusion and quota release are atomic. No
 actor may cache permission across that commit. Actual process/worker exclusion
@@ -367,13 +472,14 @@ and after restart, until history clear removes them with the job and audits.
 Unresolved quarantine **blocks history clear**, but holds no counted history
 slot. This is distinct from group-50 forgetting. On successful eligible clear,
 delete the quarantine marker, claim-fence projection, work-cancellation record,
-settled source-path set and all linked resolution audits/member snapshots with
+qualified source-path release records and all linked resolution audits/member snapshots with
 the job, as the user accepted on 2026-12-19. Preserve only identity-free
 sequence high-water marks. Never keep a hidden UUID/path tombstone after clear.
-A held NFS path set cannot be bypassed by clearing history: clear requires valid
-release references for every original path, backed by the qualified settlement
-audit, as well as complete kind-specific resolution, or refuses unchanged.
-Clear performs no implicit settlement or release.
+Unresolved NFS source effects cannot be erased to bypass the hold: clear
+requires complete proof-backed normal resolution and any applicable qualified
+release, or refuses unchanged. It performs no implicit settlement. Successful
+clear forgets only resolved original facts/releases; any other job's unresolved
+fact at the same path still holds it.
 
 | Crash/refusal cell | Required result |
 | --- | --- |
@@ -392,11 +498,13 @@ Clear performs no implicit settlement or release.
 | Same-FS external relocation; uncertain server outcome; NAS offline | Quarantine can preserve uncertainty and release quota without claiming physical space or absence; a live old worker still prevents the command. |
 | Local source path reuse with a different inode; same uncertain inode at a different name; private-claim-name reuse | Accept the new object immediately under ordinary checks; still fence the uncertain device/inode and private claim name. Test before/after restart and Resolved, preserving old/private and new bytes. No local pathname/prefix hold. |
 | NFS source path reuse before settlement, including a different inode; source local but destination NFS | Exact held NFS source names refuse before admission/claim effects; unrelated source names progress. Local source paths remain reusable immediately even with an NFS destination. |
-| Admission/claim eligibility selected before quarantine installs the NFS path set | Owner/dispatch recheck sees the held exact path and refuses the source effect; a cached permit cannot race the new fence. Existing historical 202 replay is still a no-effect replay, not new admission. |
+| NFS source path reuse while the old job is fenced but **not quarantined** | Refuse at new-UUID admission with the defined 409 body; no job/reservation/effect is created for the new request. This applies to `done=0` claim, unresolved claim allocation, uncertain source cleanup and source deletion, including after restart. A delayed old REMOVE cannot be followed by admission into that held window. |
+| Admission/claim eligibility selected before an old source-effect intent COMMIT; crash after COMMIT but before fencing/quarantine | Serialized admission/authorization recheck sees the derived hold as soon as the fact commits; no diagnostic callback or quarantine state is needed. A cached permit cannot bypass it. Historical 202 replay remains a no-effect replay. |
 | NFS source path reuse after qualified release, with job still Fenced or Resolved | Accept a different object under normal checks without waiting for object retirement/history clear. Keep old job stopped and old inode/private-name fences intact. The witness does not claim absence or successful old publication. |
+| Another job or new attempt/fact has an unresolved source effect on the same NFS path | Keep the path held despite qualified release for the first frozen job. Original fact keys/digests and epochs prevent cross-job/stale-witness suppression; normal new intent COMMIT precedes dispatch. |
 | Unqualified, missing/stale/wrong-epoch or partial witness; elapsed timeout or old process exit only | No path release, marker/receipt/phase or quota change. Return a named proof refusal; do not turn settlement uncertainty into absence. |
-| Witness observed but death before owner COMMIT; rollback during release-audit/path-reference writes | All original exact paths remain held after reopen; a fresh apply needs valid guarded witness coverage. No partially released set. |
-| Path release COMMIT succeeds, reply lost, process restarts | Audit and complete release references survive together; audit-first exact replay performs no second release. Reused paths are available under normal checks, while claim-object and old-job effect fences remain. |
+| Witness observed but death before owner COMMIT; rollback during release-audit/coverage writes | Original unresolved facts still derive their holds after reopen; a fresh apply needs valid witness coverage. No partly published suppression of the held set. |
+| Path release COMMIT succeeds, reply lost, process restarts | Audit and complete fact-bound release coverage survive together; audit-first exact replay performs no second release. Suppress only covered old facts; another job/new attempt at the same path still holds it. Claim-object and old-job effect fences remain. |
 | `externally_handled` missing any name/identity proof, renamed receipt scan incomplete or NFS witness unqualified | Refuse resolution/clear; keep every claim-object fence, marker, original fact and quota exclusion unchanged, even if an operator says work is complete. |
 | Inode reuse while Fenced/Resolved, before/after restart and before clear | Matching device/inode remains refused as an accepted availability cost. Only proof-backed eligible history clear removes the fence; no auto-expiry or pathname heuristic. |
 | Partial proved resolution, resolution COMMIT/reply loss | Retire only proved complete units, retain other journal facts, keep job off quota and fenced. Replay doesn't release twice. |
@@ -472,8 +580,9 @@ capable of changing the recorded source names is complete or definitively
 unable to apply later. Cover authorized link/unlink/rename/create/removal work
 and all relevant client/server/session epochs, including delayed accepted
 operations whose reply was lost. A target method may conservatively cover the
-whole old client/export if per-job attribution is unavailable, but releases only
-this job's exact recorded path set. It must prevent a late old operation harming
+whole old client/export if per-job attribution is unavailable, but suppresses only
+the reviewed old facts/path set. The path set is derived from source-effect
+facts, not every file in the job or every quarantined job. It must prevent a late old operation harming
 a newly admitted inode at the reused path, including the supported NAS recovery/
 failover/replay cases. There is no generic sleep, lease expiry or assumed NAS
 barrier API that provides this proof.
@@ -505,15 +614,24 @@ file-mover --settle-quarantine-paths CONFIG --job-id ID --request-id UUID \
   --confirm-review SHA256
 ```
 
-After the standard first audit lookup, a new operation observes the qualified
-witness; the owner rechecks the original job/path/request-set digests under held
-guards. In one transaction insert the typed `old_remote_operations_settled`
-audit (`settle_paths` action) and set release references for **every** original
-NFS source-path row. No partial/subset release, normal receipt/phase mutation,
+After the standard first audit lookup, a new operation requires the old job's
+durable quarantine/work prohibition, then observes the qualified witness. The
+owner rechecks the original job/fact/path/request-set digests under held guards.
+The derived hold already applies to non-quarantined jobs; this command does not
+create it and may not authorize future redispatch from a released old intent.
+In one transaction insert the typed `old_remote_operations_settled`
+audit (`settle_paths` action) and insert qualified release coverage for **every**
+source-effect/path member in the frozen reviewed set. Store fact-bound release
+coverage, not a held-bit change. No partial/subset release, normal receipt/phase
+mutation,
 object adoption or deletion is allowed. Counts remain derived and unchanged.
-Return historical proof on exact replay, or no-longer-tracked/outcome-unknown if
-eligible clear removed it; never reconstruct a path tombstone. Local-source
-jobs have no held set and need no such command or witness for pathname reuse.
+A different/renewed source fact is not covered, even at the same pathname; any
+unresolved fact without its own valid coverage still derives a hold. Return
+historical proof on exact replay, or no-longer-tracked/outcome-unknown if eligible
+clear removed it; never reconstruct a path tombstone. Local-source
+jobs have no such derived hold and need no witness for pathname reuse. This
+command is not needed to make the pre-quarantine hold exist: the original
+unresolved facts already enforce it.
 
 Settlement release does **not** retire allocations, prove an object's absence,
 mark a normal effect successful, change cancellation, or unfreeze the old job.
