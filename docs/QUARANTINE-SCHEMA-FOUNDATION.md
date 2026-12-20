@@ -139,3 +139,49 @@ UnsupportedSchema for older/foreign/future headers. A positive current-schema
 compatibility check precedes each header mutation. Database/no-bootstrap
 invariants and refusal deadlines remain unchanged. Native API reruns of these
 corrections remain coordinator work; compile checks are not execution evidence.
+
+## Qualification migration checkpoint setup (2026-12-20)
+
+At `99324999`, coordinator production CI and two local API runs passed **194/194**;
+store **196**, filesystem **84** and TLS **39** also passed. Qualification instead
+failed the migration CLI crash control at `before_create`, with only the build
+banner before its ten-second timeout. The original 11→12 checkpoint names and
+new `custody_*` names were present; they were not renamed or skipped.
+
+The old wait charged **all fresh-backup setup** to checkpoint arrival, including
+hashing the exact executable in `BackupOutput::finish` before `VERIFIED.json` is
+published. A supplemental native ARM CLI reproduction observed that hash's open
+executable descriptor and advancing offset before the checkpoint; the original
+full matrix eventually timed out at `custody_after_create` after earlier cells
+succeeded. A disposable 400 MiB executable (the same ELF with an inert appended
+suffix) reproduced the reported first-cell symptom: original wait failed
+`before_create` at **10.08 s**, banner only. The revised first-cell control passed
+with that same executable at **32.60 s**. These are worker reproduction results,
+not SLES-artifact qualification; no process sample exists for the coordinator's
+original CI timeout, so its precise blocked instruction is not directly proven.
+
+The test now bounds fresh verified-backup setup separately at **60 seconds**,
+then starts the **unchanged ten-second checkpoint limit**, exactly once, on
+receipt publication. It checks the deadline before accepting a marker, requires
+the complete ready line to match the child PID and selected stage, and refuses a
+checkpoint before the fresh receipt exists. Child-exit failures include captured
+output; timeouts identify backup setup versus checkpoint arrival. Live-owner
+exclusion, SIGKILL, original/committed schema checks, preserved rows and permit
+comparisons and all fourteen crash cells remain required. States still needing
+conversion refuse reuse of an existing backup; a committed schema-20 state must
+succeed only as an explicit `converted:false`, `conversion_required:false` no-op.
+Both paths must preserve the source database, snapshot and VERIFIED.json bytes.
+The previous final-cell assertion incorrectly required that valid no-op to fail.
+No production migration code, executable hashing or custody proof changed.
+
+The native reproduction used an isolated worktree with only two temporary ARM
+`st_nlink` width conversions. Those conversions and the enlarged executable are
+not shipped. Both normal and enlarged-artifact runs use synthetic unavailable
+payload roots and disposable state; they do not qualify NFS or deployment.
+
+The final revised full CLI crash test passed **1/1**, executing all **fourteen**
+cells in **139.50 s** on the supplemental native ARM fixture. Both production and
+nfs-qualification workspace/all-test-target compile checks and Clippy
+`-D warnings` passed at this change; rustfmt and trace checks passed. Exact SLES
+qualification reruns remain coordinator work. The separately reported one-off
+qualification HTTP reset was not attributed or changed by this test-only fix.
