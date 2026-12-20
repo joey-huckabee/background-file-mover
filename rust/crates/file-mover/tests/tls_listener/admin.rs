@@ -147,6 +147,36 @@ impl Admin {
     }
 }
 
+// Keep a colliding candidate bound until its replacement is selected, so the
+// OS cannot hand the same ephemeral port straight back to us.
+fn distinct_admin_listener(
+    producer_port: u16,
+    candidate: std::net::TcpListener,
+) -> std::net::TcpListener {
+    if candidate.local_addr().unwrap().port() != producer_port {
+        return candidate;
+    }
+    let replacement = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_ne!(replacement.local_addr().unwrap().port(), producer_port);
+    drop(candidate);
+    replacement
+}
+
+#[test]
+fn admin_port_selection_rejects_the_stopped_producers_port() {
+    let candidate = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let producer_port = candidate.local_addr().unwrap().port();
+    // Force the exact collision rather than relying on ephemeral-port luck.
+    let selected = distinct_admin_listener(producer_port, candidate);
+    assert_ne!(selected.local_addr().unwrap().port(), producer_port);
+
+    // An already distinct candidate is retained, not needlessly replaced.
+    let candidate = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let expected = candidate.local_addr().unwrap();
+    let retained = distinct_admin_listener(selected.local_addr().unwrap().port(), candidate);
+    assert_eq!(retained.local_addr().unwrap(), expected);
+}
+
 /// Native HTTPS fixture plus a provisioned account and a separate admin listener.
 fn admin_fixture() -> (Fixture, Admin) {
     admin_fixture_with(true)
@@ -175,11 +205,11 @@ fn admin_fixture_with(https: bool) -> (Fixture, Admin) {
             },
         );
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let admin_listener = distinct_admin_listener(
+        f.address.port(),
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
+    let port = admin_listener.local_addr().unwrap().port();
     f.config["admin_ingress"] = json!({
         "bind": format!("127.0.0.1:{port}"),
         "authority": format!("localhost:{port}"),
@@ -189,6 +219,7 @@ fn admin_fixture_with(https: bool) -> (Fixture, Admin) {
         "account_directory": accounts,
     });
     f.save();
+    drop(admin_listener); // Release for the real service; the configured ports differ.
     // No account yet: startup refuses before any listener is ready.
     let refusal = f.refuse();
     assert!(refusal.contains("provisioned admin account"), "{refusal}");
