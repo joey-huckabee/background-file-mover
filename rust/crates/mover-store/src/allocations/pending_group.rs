@@ -162,6 +162,24 @@ impl Store {
     }
 }
 impl StateInspection {
+    /// Diagnostic timing only, never evidence of an effect or authority to retry.
+    /// None means unknown (predecessor intent) or no longer pending/retained.
+    pub fn allocation_problem_started_at(&self, id: i64) -> Result<Option<i64>> {
+        if self.summary.schema_version != SCHEMA_VERSION {
+            return Err(StoreError::UnsupportedSchema);
+        }
+        if id <= 0 {
+            return Err(StoreError::InvalidContext);
+        }
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT started_at FROM allocation_problem_starts WHERE allocation_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
     pub fn pending_allocations(&self, after: i64, limit: u32) -> Result<Vec<PendingAllocation>> {
         if self.summary.schema_version != SCHEMA_VERSION {
             return Err(StoreError::UnsupportedSchema);

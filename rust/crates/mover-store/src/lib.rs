@@ -19,6 +19,7 @@ use std::{
 mod admin_retry;
 pub mod allocations;
 mod cancellations;
+mod custody;
 mod deletions;
 pub mod liveness;
 mod private_leftovers;
@@ -61,7 +62,7 @@ pub use source_ownership::SourceOwnership;
 pub use writer_queue::ClaimTurn;
 
 const APPLICATION_ID: i64 = 0x42464d52;
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -876,8 +877,12 @@ impl Drop for Store {
     }
 }
 
-/// Current schema (19): inactive durable allocation journal foundation.
+/// Current schema (20): preserved reservations and inactive custody foundation.
 fn create_tables(connection: &Connection) -> Result<()> {
+    create_tables_v19(connection)?;
+    custody::create(connection)
+}
+fn create_tables_v19(connection: &Connection) -> Result<()> {
     create_tables_v18(connection)?;
     create_allocation_tables(connection)
 }
@@ -992,7 +997,8 @@ fn validate_schema_for(connection: &Connection, version: i64) -> Result<()> {
         16 => create_tables_v16(&reference)?,
         17 => create_tables_v17(&reference)?,
         18 => create_tables_v18(&reference)?,
-        19 => create_tables(&reference)?,
+        19 => create_tables_v19(&reference)?,
+        20 => create_tables(&reference)?,
         _ => return Err(StoreError::UnsupportedSchema),
     }
     if schema_definitions(connection)? != schema_definitions(&reference)? {
@@ -1064,6 +1070,9 @@ fn validate_contents_with(
     version: i64,
     mut visit: impl FnMut(&Accepted, Option<&ManifestRecord>, &[Option<Transfer>], &str) -> Result<()>,
 ) -> Result<String> {
+    if version >= 20 {
+        custody::validate_foundation(connection)?;
+    }
     #[cfg(test)]
     CONTENT_VALIDATIONS.with(|count| count.set(count.get() + 1));
     #[cfg(test)]
@@ -1405,9 +1414,15 @@ impl Database {
         {
             return Err(StoreError::SourceRootChanged);
         }
+        // Active-permit conflicts keep SourceReserved precedence. The later
+        // NFS derived-hold check follows this check, not the other way around.
         for file in submission.files() {
-            let occupied: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM reservations WHERE source_root_id=?1 AND source_relative_path=?2)",
-                params![context.source_root_id, context.source_name(file)], |r| r.get(0))?;
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_source_reservations \
+                 WHERE source_root_id=?1 AND source_relative_path=?2)",
+                params![context.source_root_id, context.source_name(file)],
+                |r| r.get(0),
+            )?;
             if occupied {
                 return Err(StoreError::SourceReserved);
             }
@@ -1447,6 +1462,10 @@ impl Database {
                 ],
             )?;
         }
+        tx.execute(
+            "INSERT INTO active_source_reservations SELECT * FROM reservations WHERE job_id=?1",
+            [job_id],
+        )?;
         tx.commit()?;
         recording.confirm_acceptance();
         Ok(Accepted {

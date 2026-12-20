@@ -1,0 +1,234 @@
+//! R04-5a foundation: no quarantine/retirement command is enabled yet.
+use super::*;
+
+fn predecessor() -> Fixture {
+    let f = Fixture::new();
+    let store = Store::open(f.db()).unwrap();
+    store
+        .accept(&input("g", "one", "data"), &context())
+        .unwrap();
+    drop(store);
+    Connection::open(f.db())
+        .unwrap()
+        .execute_batch(include_str!("../../tests/fixtures/schema20_to19.sql"))
+        .unwrap();
+    f
+}
+
+#[test]
+fn custody_migration_preserves_rekeyed_facts_and_seeds_exact_active_permits() {
+    let f = predecessor();
+    let before = f.0.join("schema19.sqlite");
+    let state = StateInspection::open(f.db()).unwrap();
+    state.snapshot_into(before.to_str().unwrap()).unwrap();
+    state.verify_snapshot(&before).unwrap();
+    assert!(matches!(
+        Store::open(f.db()),
+        Err(StoreError::MigrationRequired)
+    ));
+    let instance = state.summary().instance_id.clone();
+    let result = state.upgrade_custody(f.db(), |_| Ok(())).unwrap();
+    assert_eq!(result.schema_version, 20);
+    assert_eq!(result.instance_id, instance);
+    let c = Connection::open(f.db()).unwrap();
+    let old = Connection::open(&before).unwrap();
+    inspection::compare_rows(&c, &old, false).unwrap();
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM active_source_reservations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+    let keys = c
+        .prepare(
+            "SELECT name FROM pragma_table_info('reservations') \
+        WHERE pk>0 ORDER BY pk",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(keys, vec!["job_id", "file_index"]);
+    drop(c);
+    let store = Store::open(f.db()).unwrap();
+    assert!(matches!(
+        store.accept(&input("g", "third", "data"), &context()),
+        Err(StoreError::SourceReserved)
+    ));
+}
+
+#[test]
+fn custody_migration_cuts_preserve_original_or_complete_new_state() {
+    for stage in [
+        "before_create",
+        "after_create",
+        "before_commit",
+        "after_commit",
+    ] {
+        let f = predecessor();
+        let c = Connection::open(f.db()).unwrap();
+        let before = retained_table_rows(&c);
+        drop(c);
+        let result = StateInspection::open(f.db())
+            .unwrap()
+            .upgrade_custody(f.db(), |point| {
+                if point == stage {
+                    Err(std::io::Error::other("injected custody migration cut"))
+                } else {
+                    Ok(())
+                }
+            });
+        assert!(
+            matches!(result, Err(StoreError::Io(_))),
+            "{stage}: {result:?}"
+        );
+        let c = Connection::open(f.db()).unwrap();
+        if stage == "after_commit" {
+            assert_eq!(
+                StateInspection::open(f.db())
+                    .unwrap()
+                    .summary()
+                    .schema_version,
+                20
+            );
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM active_source_reservations", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+            assert!(Store::open(f.db()).is_ok());
+        } else {
+            assert_eq!(retained_table_rows(&c), before, "{stage}");
+            assert_eq!(
+                StateInspection::open(f.db())
+                    .unwrap()
+                    .summary()
+                    .schema_version,
+                19
+            );
+        }
+    }
+}
+
+#[test]
+fn custody_foundation_detects_missing_mismatched_or_orphan_active_permits() {
+    for sql in [
+        "DELETE FROM active_source_reservations WHERE file_index=0",
+        "UPDATE active_source_reservations SET source_relative_path='current/wrong' \
+         WHERE file_index=0",
+        "UPDATE active_source_reservations SET job_id=999",
+    ] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        s.accept(&input("g", "one", "data"), &context()).unwrap();
+        drop(s);
+        let c = Connection::open(f.db()).unwrap();
+        c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        c.execute_batch(sql).unwrap();
+        drop(c);
+        assert!(
+            matches!(StateInspection::open(f.db()), Err(StoreError::CorruptState)),
+            "{sql}"
+        );
+        assert!(
+            matches!(Store::open(f.db()), Err(StoreError::CorruptState)),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn custody_backup_verifies_both_rekeyed_facts_and_active_permits() {
+    let f = predecessor();
+    StateInspection::open(f.db())
+        .unwrap()
+        .upgrade_custody(f.db(), |_| Ok(()))
+        .unwrap();
+    let state = StateInspection::open(f.db()).unwrap();
+    let backup = f.0.join("copy.sqlite");
+    state.snapshot_into(backup.to_str().unwrap()).unwrap();
+    state.verify_snapshot(&backup).unwrap();
+    let c = Connection::open(&backup).unwrap();
+    c.execute("DELETE FROM active_source_reservations WHERE job_id=1", [])
+        .unwrap();
+    assert!(matches!(
+        inspection::compare_rows(&state.connection, &c, false),
+        Err(StoreError::CorruptState)
+    ));
+    drop(c);
+    assert!(state.verify_snapshot(&backup).is_err());
+}
+
+#[test]
+fn custody_foundation_refuses_future_facts_or_consumed_sequence_before_writes() {
+    for sql in [
+        "UPDATE custody_resolution_sequence SET next_id=2",
+        "INSERT INTO custody_resolution_audit \
+         VALUES(1,1,'11111111-1111-4111-8111-111111111111',1,'future')",
+        "INSERT INTO custody_resolution_members VALUES(1,0,'allocation:1',1,'future')",
+        "INSERT INTO job_quarantines VALUES(1,1,0,NULL,'future')",
+        "INSERT INTO quarantine_work_cancellations VALUES(1,1,'future')",
+        "INSERT INTO quarantine_claim_fences VALUES(1,'scope','inode:1',0,'1','1',NULL,'future')",
+        "INSERT INTO source_path_releases \
+         VALUES(1,1,'scope','current/data',0,'allocation:1',printf('%064d',1),'future')",
+    ] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        s.accept(&input("g", "one", "data"), &context()).unwrap();
+        drop(s);
+        let c = Connection::open(f.db()).unwrap();
+        c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        c.execute_batch(sql).unwrap();
+        drop(c);
+        let bytes = std::fs::read(f.db()).unwrap();
+        assert!(
+            matches!(Store::open(f.db()), Err(StoreError::UnsupportedSchema)),
+            "{sql}"
+        );
+        assert!(
+            matches!(
+                StateInspection::open(f.db()),
+                Err(StoreError::UnsupportedSchema)
+            ),
+            "{sql}"
+        );
+        assert_eq!(std::fs::read(f.db()).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn custody_migration_refuses_corrupt_predecessor_without_new_tables() {
+    let f = predecessor();
+    let c = Connection::open(f.db()).unwrap();
+    c.execute(
+        "UPDATE reservations SET source_relative_path='current/wrong' \
+         WHERE file_index=0",
+        [],
+    )
+    .unwrap();
+    let before = retained_table_rows(&c);
+    assert!(matches!(
+        StateInspection::open(f.db()),
+        Err(StoreError::CorruptState)
+    ));
+    assert_eq!(retained_table_rows(&c), before);
+    assert_eq!(
+        c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='active_source_reservations'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}

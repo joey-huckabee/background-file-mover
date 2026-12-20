@@ -6114,10 +6114,15 @@ fn offline_history_epoch_helper() {
 #[test]
 fn incompatible_database_refuses_before_bootstrap_for_every_effect_entry_point() {
     let exe = std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap();
-    for case in (1..=18).chain([20, 99, 100, 101]) {
+    let current = mover_store::SCHEMA_VERSION;
+    for case in (1..current).chain([current + 1, 99, 100, 101]) {
         let f = Fixture::uninitialized(300);
         let database = f.root.join("state/jobs.sqlite");
         drop(mover_store::Store::open(&database).unwrap());
+        // Positive control: this is valid current-schema state before changing
+        // the header. The unavailable source below is deliberately not a clean
+        // startup fixture; current state would pass schema checks and hit ENOENT.
+        mover_store::Store::check_compatibility(&database, false).unwrap();
         let mut bytes = std::fs::read(&database).unwrap();
         if case == 100 {
             bytes[68..72].copy_from_slice(&42_u32.to_be_bytes());
@@ -6169,7 +6174,7 @@ fn incompatible_database_refuses_before_bootstrap_for_every_effect_entry_point()
             assert!(
                 log.contains(if case == 101 {
                     "file is not a database"
-                } else if (11..=18).contains(&case) {
+                } else if (11..current).contains(&case) {
                     "MigrationRequired"
                 } else {
                     "UnsupportedSchema"
@@ -6243,7 +6248,7 @@ fn offline_inspection_and_backup_preserve_original_recovery_without_payload_root
     let result = check.wait_with_output().unwrap();
     assert!(result.status.success(), "{result:?}");
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["schema_version"], 19);
+    assert_eq!(report["schema_version"], mover_store::SCHEMA_VERSION);
     assert_eq!(report["retained_jobs"], 1);
     assert_eq!(report["pairing_state"], "RecordedActive");
     let epoch: Value =
@@ -6418,7 +6423,7 @@ fn migration_cli_refuses_live_owner_bad_arguments_and_missing_state_then_validat
         assert!(result.status.success(), "{result:?}");
         let value: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(value["converted"], false);
-        assert_eq!(value["schema_version"], 19);
+        assert_eq!(value["schema_version"], mover_store::SCHEMA_VERSION);
         assert!(!backup.exists());
     }
     for args in [

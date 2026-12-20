@@ -164,8 +164,18 @@ impl StateInspection {
     ) -> Result<InspectionSummary> {
         self.additive_upgrade(path, 18, create_allocation_tables, checkpoint)
     }
+    /// Guarded 19 -> 20: preserve/rekey reservation facts, seed active permits,
+    /// and create empty custody audit/quarantine tables. No custody effect.
+    pub fn upgrade_custody(
+        self,
+        path: impl AsRef<Path>,
+        checkpoint: impl FnMut(&'static str) -> std::io::Result<()>,
+    ) -> Result<InspectionSummary> {
+        self.additive_upgrade(path, 19, custody::create, checkpoint)
+    }
     /// One guarded additive step `from` -> `from + 1` that only creates new,
-    /// empty tables, validating schema, identities, sequence and contents on
+    /// tables (20 also rekeys/seeds equivalent reservation facts), validating
+    /// schema, identities, sequence and contents on
     /// both sides in one immediate transaction.
     fn additive_upgrade(
         self,
@@ -204,6 +214,7 @@ impl StateInspection {
         validate_identities(&tx)?;
         validate_job_sequence(&tx)?;
         validate_contents(&tx, from + 1)?;
+        inspection::compare_rows(&tx, &self.connection, false)?;
         let integrity: String = tx.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         if integrity != "ok" {
             return Err(StoreError::CorruptState);

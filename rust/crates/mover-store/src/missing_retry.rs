@@ -25,10 +25,10 @@ pub(super) fn admissible(tx: &Connection, job_id: i64, now: i64) -> Result<bool>
 // still scan an arbitrarily large settled history in one owner command.
 pub(super) const DISCOVERY_PAGE_JOBS: i64 = 32;
 
-// The reservation PK is (source_root_id, source_relative_path), NOT job_id.
-// Probe the canonical first file through that existing index. Startup proves
-// the ledger is all-files-or-empty, so this is equivalent to EXISTS by job ID
-// without scanning unrelated live reservations or changing the schema.
+// Schema 20 preserves reservation facts under (job_id, file_index). Probe the
+// canonical first file through that key, retaining root/path equality checks.
+// Startup proves the ledger is all-files-or-empty. Quarantine must later skip
+// candidates by marker, never by deleting these reservation facts.
 pub(super) const DISCOVERY_CANDIDATE: &str = "SELECT EXISTS(SELECT 1 FROM jobs j \
      JOIN files f ON f.job_id=j.job_id AND f.file_index=0 \
      JOIN reservations r ON r.source_root_id=j.source_root_id \

@@ -314,6 +314,45 @@ mod tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
+    fn reservation_values(
+        c: &rusqlite::Connection,
+        table: &str,
+    ) -> Vec<Vec<rusqlite::types::Value>> {
+        let sql = format!(
+            "SELECT source_root_id,source_relative_path,job_id,file_index FROM {table} \
+             ORDER BY job_id,file_index"
+        );
+        let mut q = c.prepare(&sql).unwrap();
+        q.query_map([], |r| (0..4).map(|i| r.get(i)).collect())
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+    fn assert_reservations_preserved(
+        current: &rusqlite::Connection,
+        original: &rusqlite::Connection,
+    ) {
+        assert_eq!(
+            reservation_values(current, "reservations"),
+            reservation_values(original, "reservations"),
+            "rekeyed facts changed"
+        );
+        let active_table = |c: &rusqlite::Connection| {
+            let version: i64 = c
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            if version >= 20 {
+                "active_source_reservations"
+            } else {
+                "reservations"
+            }
+        };
+        assert_eq!(
+            reservation_values(current, active_table(current)),
+            reservation_values(original, active_table(original)),
+            "active permits changed"
+        );
+    }
     #[test]
     fn backup_refuses_existing_overlapping_and_replaced_paths() {
         let f = Fixture::new();
@@ -464,7 +503,7 @@ mod tests {
         assert!(result.status.success(), "{result:?}");
         let body: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(body["converted"], true);
-        assert_eq!(body["schema_version"], 19);
+        assert_eq!(body["schema_version"], mover_store::SCHEMA_VERSION);
         assert!(Path::new(&f.path("snapshot/VERIFIED.json")).exists());
         let s = Store::open(f.path("state/jobs.sqlite")).unwrap();
         let job = s.get(7).unwrap().unwrap();
@@ -498,6 +537,10 @@ mod tests {
         // The real CLI must also guard and back up this additive-only entry point.
         std::fs::rename(f.path("snapshot"), f.path("schema-eleven-backup")).unwrap();
         let c = rusqlite::Connection::open(f.path("state/jobs.sqlite")).unwrap();
+        c.execute_batch(include_str!(
+            "../../mover-store/tests/fixtures/schema20_to19.sql"
+        ))
+        .unwrap();
         c.execute_batch(concat!(
             "DROP TABLE allocation_intents; DROP TABLE allocation_sequence;",
             "PRAGMA user_version=18;"
@@ -508,12 +551,12 @@ mod tests {
         assert!(preview.status.success(), "{preview:?}");
         let body: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
         assert_eq!(body["schema_version"], 18);
-        assert_eq!(body["target_schema"], 19);
+        assert_eq!(body["target_schema"], mover_store::SCHEMA_VERSION);
         assert!(!Path::new(&f.path("snapshot")).exists());
         let result = migrate_command(&f, true).output().unwrap();
         assert!(result.status.success(), "{result:?}");
         let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
-        assert_eq!(state.summary().schema_version, 19);
+        assert_eq!(state.summary().schema_version, mover_store::SCHEMA_VERSION);
         // VACUUM INTO produces a DELETE-mode snapshot, not live WAL state.
         // BackupOutput already verified every row before publishing VERIFIED.json.
         // Inspect this evidence read-only; never change its journal mode.
@@ -540,6 +583,8 @@ mod tests {
             .unwrap();
         assert_eq!(state.summary().instance_id, instance);
         assert_eq!(state.summary().retained_jobs, jobs);
+        let current = rusqlite::Connection::open(f.path("state/jobs.sqlite")).unwrap();
+        assert_reservations_preserved(&current, &backup);
     }
     #[test]
     #[ignore = "requires an audited schema-18 predecessor executable"]
@@ -558,7 +603,7 @@ mod tests {
         let migrated = migrate_command(&f, true).output().unwrap();
         assert!(migrated.status.success(), "{migrated:?}");
         let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
-        assert_eq!(state.summary().schema_version, 19);
+        assert_eq!(state.summary().schema_version, mover_store::SCHEMA_VERSION);
         state
             .snapshot_into(&f.path("schema-nineteen.sqlite"))
             .unwrap();
@@ -569,11 +614,46 @@ mod tests {
                 .unwrap();
         assert!(
             !old.status.success(),
-            "schema-18 artifact accepted schema 19"
+            "schema-18 artifact accepted current schema"
         );
         assert!(String::from_utf8_lossy(&old.stderr).contains("UnsupportedSchema"));
         state
             .verify_snapshot(f.path("schema-nineteen.sqlite"))
+            .unwrap();
+    }
+    #[test]
+    #[ignore = "requires an audited schema-19 predecessor executable"]
+    fn schema_nineteen_executable_refuses_twenty_without_state_changes() {
+        if !prerequisites::ready(
+            "backup::tests::schema_nineteen_executable_refuses_twenty_without_state_changes",
+            &[
+                "FILE_MOVER_TEST_EXECUTABLE",
+                "FILE_MOVER_SCHEMA19_EXECUTABLE",
+            ],
+        ) {
+            return;
+        }
+        let f = Fixture::new();
+        migration_fixture(&f);
+        let migrated = migrate_command(&f, true).output().unwrap();
+        assert!(migrated.status.success(), "{migrated:?}");
+        let state = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
+        assert_eq!(state.summary().schema_version, mover_store::SCHEMA_VERSION);
+        state
+            .snapshot_into(&f.path("schema-twenty.sqlite"))
+            .unwrap();
+        let old =
+            std::process::Command::new(std::env::var("FILE_MOVER_SCHEMA19_EXECUTABLE").unwrap())
+                .args(["--check-state", &f.path("config.json")])
+                .output()
+                .unwrap();
+        assert!(
+            !old.status.success(),
+            "schema-19 artifact accepted schema 20"
+        );
+        assert!(String::from_utf8_lossy(&old.stderr).contains("UnsupportedSchema"));
+        state
+            .verify_snapshot(f.path("schema-twenty.sqlite"))
             .unwrap();
     }
     #[test]
@@ -608,7 +688,11 @@ mod tests {
                     .unwrap()
                     .summary()
                     .schema_version,
-                if nfs_qualification_enabled() { 11 } else { 19 }
+                if nfs_qualification_enabled() {
+                    11
+                } else {
+                    mover_store::SCHEMA_VERSION
+                }
             );
             if nfs_qualification_enabled() {
                 assert!(!migrate_command(&f, true).output().unwrap().status.success());
@@ -636,6 +720,10 @@ mod tests {
             "after_validation",
             "before_commit",
             "after_commit",
+            "custody_before_create",
+            "custody_after_create",
+            "custody_before_commit",
+            "custody_after_commit",
         ] {
             let f = Fixture::new();
             migration_fixture(&f);
@@ -647,15 +735,43 @@ mod tests {
                 .env("FILE_MOVER_QUALIFICATION_RENDEZVOUS", f.path("rendezvous"))
                 .spawn()
                 .unwrap();
-            let until = Instant::now() + Duration::from_secs(10);
-            while !Path::new(&f.path("rendezvous/ready")).exists() {
-                if let Some(status) = child.try_wait().unwrap() {
-                    panic!("migration exited before {stage}: {status}");
-                }
-                if Instant::now() > until {
+            // Backup publication includes hashing the exact executable. Do not
+            // charge this size-dependent setup to transaction checkpoint time.
+            let setup_until = Instant::now() + Duration::from_secs(60);
+            let mut checkpoint_until = None;
+            let receipt = f.0.join("snapshot/VERIFIED.json");
+            let ready = f.0.join("rendezvous/ready");
+            let expected = format!("{} {stage}\n", child.id());
+            loop {
+                if Instant::now() > checkpoint_until.unwrap_or(setup_until) {
+                    let phase = if checkpoint_until.is_some() {
+                        "transaction checkpoint (10s after verified backup)"
+                    } else {
+                        "verified backup setup (60s; includes executable hash)"
+                    };
                     let _ = child.kill();
                     let output = child.wait_with_output().unwrap();
-                    panic!("no checkpoint {stage}: {output:?}");
+                    panic!("no checkpoint {stage}; phase={phase}: {output:?}");
+                }
+                if receipt.is_file() && checkpoint_until.is_none() {
+                    checkpoint_until = Some(Instant::now() + Duration::from_secs(10));
+                }
+                match std::fs::read_to_string(&ready) {
+                    Ok(text) if text.ends_with('\n') => {
+                        assert!(
+                            receipt.is_file(),
+                            "{stage}: checkpoint before verified backup"
+                        );
+                        assert_eq!(text, expected, "wrong migration checkpoint");
+                        break;
+                    }
+                    Ok(_) => (), // The marker's single line is still being written.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => panic!("cannot read checkpoint {stage}: {e}"),
+                }
+                if child.try_wait().unwrap().is_some() {
+                    let output = child.wait_with_output().unwrap();
+                    panic!("migration exited before {stage}: {output:?}");
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -666,7 +782,15 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
             let recovered = StateInspection::open(f.path("state/jobs.sqlite")).unwrap();
-            let version = if stage == "after_commit" { 12 } else { 11 };
+            let version = if stage == "custody_after_commit" {
+                20
+            } else if stage.starts_with("custody_") {
+                19
+            } else if stage == "after_commit" {
+                12
+            } else {
+                11
+            };
             assert_eq!(recovered.summary().schema_version, version, "{stage}");
             if version == 11 {
                 recovered
@@ -696,16 +820,36 @@ mod tests {
                     "{stage} {sql}"
                 );
             }
+            assert_reservations_preserved(&current, &original);
             drop(current);
             drop(original);
             drop(recovered);
-            // The same backup directory is never reused: an interrupted 11->12
-            // step needs a fresh backup, and so do the remaining 12->13->14->15->16 steps.
+            // A still-needed conversion must refuse this existing backup.
+            // A committed final step is already current: only a byte-preserving
+            // no-op may succeed, never republish the backup or convert again.
+            let paths = [
+                f.path("state/jobs.sqlite"),
+                f.path("snapshot/state.sqlite"),
+                f.path("snapshot/VERIFIED.json"),
+            ];
+            let before = paths.each_ref().map(|path| std::fs::read(path).unwrap());
             let retry = migrate_command(&f, true).output().unwrap();
-            assert!(
-                !retry.status.success(),
-                "same output cannot be reused: {retry:?}"
-            );
+            if version == mover_store::SCHEMA_VERSION {
+                assert!(retry.status.success(), "current-state no-op: {retry:?}");
+                let body: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+                assert_eq!(body["schema_version"], mover_store::SCHEMA_VERSION);
+                assert_eq!(body["conversion_required"], false);
+                assert_eq!(body["converted"], false);
+                assert_eq!(body["preview"], false);
+            } else {
+                assert!(
+                    !retry.status.success(),
+                    "same output cannot be reused: {retry:?}"
+                );
+            }
+            for (path, bytes) in paths.iter().zip(before) {
+                assert_eq!(std::fs::read(path).unwrap(), bytes, "{stage}: {path}");
+            }
         }
     }
 }

@@ -7,6 +7,17 @@ use crate::allocations::{
 fn checkpoint(_: &'static str) -> std::io::Result<()> {
     Ok(())
 }
+fn problem_start(store: &Store, id: i64) -> i64 {
+    store
+        .call(move |db| {
+            Ok(db.connection.query_row(
+                "SELECT started_at FROM allocation_problem_starts WHERE allocation_id=?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
 fn object(inode: u64) -> ObjectIdentity {
     ObjectIdentity {
         device: 1,
@@ -391,5 +402,194 @@ fn cold_claim_attachment_distinguishes_rollback_from_applied_acknowledgement_los
         );
         assert_eq!(reopened.claim_intent(3, 0).unwrap().is_some(), applied);
         assert_eq!(reopened.allocation_fenced(3).unwrap(), !applied);
+    }
+}
+
+#[test]
+fn allocation_fencing_preserves_original_problem_and_first_fence() {
+    let (_f, store) = pending_fixture();
+    let record = store
+        .pending_allocation_objects_for_job(3, 0, 64)
+        .unwrap()
+        .remove(0);
+    let began = problem_start(&store, record.id);
+    store
+        .record_problem(
+            3,
+            ProblemStage::Delivery,
+            "staging_allocation_sync errno=5",
+            Some(0),
+            began,
+        )
+        .unwrap();
+    let original = store.status(3).unwrap().unwrap().problem.unwrap();
+    store
+        .mark_allocation_fence(&record, "receipt observation uncertain", began + 1)
+        .unwrap();
+    store
+        .mark_pending_allocation_fence(
+            &crate::allocations::PendingAllocation::Object(Box::new(record)),
+            "second inspection uncertain",
+            began + 2,
+        )
+        .unwrap();
+    assert_eq!(store.status(3).unwrap().unwrap().problem, Some(original));
+    assert!(store.allocation_fenced(3).unwrap());
+    let first = store
+        .pending_allocation_objects_for_job(2, 0, 64)
+        .unwrap()
+        .remove(0);
+    store
+        .mark_allocation_fence(&first, "first unknown create", 40)
+        .unwrap();
+    let original = store.status(2).unwrap().unwrap().problem.unwrap();
+    store
+        .mark_allocation_fence(&first, "later generic fence", 50)
+        .unwrap();
+    assert_eq!(store.status(2).unwrap().unwrap().problem, Some(original));
+    assert!(store.allocation_fenced(2).unwrap());
+}
+
+#[test]
+fn allocation_fencing_replaces_stale_or_unknown_problems_but_keeps_associated_errors() {
+    for (known, offset, allocation_fence, keep) in [
+        (true, -1, false, false),
+        (true, 0, false, true),
+        (true, 1, false, true),
+        (false, 1, false, false),
+        (true, -1, true, true),
+        (false, -1, true, true),
+    ] {
+        let (f, store) = pending_fixture();
+        let record = store
+            .pending_allocation_objects_for_job(3, 0, 64)
+            .unwrap()
+            .remove(0);
+        let began = problem_start(&store, record.id);
+        if !known {
+            let id = record.id;
+            store
+                .call(move |db| {
+                    db.connection.execute(
+                        "DELETE FROM allocation_problem_starts WHERE allocation_id=?1",
+                        [id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let diagnostic = if allocation_fence {
+            "allocation 1: previous fence; preserve objects"
+        } else {
+            "retention_capacity errno=28"
+        };
+        store
+            .record_problem(
+                3,
+                ProblemStage::Delivery,
+                diagnostic,
+                Some(0),
+                began + offset,
+            )
+            .unwrap();
+        let previous = store.status(3).unwrap().unwrap().problem.unwrap();
+        store
+            .mark_pending_allocation_fence(
+                &crate::allocations::PendingAllocation::Object(Box::new(record.clone())),
+                "observation uncertain",
+                began + 10,
+            )
+            .unwrap();
+        let actual = store.status(3).unwrap().unwrap().problem.unwrap();
+        if keep {
+            assert_eq!(actual, previous);
+        } else {
+            assert_eq!(actual.stage, ProblemStage::Claim);
+            assert_eq!(actual.recorded_at, began + 10);
+            assert_eq!(
+                actual.diagnostic,
+                format!(
+                    "allocation {}: observation uncertain; preserve objects",
+                    record.id
+                )
+            );
+        }
+        assert!(store.allocation_fenced(3).unwrap());
+        drop(store);
+        let reopened = Store::open(f.db()).unwrap();
+        assert_eq!(reopened.status(3).unwrap().unwrap().problem, Some(actual));
+        assert!(matches!(
+            reopened.get_for_effect(3),
+            Err(StoreError::AllocationRecoveryRequired)
+        ));
+    }
+}
+
+#[test]
+fn allocation_problem_timing_is_pending_only_and_backup_verified() {
+    let (f, store) = pending_fixture();
+    store
+        .call(|db| {
+            assert_eq!(
+                db.connection.query_row(
+                    "SELECT count(*) FROM allocation_problem_starts",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                3
+            );
+            assert_eq!(
+                db.connection.query_row(
+                    "SELECT count(*) FROM allocation_problem_starts s JOIN allocation_intents a \
+             USING(allocation_id) WHERE a.phase=2",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let state = StateInspection::open(f.db()).unwrap();
+    assert_eq!(state.allocation_problem_started_at(1).unwrap(), None);
+    assert!(state.allocation_problem_started_at(3).unwrap().is_some());
+    assert!(matches!(
+        state.allocation_problem_started_at(0),
+        Err(StoreError::InvalidContext)
+    ));
+    let snapshot = f.0.join("timing.sqlite");
+    state.snapshot_into(snapshot.to_str().unwrap()).unwrap();
+    state.verify_snapshot(&snapshot).unwrap();
+    let c = Connection::open(&snapshot).unwrap();
+    c.execute("UPDATE allocation_problem_starts SET started_at=0", [])
+        .unwrap();
+    drop(c);
+    assert!(state.verify_snapshot(&snapshot).is_err());
+}
+
+#[test]
+fn allocation_problem_timing_corruption_refuses_before_effects() {
+    for sql in [
+        "UPDATE allocation_problem_starts SET allocation_id=999 WHERE allocation_id=3",
+        "UPDATE allocation_problem_starts SET started_at=-1 WHERE allocation_id=3",
+        "UPDATE allocation_problem_starts SET started_at='invalid' WHERE allocation_id=3",
+        "INSERT INTO allocation_problem_starts VALUES(1,0)",
+    ] {
+        let (f, store) = pending_fixture();
+        drop(store);
+        let c = Connection::open(f.db()).unwrap();
+        c.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;")
+            .unwrap();
+        c.execute_batch(sql).unwrap();
+        drop(c);
+        assert!(
+            matches!(Store::open(f.db()), Err(StoreError::CorruptState)),
+            "{sql}"
+        );
+        assert!(
+            matches!(StateInspection::open(f.db()), Err(StoreError::CorruptState)),
+            "{sql}"
+        );
     }
 }

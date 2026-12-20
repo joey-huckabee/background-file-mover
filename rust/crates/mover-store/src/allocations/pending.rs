@@ -429,12 +429,18 @@ pub(super) fn mark_fence_in(
     } else {
         "delivery"
     };
+    // Keep an earlier allocation fence or an error no older than this intent.
+    // An unrelated stale problem must not hide the new fence. Missing timing
+    // cannot establish association. This changes no authoritative effect gate.
     tx.execute(
         "INSERT INTO job_problems VALUES(?1,?2,?3,?4,?5) \
-                 ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,\
-                 diagnostic=excluded.diagnostic,file_index=excluded.file_index,\
-                 recorded_at=excluded.recorded_at",
-        params![job, stage, diagnostic, file, now],
+         ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage, \
+         diagnostic=excluded.diagnostic,file_index=excluded.file_index, \
+         recorded_at=excluded.recorded_at \
+         WHERE substr(job_problems.diagnostic,1,11)!='allocation ' \
+         AND NOT coalesce(job_problems.recorded_at >= \
+         (SELECT started_at FROM allocation_problem_starts WHERE allocation_id=?6),0)",
+        params![job, stage, diagnostic, file, now, id],
     )?;
     tx.execute(
         "INSERT INTO delivery_failures VALUES(?1,3,?2,'delivery_requires_review') \

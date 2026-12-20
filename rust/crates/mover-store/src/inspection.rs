@@ -156,7 +156,7 @@ pub(super) fn compare_rows(
     for (table, order) in [
         ("jobs", "job_id"),
         ("files", "job_id,file_index"),
-        ("reservations", "source_root_id,source_relative_path"),
+        ("reservations", "job_id,file_index"),
         ("claims", "job_id,file_index"),
         ("missing", "job_id,file_index"),
         ("transfers", "job_id,file_index,attempt"),
@@ -198,6 +198,7 @@ pub(super) fn compare_rows(
             }
         }
     }
+    compare_active_permits(source, snapshot)?;
     // Tables added by later additive schemas (13: receipts, 14: problems).
     compare_added_tables(
         source,
@@ -237,7 +238,67 @@ pub(super) fn compare_rows(
             ("allocation_sequence", "singleton"),
             ("allocation_intents", "allocation_id"),
         ],
+    )?;
+    compare_added_tables(
+        source,
+        snapshot,
+        &[
+            ("allocation_problem_starts", "allocation_id"),
+            ("custody_resolution_sequence", "singleton"),
+            ("custody_resolution_audit", "operation_id"),
+            (
+                "custody_resolution_members",
+                "operation_id,fact_kind,fact_key",
+            ),
+            ("job_quarantines", "job_id"),
+            ("quarantine_work_cancellations", "job_id"),
+            ("quarantine_claim_fences", "job_id,source_scope,fence_key"),
+            (
+                "source_path_releases",
+                "operation_id,source_scope,source_path,fact_kind,fact_key",
+            ),
+        ],
     )
+}
+
+// Schema 20's active permits must equal their predecessor's reservation
+// projection. Compare both explicitly; checking the rekeyed facts alone misses
+// a dropped/changed permit during backup or migration.
+fn compare_active_permits(source: &Connection, snapshot: &Connection) -> Result<()> {
+    let query = |c: &Connection| -> Result<String> {
+        let has: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type='table' AND name='active_source_reservations')",
+            [],
+            |r| r.get(0),
+        )?;
+        let table = if has {
+            "active_source_reservations"
+        } else {
+            "reservations"
+        };
+        Ok(format!(
+            "SELECT source_root_id,source_relative_path,job_id,file_index FROM {table} \
+             ORDER BY source_root_id,source_relative_path,job_id,file_index"
+        ))
+    };
+    let mut a = source.prepare(&query(source)?)?;
+    let mut b = snapshot.prepare(&query(snapshot)?)?;
+    let mut ar = a.query([])?;
+    let mut br = b.query([])?;
+    loop {
+        match (ar.next()?, br.next()?) {
+            (None, None) => return Ok(()),
+            (Some(a), Some(b)) => {
+                for col in 0..4 {
+                    if a.get_ref(col)? != b.get_ref(col)? {
+                        return Err(StoreError::CorruptState);
+                    }
+                }
+            }
+            _ => return Err(StoreError::CorruptState),
+        }
+    }
 }
 
 // When both sides have the tables, every typed row must match (backup
@@ -263,15 +324,12 @@ fn compare_added_tables(
     };
     let empty = |c: &Connection| -> Result<bool> {
         for (table, _) in tables {
-            if *table == "allocation_sequence" {
-                let initial: bool = c.query_row(
-                    concat!(
-                        "SELECT count(*)=1 AND coalesce(min(singleton)=1 AND min(next_id)=1,0) ",
-                        "FROM allocation_sequence"
-                    ),
-                    [],
-                    |r| r.get(0),
-                )?;
+            if ["allocation_sequence", "custody_resolution_sequence"].contains(table) {
+                let sql = format!(
+                    "SELECT count(*)=1 AND coalesce(min(singleton)=1 AND min(next_id)=1,0) \
+                     FROM {table}"
+                );
+                let initial: bool = c.query_row(&sql, [], |r| r.get(0))?;
                 if !initial {
                     return Ok(false);
                 }

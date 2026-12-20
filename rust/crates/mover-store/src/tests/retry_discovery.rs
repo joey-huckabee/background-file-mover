@@ -239,7 +239,7 @@ fn one_page_discovery_matches_main_single_owner_round_trip_and_exact_pages_need_
 }
 
 #[test]
-fn reservation_screen_uses_existing_source_path_primary_key_not_a_ledger_scan() {
+fn reservation_screen_uses_job_file_primary_key_not_a_ledger_scan() {
     let f = Fixture::new();
     let s = Store::open(f.db()).unwrap();
     let pending = job(&s, "query-plan");
@@ -256,8 +256,8 @@ fn reservation_screen_uses_existing_source_path_primary_key_not_a_ledger_scan() 
         })
         .unwrap();
     assert!(
-        plan.iter().any(|line| line.contains("SEARCH r")
-            && line.contains("source_root_id=? AND source_relative_path=?")),
+        plan.iter()
+            .any(|line| line.contains("SEARCH r") && line.contains("job_id=? AND file_index=?")),
         "{plan:?}"
     );
     assert!(!plan.iter().any(|line| line.contains("SCAN r")), "{plan:?}");

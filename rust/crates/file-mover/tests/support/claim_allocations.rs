@@ -65,15 +65,17 @@ fn crash(f: &mut Fixture, resume: &Resume) {
 // The old all-daemon refusal is replaced by an authoritative per-job fence.
 // Also prove that the rest of the service can still make a new handoff.
 pub(super) fn start_fenced(f: &mut Fixture) {
+    assert!(f.child.is_none(), "inspect the stopped invocation only");
+    let previous_problem = {
+        let store = mover_store::Store::open_read_only(f.root.join("state/jobs.sqlite")).unwrap();
+        assert!(store.allocation_fenced(1).unwrap());
+        store.status(1).unwrap().unwrap().problem
+    };
     f.start();
     let reviewed = wait_status(f, "1", 30, |v| {
         v["details"]["condition"] == "ReviewRequired"
     });
-    assert!(
-        reviewed["details"]["last_problem"]["diagnostic"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("allocation "))
-    );
+    let problem = &reviewed["details"]["last_problem"];
     f.write("independent", b"unrelated job must progress");
     let reply = f.post(&f.input("independent-fence-control", json!(["independent"])));
     assert_eq!(reply.0, 202);
@@ -89,6 +91,12 @@ pub(super) fn start_fenced(f: &mut Fixture) {
     }
     f.stop();
     let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    let current_problem = store.status(1).unwrap().unwrap().problem;
+    let pending = store.pending_allocations_for_job(1, 0, 64).unwrap();
+    assert!(
+        !pending.is_empty() && pending.len() < 64,
+        "complete small fixture page"
+    );
     assert!(store.allocation_fenced(1).unwrap());
     assert!(!store.allocation_fenced(2).unwrap());
     assert!(matches!(
@@ -96,6 +104,49 @@ pub(super) fn start_fenced(f: &mut Fixture) {
         Err(mover_store::StoreError::AllocationRecoveryRequired)
     ));
     assert!(store.get_for_effect(2).unwrap().is_some());
+    drop(store);
+    // Only surviving fenced units count: startup may resolve other units. P1
+    // groups use their first intent's start, matching reconciliation order.
+    let database = mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
+    let preserved = previous_problem.as_ref().filter(|previous| {
+        previous.diagnostic.starts_with("allocation ")
+            || pending.iter().all(|unit| {
+                let began = database
+                    .allocation_problem_started_at(unit.first_id())
+                    .unwrap();
+                began.is_some_and(|at| previous.recorded_at >= at)
+            })
+    });
+    if let Some(previous) = preserved {
+        // Preserve an associated native problem or the first allocation fence,
+        // never an unrelated stale problem. The journal proves the effect gate.
+        assert_eq!(problem["diagnostic"], previous.diagnostic, "{reviewed}");
+        assert_eq!(problem["recorded_at"], previous.recorded_at, "{reviewed}");
+        assert_eq!(
+            problem["file_id"],
+            json!(previous.file_index.map(|index| index.to_string())),
+            "{reviewed}"
+        );
+        let stage = match previous.stage {
+            mover_store::ProblemStage::Claim => "claim",
+            mover_store::ProblemStage::Delivery => "delivery",
+        };
+        assert_eq!(problem["stage"], stage, "{reviewed}");
+    } else {
+        assert!(
+            problem["diagnostic"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("allocation ")),
+            "missing first allocation-fence diagnostic: {reviewed}"
+        );
+    }
+    assert_eq!(
+        problem["diagnostic"],
+        current_problem.as_ref().unwrap().diagnostic
+    );
+    if let Some(previous) = preserved {
+        assert_eq!(current_problem.as_ref(), Some(previous));
+    }
 }
 #[test]
 fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {

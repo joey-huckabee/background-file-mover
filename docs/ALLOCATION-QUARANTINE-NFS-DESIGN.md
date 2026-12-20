@@ -101,7 +101,9 @@ Resolved until successful eligible history clear**; Resolved is not an effect
 permit or a source-path fence.
 Established 202 replay stays an established replay; pre-handoff cancelled retries
 still refuse. Neither can start new effects. Never delete reservations as a
-shortcut: retry discovery's reservation/claim invariant remains intact.
+shortcut: quarantine leaves reservation facts untouched, and retry discovery skips
+quarantined jobs explicitly by their marker; the reservation/claim invariant
+remains intact.
 
 Current admission uses `count(*) FROM jobs`; current retention derives bytes from
 claims/transfers plus pending claim kind 0 phases 0/1/3 and payload kind 2 phases
@@ -253,9 +255,9 @@ preserved job/file reservation. Admission inserts both atomically. All ordinary
 non-quarantined path exclusivity and source-custody checks remain.
 
 Quarantine releases only that job's **active permits** in its owner transaction;
-it does not delete/reconstruct the preserved reservation rows, change their
-per-job counts, or hide an unfinished job from retry discovery. Normal completed
-claim/history-clear transactions remove facts and linked permits atomically as
+it does not delete/reconstruct the preserved reservation rows, or change their
+per-job counts. Retry discovery skips quarantined jobs by the marker, never by
+missing reservations. Normal completed claim/history-clear transactions remove facts and linked permits atomically as
 before. The independent derived NFS hold still refuses conflicting admission,
 even if quarantine already removed an active permit. Never use lack of an active
 permit, a quarantine marker or a zero quota count as proof of remote settlement.
@@ -271,8 +273,11 @@ quarantine. Do not silently drop reservation safety to implement pathname reuse.
 
 ### Producer response for held-path admission
 
-After ordinary request validation and established-replay handling, a **new UUID**
-whose source path is held gets **HTTP 409 Conflict**, existing code
+After ordinary request validation and established-replay handling, check active
+source permits first: a conflict returns **HTTP 409 `source_reserved`**, preserving
+the existing response contract. Only when no active permit conflicts, a **new UUID**
+whose source path has the independent derived NFS hold gets **HTTP 409 Conflict**,
+existing code
 `recording_blocked`, **`retryable:false`**, `retry_after_seconds:null` and no
 Retry-After header. Use the existing producer error envelope, for example:
 

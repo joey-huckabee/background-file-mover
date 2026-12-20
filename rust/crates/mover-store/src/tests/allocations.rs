@@ -200,7 +200,7 @@ fn allocation_legacy_api_stays_unjournaled_and_pending_metadata_is_not_effect_pe
             .unwrap()
             .summary()
             .schema_version,
-        19
+        SCHEMA_VERSION
     );
     let store = Store::open(f.db()).unwrap();
     assert!(store.has_pending_allocations().unwrap());
@@ -325,6 +325,8 @@ fn schema_eighteen(f: &Fixture) {
     ready_job(&store);
     drop(store);
     let c = Connection::open(f.db()).unwrap();
+    c.execute_batch(include_str!("../../tests/fixtures/schema20_to19.sql"))
+        .unwrap();
     c.execute_batch(concat!(
         "DROP TABLE allocation_intents; DROP TABLE allocation_sequence;",
         "PRAGMA user_version=18;"
@@ -382,6 +384,10 @@ fn allocation_migration_preserves_custody_snapshot_and_refuses_normal_old_startu
     // refusal is qualification work; this is not an executed predecessor binary.
     assert!(validate_schema_for(&c, 18).is_err());
     drop(c);
+    StateInspection::open(f.db())
+        .unwrap()
+        .upgrade_custody(f.db(), |_| Ok(()))
+        .unwrap();
     let store = Store::open(f.db()).unwrap();
     assert_eq!(
         store.get(1).unwrap().unwrap().recording.handoff(),
@@ -615,16 +621,15 @@ fn read_startup_allocation_abba_at_ten_thousand_jobs() {
     populate_settled_claim_history(&f, 10_000, 256);
     let c = Connection::open(f.db()).unwrap();
     c.pragma_update(None, "trusted_schema", "OFF").unwrap();
-    let mut current = 19;
-    // Same binary and rows, ABBA order. The schema-18 cases remove only the
-    // empty new tables/indexes, isolating schema effects as well as the hook.
-    for (run, version) in [19, 18, 18, 19].into_iter().enumerate() {
+    let mut current = 20;
+    // Same binary and rows: isolate the reservation/custody schema foundation.
+    for (run, version) in [20, 19, 19, 20].into_iter().enumerate() {
         if version != current {
-            if version == 18 {
-                c.execute_batch("DROP TABLE allocation_intents; DROP TABLE allocation_sequence;")
+            if version == 19 {
+                c.execute_batch(include_str!("../../tests/fixtures/schema20_to19.sql"))
                     .unwrap();
             } else {
-                create_allocation_tables(&c).unwrap();
+                custody::create(&c).unwrap();
             }
             c.pragma_update(None, "user_version", version).unwrap();
             current = version;
@@ -635,7 +640,7 @@ fn read_startup_allocation_abba_at_ten_thousand_jobs() {
         let started = Instant::now();
         validate_job_sequence(&c).unwrap();
         validate_contents(&c, version).unwrap();
-        if version == 19 {
+        if version >= 19 {
             assert!(!crate::allocations::any_pending(&c).unwrap());
         }
         let elapsed = started.elapsed();
