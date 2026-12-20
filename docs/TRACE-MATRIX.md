@@ -285,3 +285,13 @@ with schema inventory, mutation/isolation and job-index controls. Future records
 remain refused; table activation still requires the typed records and complete
 actor guards. This prerequisite must merge first. No trace status, RC closure or
 FR gate changes.
+
+
+## R17: Slice 3 open-path prerequisite (2026-12-20)
+
+#166 merged at `48acb882`. The [opening-refusal follow-up](CUSTODY-SELECTION-REVIEW.md#slice-3-opening-refusal-prerequisite)
+removes repeated compatibility DDL validation and prevents refused writable
+connections from checkpointing committed WAL on close. Pending-WAL byte controls
+and a successful-open checkpoint control supplement the existing refusal tests.
+This is the first small Slice 3 chunk; typed custody records and complete actor
+guards remain ahead of table activation. No trace status, RC or FR gate changes.

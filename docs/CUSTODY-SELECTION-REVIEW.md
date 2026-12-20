@@ -180,3 +180,42 @@ two process-self-exec controls excluded. Two rollback fixtures now install their
 fault triggers after supported-DDL validation and remove them before reopening;
 the rollback and retained-fact assertions remain. Native qualification is pending
 on this follow-up head.
+
+
+## Slice 3 opening-refusal prerequisite
+
+#166 merged on main at `48acb882`. Slice 3 starts with the two reviewed open-path
+corrections, kept as a small prerequisite before the typed normal-effect and
+complete actor-guard changes. `check_compatibility` relies on the exact DDL check
+inside `Database::open` rather than repeating it.
+
+A regression reproduced a refused writable open returning `UnsupportedSchema`
+while its connection close checkpointed committed WAL frames, changing the main
+database bytes. The connection now enables `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`
+before its first database read. Every early return leaves it enabled; only an
+entirely successful open restores normal close-checkpoint behavior. This is a
+connection setting, not a persistent database or DDL change, and uses the existing
+rusqlite/SQLite API. No extra full validation or job sweep is added.
+
+The new control closes the last writer with committed, uncheckpointed schema
+changes, verifies the main database is unchanged and WAL frames exist, and then
+checks refusal and exact main/WAL bytes after StateInspection, compatibility,
+history-maintenance and writable Store opens. No other live writer can hide a
+close checkpoint. A positive control verifies a successful open reads committed
+WAL data, restores close checkpoints and checkpoints on close. Shared-memory
+lock/index sidecars are volatile coordination state and are not claimed byte
+identical. Existing no-WAL refusal and schema-freeze controls remain.
+
+This prerequisite activates no custody records, actor bypass, CLI or proof
+provider. The documented typed registry, quota/fence predicates and complete
+actor guards still precede any table activation. All release gates remain open.
+
+Worker verification (2026-12-20, supplemental): both production and
+nfs-qualification workspace/all-test-target compile and Clippy `-D warnings`
+checks passed with gate SQLite flags; rustfmt and both trace checks passed.
+The x86-64 emulated store suite passed **210 executable tests**, six ignored,
+two process-self-exec controls excluded, including all **12 custody review
+controls**. The pending-WAL control failed on the pre-fix implementation at the
+post-refusal main-file byte comparison; it passes after suppressing close
+checkpoints. Native API/SLES and performance confirmation remain coordinator
+work; no native qualification result is claimed.

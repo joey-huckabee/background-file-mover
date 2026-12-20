@@ -468,7 +468,6 @@ impl Store {
             return Ok(());
         }
         let database = Database::open(path, true)?;
-        validate_schema(&database.connection)?;
         let integrity: String =
             database
                 .connection
@@ -1204,6 +1203,10 @@ impl Database {
             path,
             flags | OpenFlags::SQLITE_OPEN_FULL_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        // A refused writable connection must not checkpoint committed WAL on
+        // close. Set this before the first database read; keep it on every error.
+        let no_close_checkpoint = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        connection.set_db_config(no_close_checkpoint, true)?;
         connection.busy_timeout(Duration::from_millis(250))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let application: i64 =
@@ -1276,6 +1279,9 @@ impl Database {
             [],
             |r| r.get(0),
         )?;
+        // No fallible startup work follows: successful owners keep the normal
+        // close checkpoint behavior, including fresh-state initialization.
+        connection.set_db_config(no_close_checkpoint, false)?;
         Ok(Self {
             path: path.to_owned(),
             connection,
