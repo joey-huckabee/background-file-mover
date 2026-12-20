@@ -312,3 +312,11 @@ protects legacy/additive writable migration connections until COMMIT succeeds;
 pending-WAL refusal/cut and post-COMMIT controls supplement the open-path tests.
 Custody record activation remains gated on typed validators and complete actor
 guards. No trace status, RC closure or FR gate changes.
+
+
+#170 review follow-up: merged main #169 (`2283fcc2`) without rebasing, retained
+both ledger histories, and added single-clear refusal/batch-clear skip guards
+for Fenced/Resolved markers. Admin Quarantined errors explicitly map to a
+non-retryable 409; `job_quarantined` awaits user confirmation, with the existing
+`recording_blocked` code retained pending that decision. Activation and trace/
+release statuses remain unchanged.

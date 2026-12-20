@@ -40,8 +40,9 @@ distinct `StoreError::Quarantined`, with a nonsecret logging code. The producer
 claim-error mapping treats it as 409 `recording_blocked`, non-retryable, matching
 an explicit preserved job fence rather than a temporary storage error.
 
-These entry points now check inside their transaction, before ordinary replay,
-eligibility or mutation:
+These entry points check inside their transaction before mutation or ordinary
+replay. History clear computes eligibility first, then checks the marker before
+acting on that result; the other entry points check before eligibility:
 
 | Entry point | Guarded behavior |
 | --- | --- |
@@ -107,3 +108,20 @@ Admin response mappings explicitly return 409, non-retryable, for Quarantined;
 the proposed `job_quarantined` code awaits user confirmation, so the existing
 `recording_blocked` code remains temporarily. No 503 storage-error fallback is
 used for these refusals. The new code string is not treated as approved.
+
+
+Coordinator native evidence at `83e0cd16`: store 217 passed, fs 84 (87 in
+qualification), TLS 40; startup showed no regression. Production API run 2
+passed 194/194 after run 1's known source-space timing failure. Qualification
+reported four timing failures: background multi-file commitment, parallel
+delivery, sustained sender load and UUID HTTP lost-reply/permutation. Main also
+shows timing failures on this host, but the UUID lost-reply failure is a new
+observation requiring the coordinator's recheck; no cause is attributed or test
+relaxed. No run IDs were supplied for this batch.
+
+Review-follow-up worker verification (supplemental): both-mode workspace/all-test
+compilation and Clippy `-D warnings`, rustfmt and trace checks passed. Final
+x86-64 emulated store: **218 passed**, six ignored, two process-self-exec controls
+excluded. The admin 409 mapping control passed **1/1 in each mode**. These
+results include merged #169 and the history-clear controls; native suites and
+the pending UUID lost-reply recheck remain coordinator work.
