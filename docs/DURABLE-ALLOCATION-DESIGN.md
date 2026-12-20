@@ -259,6 +259,11 @@ approve real-state migration, real-host operations, adoption or deletion.
 The proposed command, transaction, audit lifetime and crash matrix are in
 [R04-5 operator-acknowledged retirement](ALLOCATION-RETIREMENT-DESIGN.md). That
 document is design-only for review; it does not implement the command.
+User decisions 2026-12-19 additionally accept cancellation-first/offline operation
+and audit deletion with eligible history clear. The linked design now separates
+R04-5a local proof plus preserved-fence quarantine from R04-5b final-target NFS
+proof, whose validity and implementation require lab-NAS qualification. Quarantine
+releases quota counting without deletion, adoption, forgetting or resume.
 
 The alternatives and their consequences remain recorded:
 

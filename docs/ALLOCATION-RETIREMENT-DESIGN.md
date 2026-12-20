@@ -8,9 +8,21 @@ This proposes the command, durable audit and crash behavior required before its
 implementation. R04-6 exact-artifact/target qualification remains separate;
 RC-06 and all eight FR gates remain open.
 
-## Recommended boundary
+## Accepted boundary and build order
 
-Provide an **offline, non-root, service-account command**. Acquire the existing
+**User decisions 2026-12-19:** cancellation-first and the offline-only command
+are accepted as designed. Plan for the final NFS NAS target now, with the
+[quarantine and NFS proof companion](ALLOCATION-QUARANTINE-NFS-DESIGN.md).
+R04-5 is not a local-only final deliverable:
+
+1. **R04-5a:** local absence proof plus the explicit quarantine safety valve.
+   Quarantine may preserve an NFS allocation without claiming absence; the NFS
+   proof provider remains disabled. This implementation can start after review.
+2. **R04-5b:** implement the NFS proof provider after the companion's lab-NAS
+   qualification establishes its exact mount/kernel/NAS method. No NFS proof is
+   valid before that evidence exists. R04-6 owns the exact target/cell ledger.
+
+Use an **offline, non-root, service-account command**. Acquire the existing
 InstanceGuard, prove actual old-worker exit, and retain exclusion through helper
 exit, writer completion and SQLite closure. Do not start daemon workers, listeners,
 startup allocation continuation or payload initialization. Use the existing Store
@@ -22,21 +34,22 @@ procedure. The mover never performs that handling: no unlink, rmdir, rename,
 copy, adoption, permission repair or recursive search. An acknowledgement is an
 operator statement, **not** a receipt, absence proof or waiver of custody checks.
 
-Recommend **cancellation-first retirement**: the job must already have a durable
+Accepted **cancellation-first retirement**: the job must already have a durable
 Pending/Cancelled cancellation, with no unfinished normal effect. Acknowledgement
 removes only the selected allocation fence; it does not resume/retry that job.
 Cancellation may settle subsequently under the existing rules. Requiring already
 settled cancellation would deadlock: `settle_cancellations` deliberately refuses
 while unresolved allocation rows exist. The command neither creates cancellation
-nor bypasses its checks. This is a proposed command restriction for review, not a
-change to the approved preserve-files cancellation contract.
+nor bypasses its checks. This accepted restriction preserves the existing
+preserve-files cancellation contract.
 
-Initial apply support is limited to **trustworthy local absence**, under the
-existing allowed filesystem/binding rules. NFS negative lookups, changed scopes,
-unobservable outcomes and unresolved normal custody refuse. Qualification builds
-must not turn NFS absence into a valid proof. A later remote proof requires its
-own reviewed target guarantee and evidence; human acknowledgement alone cannot
-supply it. A fence without such proof remains a documented availability limit.
+R04-5a retirement requires **trustworthy local absence** under the existing
+allowed filesystem/binding rules. NFS absence remains unqualified; changed
+scopes, uncertain visibility and unresolved normal custody refuse retirement.
+The separate **quarantine** action can release the job's admission/history quota
+without deleting its journal or claiming absence. It preserves the fence and
+never resumes the job. R04-5b adds only the qualified NFS method specified in the
+companion; a human statement or a local negative lookup is never that proof.
 
 ## Leftover states handled by R04-5
 
@@ -56,7 +69,13 @@ unresolved dependency-closed set; it does not make an ordinary resolvable set
 eligible. Present objects and uncertain visibility remain refusals, not extra
 retirement states.
 
-## Proposed interface and review identity
+## Proposed retirement interface and review identity
+
+The separate whole-job quarantine interface and accounting rules are defined in
+the companion. The absence checks below apply to **retirement**, not quarantine.
+Both actions share the audit-first replay rule; the command action is part of the
+immutable request digest, so a quarantine acknowledgement cannot replay as a
+retirement or vice versa.
 
 These are proposed syntax examples, not runnable operating instructions:
 
@@ -109,7 +128,7 @@ the selected audit's bounded typed record without requiring its retired rows to
 exist in the live journal.
 
 Compute `request_digest` only from immutable command inputs: command format,
-state instance, request UUID, exact unit-ID selection and supplied confirmation
+action, state instance, request UUID, exact selection and supplied confirmation
 review digest. Preview reports this proposed apply digest using the review it
 just generated. Replay derives it from the immutable apply inputs, without the
 old pending rows or current eligibility.
@@ -175,7 +194,7 @@ same name.
    acknowledgement proves neither destruction nor global inode absence.
 8. Sync the positively held existing namespace/parents/root as required to make
    local absence durable, then recheck binding, pins, modes, names and exclusion.
-   No files are created or removed. Errors, timeout, lost helper reply, NFS,
+   No files are created or removed. Errors, timeout, lost helper reply, unqualified NFS,
    changing observation or uncertain durability leave every row fenced. Hold
    scope custody and the completed proof until the owner transaction completes.
 9. In the writer transaction re-read exact rows, dependencies, cancellation,
@@ -235,9 +254,10 @@ by this design PR.
 
 | Table | Proposed fields and invariants |
 | --- | --- |
-| `allocation_retirement_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
-| `allocation_retirements` | Positive retirement ID; unique canonical request UUID; request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative acknowledgement time; fixed reason `operator_external_resolution`; fixed outcome `retired_after_local_absence`; unit/member counts and before/after source/destination pending-byte charges. No free-form operator message. |
-| `allocation_retirement_members` | Retirement FK; globally unique original allocation ID; unit first/last IDs, slot/count; exact original authorization, descriptor, phase and optional receipt; versioned absence-proof encoding with current root/ancestor/namespace pins, relative scope and sync/recheck result. O1 one member; P1 full contiguous validated group. |
+| `allocation_resolution_sequence` | Singleton and positive `next_id`. Operation IDs advance in the transaction and are never reused, including after history clear. |
+| `allocation_resolution_audit` | Positive operation ID; unique canonical request UUID; action (`retire`, `quarantine`, `resolve_quarantine`); request/review digests and format version; job FK; state instance; effective UID/GID; nonnegative time; typed reason/outcome; unit/member counts and before/after counted jobs/source/destination admission charges. No free-form operator message. Retirement outcomes distinguish qualified local and NFS proofs; quarantine outcome is `quarantined_preserved_unproven`, never an absence outcome. |
+| `allocation_resolution_members` | Operation FK and allocation ID form the key; unit first/last IDs, slot/count; exact original authorization, descriptor, phase and optional receipt; action-specific bounded proof/evidence. O1 one member; P1 complete group. A quarantine snapshot can later appear in a retirement audit; an ID can be retired only once. Quarantine has no absence proof. |
+| `allocation_quarantines` | One marker per job, with originating quarantine operation FK, snapshot/scope digests, state `Fenced` or `Resolved`, and optional resolution operation FK. Both states stay excluded from admission/history quotas until eligible history clear. Authoritative journal and normal facts remain intact. See companion for invariants and indexes. |
 
 Use canonical bounded codecs for request and proof; reject unknown versions,
 fields, phases, duplicate/missing slots, mixed jobs/instances, forged digests,
@@ -249,9 +269,10 @@ lifetime/authorization; it must not pass an old epoch off as a live worker.
 
 One immediate owner transaction inserts header/members, deletes exactly the
 reviewed pending rows and advances the operation sequence. Verify exact affected
-row counts and post-state; rollback preserves all pending rows. At commit no ID
-may appear in both active journal and retirement members. Validate the allocation
-sequence against both live and retained retired IDs; never reset its high-water
+row counts and post-state; rollback preserves all pending rows. A retired ID
+must not remain in the active journal; quarantine snapshots deliberately retain
+the matching active rows until a later evidenced retirement. Validate the
+allocation sequence against live and retained retired IDs; never reset its high-water
 mark when either set is cleared. Normal source/transfer facts and rows in the
 reservation table remain intact, but the deleted allocation rows release derived
 pending admission capacity. A lost acknowledgement is resolved by the first audit
@@ -269,6 +290,10 @@ archiving them in the audit must not keep charging them as pending allocations.
 Normal retained claims/transfers and unrelated allocations keep their charges.
 Record the before/after pending-byte values in the same retirement transaction.
 This is a release of mover admission accounting, not proof of freed disk space.
+Quarantine instead excludes the whole cancelled job from quota accounting while
+retaining these live rows and their custody facts; its separate accounting view
+and exact before/after tests are specified in the companion. Never subtract a
+quarantined job's charges a second time when it is later retired.
 
 **Same-filesystem external relocation is accepted** when the selected managed
 names are reliably absent and all other checks pass: the operator may have moved
@@ -281,12 +306,16 @@ not the mover, handles the external object; it is never adopted or deleted here.
 
 **User accepted 2026-12-19:** delete the retirement audit with job history, as
 specified below. This retention choice is settled; it does not approve the
-still-proposed command or settle cancellation-first/offline and NFS support.
+command implementation. Cancellation-first/offline are also accepted; NFS proof
+validity still requires the companion's lab-NAS evidence.
 
 **Group-50 history clear still forgets all job linkage/results.** Keep this audit
 only while the job is tracked; successful eligible clear deletes its members and
-header in the same clear transaction as the other job facts. Pending uncertainty
-continues to block clear. Do not keep a permanent UUID/job/path tombstone or rebuild
+header in the same clear transaction as the other job facts. Unresolved
+quarantine blocks history clear, while consuming no admission/history quota
+slot; quarantine is not group-50 forgetting. After resolution, eligible clear
+removes the quarantine marker and every linked resolution audit atomically.
+Pending uncertainty continues to block clear. Do not keep a permanent UUID/job/path tombstone or rebuild
 cleared history from this audit. Preserve only identity-free sequence high-water
 marks. A cleared audit cannot supply replay evidence: the audit miss plus missing
 selected units returns `no_longer_tracked_outcome_unknown`, never replay success
@@ -308,7 +337,7 @@ empty-audit startup remains an indexed fast path. Preserve #140/#142 performance
 | --- | --- |
 | Preview only, invalid review, root, corrupt state, active daemon/worker | No retirement/audit/sequence or payload change; actual exclusion is never bypassed. |
 | Operator handled nothing; object still present or renamed claim inode still in namespace | Refuse; preserve object and entire selection. Acknowledgement is insufficient. |
-| NFS negative lookup, replaced scope, cross-device/symlink path, uncertain parent, extra dependency | Refuse, no partial retirement. Test P1 own children without adopting them. |
+| Unqualified NFS lookup, replaced scope, cross-device/symlink path, uncertain parent, extra dependency | Refuse retirement; no partial retirement. The separate quarantine action preserves the facts. Only the companion's qualified 5b provider may supply NFS proof. |
 | Death after absence observation, during sync/recheck or before owner command | Old pending rows remain; new apply requires fresh proof and guards. |
 | Writer before/after audit insert or after any selected delete, before COMMIT | Transaction rollback restores complete O1/P1 groups and audit/sequence pre-state. |
 | COMMIT applied, reply withheld; process death before result | First UUID lookup finds the audit despite missing live units. Compare stored request/review digests, return the recorded fact, and run no preview, eligibility check or child. A differing digest refuses before all of them. |
@@ -342,7 +371,9 @@ empty-audit startup remains an indexed fast path. Preserve #140/#142 performance
   failed fsync, helper death/reply loss, symlink/mount/pin/epoch changes and real
   old-worker exclusion. Plant foreign data and producer-reused names; verify bytes,
   inode/ownership facts and no destructive syscall. Observe actual effect ordering,
-  not only seeded metadata. NFS absence must refuse in qualification as well.
+  not only seeded metadata. In 5a, NFS absence must refuse in qualification as
+  well. In 5b, only the companion's lab-NAS-qualified tuple/method may pass;
+  every other NFS profile remains a refusal.
 - Test preview/no-confirmation as no mutation; invalid/unknown flags and oversized
   selections; root refusal; secret/path-safe diagnostics; bounded audit paging.
   Cancellation/clear/retry cannot skip a fence or reconstruct retired/cleared work.
@@ -359,6 +390,8 @@ empty-audit startup remains an indexed fast path. Preserve #140/#142 performance
 - R04-6 records exact executable/schema/profile/cell evidence. Passing local
   acknowledgement tests alone does not close RC-06, NFS authority or an FR gate.
 
-Implementation follows a reviewed design, in its own PR. No new crates,
+Implementation follows the reviewed R04-5a then R04-5b order above, in separate
+PRs. R04-5b has no valid proof or implementation eligibility before its lab-NAS
+evidence is reviewed. No new crates,
 filesystem repair tool, authenticated HTTP mutation, production operation,
 production NFS/source-deletion enablement or release is added here.
