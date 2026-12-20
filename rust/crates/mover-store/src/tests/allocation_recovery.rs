@@ -393,3 +393,47 @@ fn cold_claim_attachment_distinguishes_rollback_from_applied_acknowledgement_los
         assert_eq!(reopened.allocation_fenced(3).unwrap(), !applied);
     }
 }
+
+#[test]
+fn allocation_fencing_preserves_original_problem_and_first_fence() {
+    let (_f, store) = pending_fixture();
+    let record = store
+        .pending_allocation_objects_for_job(3, 0, 64)
+        .unwrap()
+        .remove(0);
+    store
+        .record_problem(
+            3,
+            ProblemStage::Delivery,
+            "staging_allocation_sync errno=5",
+            Some(0),
+            10,
+        )
+        .unwrap();
+    let original = store.status(3).unwrap().unwrap().problem.unwrap();
+    store
+        .mark_allocation_fence(&record, "receipt observation uncertain", 20)
+        .unwrap();
+    store
+        .mark_pending_allocation_fence(
+            &crate::allocations::PendingAllocation::Object(Box::new(record)),
+            "second inspection uncertain",
+            30,
+        )
+        .unwrap();
+    assert_eq!(store.status(3).unwrap().unwrap().problem, Some(original));
+    assert!(store.allocation_fenced(3).unwrap());
+    let first = store
+        .pending_allocation_objects_for_job(2, 0, 64)
+        .unwrap()
+        .remove(0);
+    store
+        .mark_allocation_fence(&first, "first unknown create", 40)
+        .unwrap();
+    let original = store.status(2).unwrap().unwrap().problem.unwrap();
+    store
+        .mark_allocation_fence(&first, "later generic fence", 50)
+        .unwrap();
+    assert_eq!(store.status(2).unwrap().unwrap().problem, Some(original));
+    assert!(store.allocation_fenced(2).unwrap());
+}

@@ -1,6 +1,12 @@
-# Offline state migration (schema 11–18 to schema 19)
+# Offline state migration (schema 11–19 to schema 20)
 
-**R04-1 update:** schema 19 adds an empty durable-allocation journal and sequence
+**R04-5a foundation update:** schema 20 preserves/rekeys reservation facts, seeds
+exclusive active source permits and creates empty custody tables. The guarded
+command chains through 19 → 20; normal startup refuses predecessor state.
+No quarantine command is enabled by this foundation. See
+[the foundation increment](QUARANTINE-SCHEMA-FOUNDATION.md).
+
+**Historical R04-1 update:** schema 19 adds an empty durable-allocation journal and sequence
 initialized to 1. The existing guarded command chains 11 → … → 18 → 19; preview
 reports `target_schema: 19`. The new checkpoints are `allocations_before_create`,
 `allocations_after_create`, `allocations_before_commit`, `allocations_after_commit`.
@@ -85,7 +91,7 @@ See [increment 115](RUST-INCREMENT-115.md) for actual qualification and limits.
 
    No backup directory or job-data changes are made. Local guard/lifetime
    metadata may be written. Schemas 11 and 12 report conversion_required:true;
-   current schema 19 reports false (13–18 report true). Preview does not prove free capacity,
+   current schema 20 reports false (13–19 report true). Preview does not prove free capacity,
    output-parent permissions or successful writes; apply checks these again.
 5. Apply explicitly, using that same unused directory:
 

@@ -259,3 +259,11 @@ while retaining authority/namespace/local-absence checks. [Controls and limits](
 are authored for coordinator native suites/perf. No L2 count, FR gate or RC-06
 status changes; the interim implementation hold lifts only on validated review
 and merge, and R04-5/6 plus release authorization remain outstanding.
+
+## R17: R04-5a.1 foundation (2026-12-20)
+
+[Custody schema foundation](QUARANTINE-SCHEMA-FOUNDATION.md) adds guarded schema-20
+migration, rekeyed reservation facts, active permits and backup comparisons. Future
+custody records refuse until typed protocols and actor gates ship. Quarantine and
+local-proof commands remain unimplemented; R04-5a/b and R04-6 remain open. This
+increment changes no trace status, RC closure or FR gate.

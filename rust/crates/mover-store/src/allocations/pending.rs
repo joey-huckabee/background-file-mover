@@ -429,11 +429,11 @@ pub(super) fn mark_fence_in(
     } else {
         "delivery"
     };
+    // Generic reconciliation must not erase the original errno/stage detail
+    // or first fence. Pending journal facts remain the authoritative effect gate.
     tx.execute(
         "INSERT INTO job_problems VALUES(?1,?2,?3,?4,?5) \
-                 ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,\
-                 diagnostic=excluded.diagnostic,file_index=excluded.file_index,\
-                 recorded_at=excluded.recorded_at",
+                 ON CONFLICT(job_id) DO NOTHING",
         params![job, stage, diagnostic, file, now],
     )?;
     tx.execute(

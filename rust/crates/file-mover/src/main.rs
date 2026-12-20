@@ -345,13 +345,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             state
         };
+        let state = if state.summary().schema_version == 18 {
+            state
+                .upgrade_allocations(&config.state_database, |stage| {
+                    checkpoint(match stage {
+                        "before_create" => "allocations_before_create",
+                        "after_create" => "allocations_after_create",
+                        "before_commit" => "allocations_before_commit",
+                        _ => "allocations_after_commit",
+                    })
+                })
+                .map_err(failed)?;
+            mover_store::StateInspection::open(&config.state_database)?
+        } else {
+            state
+        };
         let summary = state
-            .upgrade_allocations(&config.state_database, |stage| {
+            .upgrade_custody(&config.state_database, |stage| {
                 checkpoint(match stage {
-                    "before_create" => "allocations_before_create",
-                    "after_create" => "allocations_after_create",
-                    "before_commit" => "allocations_before_commit",
-                    _ => "allocations_after_commit",
+                    "before_create" => "custody_before_create",
+                    "after_create" => "custody_after_create",
+                    "before_commit" => "custody_before_commit",
+                    _ => "custody_after_commit",
                 })
             })
             .map_err(failed)?;
