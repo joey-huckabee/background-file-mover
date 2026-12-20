@@ -255,7 +255,7 @@ preserved job/file reservation. Admission inserts both atomically. All ordinary
 non-quarantined path exclusivity and source-custody checks remain.
 
 Quarantine releases only that job's **active permits** in its owner transaction;
-it does not delete/reconstruct the preserved reservation rows, change their
+it does not delete/reconstruct the preserved reservation rows, or change their
 per-job counts. Retry discovery skips quarantined jobs by the marker, never by
 missing reservations. Normal completed claim/history-clear transactions remove facts and linked permits atomically as
 before. The independent derived NFS hold still refuses conflicting admission,

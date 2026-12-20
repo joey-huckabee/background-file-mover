@@ -31,6 +31,19 @@ pub(super) fn validate_foundation(c: &Connection) -> Result<()> {
     if pending || next != Some(1) {
         return Err(StoreError::UnsupportedSchema);
     }
+    // Missing timing is unknown (legacy/imported intents), never permission to
+    // preserve an unrelated problem. Known rows must describe pending intents.
+    let bad_timing: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM allocation_problem_starts s \
+         LEFT JOIN allocation_intents a USING(allocation_id) \
+         WHERE a.allocation_id IS NULL OR a.phase=2 \
+         OR typeof(s.started_at)!='integer' OR s.started_at<0)",
+        [],
+        |r| r.get(0),
+    )?;
+    if bad_timing {
+        return Err(StoreError::CorruptState);
+    }
     // With no supported quarantine yet, every preserved reservation still has
     // exactly one matching active permit. The extra rows are not extra claims.
     let damaged: bool = c.query_row(

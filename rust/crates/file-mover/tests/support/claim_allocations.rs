@@ -76,9 +76,50 @@ pub(super) fn start_fenced(f: &mut Fixture) {
         v["details"]["condition"] == "ReviewRequired"
     });
     let problem = &reviewed["details"]["last_problem"];
-    if let Some(previous) = &previous_problem {
-        // Reconciliation preserves the operator's original syscall/stage/errno,
-        // not a generic replacement. The pending journal proves the fence.
+    f.write("independent", b"unrelated job must progress");
+    let reply = f.post(&f.input("independent-fence-control", json!(["independent"])));
+    assert_eq!(reply.0, 202);
+    assert_eq!(reply.1["job_id"], "2");
+    wait_status(f, "2", 30, |v| v["source_paths_released"] == true);
+    if f.root
+        .join("destination/.file-mover/destination-binding.json")
+        .exists()
+    {
+        // Do not stop an unrelated delivery midway through a fresh allocation
+        // and accidentally manufacture a second, legitimate pending fence.
+        wait_manifest(f, "2");
+    }
+    f.stop();
+    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+    let current_problem = store.status(1).unwrap().unwrap().problem;
+    let pending = store.pending_allocations_for_job(1, 0, 64).unwrap();
+    assert!(
+        !pending.is_empty() && pending.len() < 64,
+        "complete small fixture page"
+    );
+    assert!(store.allocation_fenced(1).unwrap());
+    assert!(!store.allocation_fenced(2).unwrap());
+    assert!(matches!(
+        store.get_for_effect(1),
+        Err(mover_store::StoreError::AllocationRecoveryRequired)
+    ));
+    assert!(store.get_for_effect(2).unwrap().is_some());
+    drop(store);
+    // Only surviving fenced units count: startup may resolve other units. P1
+    // groups use their first intent's start, matching reconciliation order.
+    let database = mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
+    let preserved = previous_problem.as_ref().filter(|previous| {
+        previous.diagnostic.starts_with("allocation ")
+            || pending.iter().all(|unit| {
+                let began = database
+                    .allocation_problem_started_at(unit.first_id())
+                    .unwrap();
+                began.is_some_and(|at| previous.recorded_at >= at)
+            })
+    });
+    if let Some(previous) = preserved {
+        // Preserve an associated native problem or the first allocation fence,
+        // never an unrelated stale problem. The journal proves the effect gate.
         assert_eq!(problem["diagnostic"], previous.diagnostic, "{reviewed}");
         assert_eq!(problem["recorded_at"], previous.recorded_at, "{reviewed}");
         assert_eq!(
@@ -99,31 +140,13 @@ pub(super) fn start_fenced(f: &mut Fixture) {
             "missing first allocation-fence diagnostic: {reviewed}"
         );
     }
-    f.write("independent", b"unrelated job must progress");
-    let reply = f.post(&f.input("independent-fence-control", json!(["independent"])));
-    assert_eq!(reply.0, 202);
-    assert_eq!(reply.1["job_id"], "2");
-    wait_status(f, "2", 30, |v| v["source_paths_released"] == true);
-    if f.root
-        .join("destination/.file-mover/destination-binding.json")
-        .exists()
-    {
-        // Do not stop an unrelated delivery midway through a fresh allocation
-        // and accidentally manufacture a second, legitimate pending fence.
-        wait_manifest(f, "2");
+    assert_eq!(
+        problem["diagnostic"],
+        current_problem.as_ref().unwrap().diagnostic
+    );
+    if let Some(previous) = preserved {
+        assert_eq!(current_problem.as_ref(), Some(previous));
     }
-    f.stop();
-    let store = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
-    if let Some(previous) = previous_problem {
-        assert_eq!(store.status(1).unwrap().unwrap().problem, Some(previous));
-    }
-    assert!(store.allocation_fenced(1).unwrap());
-    assert!(!store.allocation_fenced(2).unwrap());
-    assert!(matches!(
-        store.get_for_effect(1),
-        Err(mover_store::StoreError::AllocationRecoveryRequired)
-    ));
-    assert!(store.get_for_effect(2).unwrap().is_some());
 }
 #[test]
 fn claim_allocation_crashes_preserve_original_and_fence_uncertain_creation() {

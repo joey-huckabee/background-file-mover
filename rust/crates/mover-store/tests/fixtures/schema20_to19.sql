@@ -1,5 +1,8 @@
 -- Disposable predecessor reconstruction ONLY. Never an operational downgrade.
 PRAGMA foreign_keys=OFF;
+DROP TRIGGER allocation_problem_started;
+DROP TRIGGER allocation_problem_attached;
+DROP TABLE allocation_problem_starts;
 DROP TABLE source_path_releases;
 DROP TABLE quarantine_claim_fences;
 DROP TABLE quarantine_work_cancellations;

@@ -86,3 +86,20 @@ CREATE TABLE source_path_releases (
     PRIMARY KEY(operation_id,source_scope,source_path,fact_kind,fact_key)
 );
 CREATE INDEX source_release_paths ON source_path_releases(source_scope,source_path,job_id);
+
+-- Optional diagnostic timing, not effect authorization. Predecessor rows have
+-- unknown start times. New pending intents are stamped inside their prepare
+-- transaction, and no timing row remains after attach or retirement/deletion.
+CREATE TABLE allocation_problem_starts (
+    allocation_id INTEGER PRIMARY KEY REFERENCES allocation_intents(allocation_id)
+        ON DELETE CASCADE,
+    started_at INTEGER NOT NULL CHECK(typeof(started_at)='integer' AND started_at>=0)
+);
+CREATE TRIGGER allocation_problem_started AFTER INSERT ON allocation_intents
+WHEN NEW.phase!=2 BEGIN
+    INSERT INTO allocation_problem_starts VALUES(NEW.allocation_id,unixepoch());
+END;
+CREATE TRIGGER allocation_problem_attached AFTER UPDATE OF phase ON allocation_intents
+WHEN NEW.phase=2 BEGIN
+    DELETE FROM allocation_problem_starts WHERE allocation_id=NEW.allocation_id;
+END;

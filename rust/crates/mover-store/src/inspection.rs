@@ -243,6 +243,7 @@ pub(super) fn compare_rows(
         source,
         snapshot,
         &[
+            ("allocation_problem_starts", "allocation_id"),
             ("custody_resolution_sequence", "singleton"),
             ("custody_resolution_audit", "operation_id"),
             (

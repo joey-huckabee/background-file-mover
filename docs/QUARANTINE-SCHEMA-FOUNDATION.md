@@ -22,7 +22,7 @@ Quarantine will preserve reservation facts and skip discovery by its marker.
 The empty custody audit, member, quarantine, work-stop, claim-object fence and
 qualified source-path release tables reserve the reviewed schema structure.
 Their record payloads are **not yet supported typed protocols**. This binary
-refuses any nonempty custody table or consumed custody sequence with
+refuses any nonempty future-protocol table listed above or consumed custody sequence with
 `UnsupportedSchema`, before effects. Typed records, eligibility, complete actor
 fences and commands must ship together in later slices; raw SQL insertion cannot
 activate an unguarded quarantine through this foundation. Missing, mismatched or
@@ -38,9 +38,10 @@ full CLI migration crash controls also compare both explicitly, not just the
 old static table list. The disposable reverse SQL under test fixtures only builds
 predecessor controls; it is never an operational downgrade command.
 
-Generic allocation fencing now preserves the first recorded problem rather than
-overwriting its detailed stage/errno with `allocation_recovery_required`. The
-allocation journal remains the authoritative effect gate.
+Generic allocation fencing preserves an existing allocation-fence diagnostic or
+a native problem recorded at/after that intent began. An unrelated stale problem
+is replaced with the allocation-specific diagnostic. The allocation journal
+remains the authoritative effect gate; diagnostic timing grants no permission.
 
 ## Remaining build order
 
@@ -117,7 +118,9 @@ main **17.39 / 17.97 s**, candidate **17.31 / 17.49 s** (no measured regression)
 These component results do not supersede the failed API/CI runs: production and
 qualification both exposed two deterministic API fixture assumptions.
 
-The shared `start_fenced` helper required every restart's `last_problem` to start
+Historical correction at `99324999` (the overbroad preservation rule is narrowed
+in the final-review section below): the shared `start_fenced` helper required
+every restart's `last_problem` to start
 with `allocation `. That contradicts the reviewed preservation rule: if the
 stopped invocation already recorded a native failure, the operator should retain
 its syscall/stage/errno, file and timestamp. Reconciliation is a custody fence,
@@ -185,3 +188,52 @@ nfs-qualification workspace/all-test-target compile checks and Clippy
 `-D warnings` passed at this change; rustfmt and trace checks passed. Exact SLES
 qualification reruns remain coordinator work. The separately reported one-off
 qualification HTTP reset was not attributed or changed by this test-only fix.
+
+
+## Final review: diagnostic association (2026-12-20)
+
+At `51cff68d`, coordinator qualification API passed **195/195 twice**, production
+API **194/194 three times total**, qualification filesystem **87/87**, and CI was
+green. The final review identified that preserving *any* earlier problem could
+leave a stale capacity failure visible after a later allocation became uncertain.
+Those results describe that predecessor, not execution of this final correction.
+
+Reconciliation now retains an existing `allocation ` fence, or a native problem
+whose recorded timestamp is at or after the fenced intent began. Otherwise it
+replaces the stale problem with the allocation-specific fence. Equal timestamps
+are retained as requested. Unknown timing cannot prove association and keeps
+only an existing allocation fence. The problems module header and API fixture
+follow this rule instead of assuming unconditional preservation.
+
+Allocation records previously had no durable start timestamp. The unreleased
+schema-20 foundation now includes optional `allocation_problem_starts` diagnostic
+metadata. An INSERT trigger samples SQLite `unixepoch()` in the existing prepare
+transaction; an attach trigger removes it, and deletion cascades it with the
+intent. P1 groups use their first intent's timestamp. No extra writer command or
+COMMIT is added, and completed history retains no timing rows. Predecessor intents
+have unknown timing; migration does not invent a start time. Known timing rows
+are validated against pending intents and compared in backup verification. The
+read-only inspection accessor reports an optional timestamp, never custody proof.
+Earlier disposable schema-20 fixtures must be recreated: their older DDL is
+refused, not silently upgraded or relabelled. Schema 20 has not been released.
+
+Store controls cover stale, equal/newer, unknown-timing and earlier-fence cases,
+restart persistence, pending-only lifecycle and backup tampering. `start_fenced`
+checks association against the units still fenced after recovery (resolved units
+are excluded), keeps its authoritative effect refusal checks, and compares the
+operator response with the persisted problem. The quarantine design's missing
+"or" before "change their per-job counts" is also corrected.
+
+Worker verification of the final-review correction: both-mode workspace/all-test
+compile checks and Clippy `-D warnings`, rustfmt and both trace checks passed.
+The emulated full store run passed **196/196 executable tests**, with six ignored
+and the same two self-exec controls excluded. The final timing accessor/corruption
+controls then passed **2/2** on the rebuilt binary. These supplemental counts are
+not a native SLES qualification result. Native API/gate and performance reruns
+are needed because this correction changes the unreleased schema-20 DDL and
+allocation prepare/attach bookkeeping; predecessor performance numbers above
+are not new measurements of this correction.
+
+The rebuilt non-CLI filesystem backup subset also passed **4/4**, with its
+predecessor-artifact controls ignored and CLI controls still reserved for native
+artifact runs. No trace status or release gate is closed by these corrections.
