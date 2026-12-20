@@ -6114,10 +6114,15 @@ fn offline_history_epoch_helper() {
 #[test]
 fn incompatible_database_refuses_before_bootstrap_for_every_effect_entry_point() {
     let exe = std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap();
-    for case in (1..=18).chain([20, 99, 100, 101]) {
+    let current = mover_store::SCHEMA_VERSION;
+    for case in (1..current).chain([current + 1, 99, 100, 101]) {
         let f = Fixture::uninitialized(300);
         let database = f.root.join("state/jobs.sqlite");
         drop(mover_store::Store::open(&database).unwrap());
+        // Positive control: this is valid current-schema state before changing
+        // the header. The unavailable source below is deliberately not a clean
+        // startup fixture; current state would pass schema checks and hit ENOENT.
+        mover_store::Store::check_compatibility(&database, false).unwrap();
         let mut bytes = std::fs::read(&database).unwrap();
         if case == 100 {
             bytes[68..72].copy_from_slice(&42_u32.to_be_bytes());
@@ -6169,7 +6174,7 @@ fn incompatible_database_refuses_before_bootstrap_for_every_effect_entry_point()
             assert!(
                 log.contains(if case == 101 {
                     "file is not a database"
-                } else if (11..=18).contains(&case) {
+                } else if (11..current).contains(&case) {
                     "MigrationRequired"
                 } else {
                     "UnsupportedSchema"

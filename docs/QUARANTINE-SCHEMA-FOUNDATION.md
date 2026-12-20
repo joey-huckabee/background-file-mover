@@ -108,3 +108,34 @@ For a same-binary schema-19/20 startup comparison, run:
 cargo test -p mover-store --release read_startup_allocation_abba_at_ten_thousand_jobs -- --ignored --nocapture
 cargo test -p mover-store --release retry_discovery_ten_thousand_settled_jobs_benchmark -- --ignored --nocapture
 ```
+
+## Coordinator results and API fixture corrections
+
+At `59317b7e`, the coordinator reported native store **196/196**, filesystem
+**84/84** and TLS **39/39**. Retry discovery was **549 ms**. Same-host startup:
+main **17.39 / 17.97 s**, candidate **17.31 / 17.49 s** (no measured regression).
+These component results do not supersede the failed API/CI runs: production and
+qualification both exposed two deterministic API fixture assumptions.
+
+The shared `start_fenced` helper required every restart's `last_problem` to start
+with `allocation `. That contradicts the reviewed preservation rule: if the
+stopped invocation already recorded a native failure, the operator should retain
+its syscall/stage/errno, file and timestamp. Reconciliation is a custody fence,
+not a new filesystem failure that should erase that cause. The helper now captures
+the stopped store's problem read-only and requires those exact fields in the live
+operator response and the same typed problem after stopping again. Only a job
+without a prior problem must get the generic `allocation …` diagnostic. Both
+branches still require ReviewRequired and the authoritative allocation effect
+refusal; unrelated jobs must still progress. This changes the test contract
+explicitly, without reverting the preservation behavior or changing product text.
+
+The incompatible-header matrix still labelled version 20 as future. Since 20 is
+now current, it correctly passed compatibility and reached the deliberately
+unavailable source root, producing ENOENT rather than a schema refusal. The
+fixture was not a valid current-service startup scenario. The matrix now uses
+`SCHEMA_VERSION + 1` for future state and every version below the current schema;
+all four effect entry points must report MigrationRequired for **11–19**, and
+UnsupportedSchema for older/foreign/future headers. A positive current-schema
+compatibility check precedes each header mutation. Database/no-bootstrap
+invariants and refusal deadlines remain unchanged. Native API reruns of these
+corrections remain coordinator work; compile checks are not execution evidence.
