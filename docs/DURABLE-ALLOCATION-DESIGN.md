@@ -256,6 +256,23 @@ allocation class. A finite four-class/cut ledger is the implementation acceptanc
 Implementation of this reviewed design is authorized in the six increments below.
 The command/audit/recovery design precedes R04-5 implementation. This does not
 approve real-state migration, real-host operations, adoption or deletion.
+The proposed command, transaction, audit lifetime and crash matrix are in
+[R04-5 operator-acknowledged retirement](ALLOCATION-RETIREMENT-DESIGN.md). That
+document is design-only for review; it does not implement the command.
+User decisions 2026-12-19 additionally accept cancellation-first/offline operation
+and audit deletion with eligible history clear. The linked design now separates
+R04-5a local proof plus preserved-fence quarantine from R04-5b final-target NFS
+proof, whose validity and implementation require lab-NAS qualification. Quarantine
+releases quota counting without deletion, adoption, forgetting or resume.
+Further user answers on 2026-12-19 extend quarantine to any valid unprovable
+normal-effect fence as well as allocations, while preserving all original
+custody checks. Cross-job source fences cover only uncertain claim device/inode
+identities and exact private claim names. The user's NFS refinement on the same
+date additionally holds exact NFS source paths derived from unresolved source
+effects, even before quarantine, unless a qualified old-operation release covers
+them; quarantine preserves those facts. Local
+pathname reuse is immediate under normal checks. This is not a permanent
+blocklist. The companion defines the witness, each eligible kind and its cells.
 
 The alternatives and their consequences remain recorded:
 
