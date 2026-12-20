@@ -32,7 +32,7 @@ impl PendingAllocation {
         }
     }
 }
-fn read(c: &Connection, id: i64) -> Result<PendingAllocation> {
+pub(crate) fn read(c: &Connection, id: i64) -> Result<PendingAllocation> {
     let raw: String = c.query_row(
         "SELECT observation FROM allocation_intents WHERE allocation_id=?1",
         [id],

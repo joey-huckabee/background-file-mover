@@ -2,7 +2,8 @@
 //! diagnostic behind a claim or delivery failure, so an operator can see what to
 //! fix. Informational only: never an effect receipt, retry authorization or
 //! custody fact. New failures replace it; allocation reconciliation preserves an
-//! existing allocation fence or a problem recorded at/after that intent began.
+//! allocation fence still pending for that job, or a native problem recorded
+//! at/after that intent began.
 //! Stale or unassociated problems are replaced. Removed with the job's history.
 use super::*;
 

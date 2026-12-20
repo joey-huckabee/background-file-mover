@@ -267,3 +267,12 @@ migration, rekeyed reservation facts, active permits and backup comparisons. Fut
 custody records refuse until typed protocols and actor gates ship. Quarantine and
 local-proof commands remain unimplemented; R04-5a/b and R04-6 remain open. This
 increment changes no trace status, RC closure or FR gate.
+
+## R17: R04-5a.2a typed selection/review identity (2026-12-20)
+
+[Typed allocation selection](CUSTODY-SELECTION-REVIEW.md) adds a bounded read-only
+O1/P1 snapshot and immutable retirement request codec/digest. It enables no apply
+or quarantine command, accepts no future audit/marker rows and provides no final
+review/absence proof. Remaining actor, eligibility and NFS-hold guards precede
+activation. The #164 resolved-fence diagnostic nit is included. Trace statuses,
+RC closure and all FR gates remain unchanged.

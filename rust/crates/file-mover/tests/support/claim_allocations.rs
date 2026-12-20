@@ -109,13 +109,22 @@ pub(super) fn start_fenced(f: &mut Fixture) {
     // groups use their first intent's start, matching reconciliation order.
     let database = mover_store::StateInspection::open(f.root.join("state/jobs.sqlite")).unwrap();
     let preserved = previous_problem.as_ref().filter(|previous| {
-        previous.diagnostic.starts_with("allocation ")
-            || pending.iter().all(|unit| {
-                let began = database
-                    .allocation_problem_started_at(unit.first_id())
-                    .unwrap();
-                began.is_some_and(|at| previous.recorded_at >= at)
-            })
+        if previous.diagnostic.starts_with("allocation ") {
+            return pending.iter().any(|unit| {
+                (unit.first_id()..=unit.last_id()).any(|id| {
+                    previous
+                        .diagnostic
+                        .starts_with(&format!("allocation {id}: "))
+                        && previous.diagnostic.ends_with("; preserve objects")
+                })
+            });
+        }
+        pending.iter().all(|unit| {
+            let began = database
+                .allocation_problem_started_at(unit.first_id())
+                .unwrap();
+            began.is_some_and(|at| previous.recorded_at >= at)
+        })
     });
     if let Some(previous) = preserved {
         // Preserve an associated native problem or the first allocation fence,

@@ -1,0 +1,112 @@
+# R04-5a.2a: typed allocation selection and request identity
+
+This slice starts from merged #164 (`d0709024`). It implements the read-only
+selection/identity portion of the next
+[build-order step](QUARANTINE-SCHEMA-FOUNDATION.md#remaining-build-order), under the
+approved [retirement](ALLOCATION-RETIREMENT-DESIGN.md) and
+[quarantine/NFS](ALLOCATION-QUARANTINE-NFS-DESIGN.md) designs. It adds no command,
+listener, filesystem observation, audit/quarantine mutation or final review token.
+The existing refusal of nonempty future custody tables stays in force. R04-5a/b,
+R04-6 and every FR gate remain open.
+
+## Shipped library surface
+
+`custody_review::AllocationSelection` validates 1–64 distinct positive first IDs.
+The selection is a set: it sorts IDs canonically but never silently deduplicates.
+`StateInspection::inspect_allocation_selection` uses one read-only SQLite
+transaction. Missing IDs return a bounded `Missing` result before loading units;
+there is no partial success, success inference or tombstone reconstruction.
+A future apply command must first perform its guarded UUID audit lookup, before
+opening full StateInspection or calling this new-operation reader. Only after an
+audit miss may it map missing units to `no_longer_tracked_outcome_unknown`.
+
+Existing O1/P1 decoding, linkage and scope validation are reused. Internal P1
+slots, overlapping selections, Attached rows and mixed jobs refuse. A P1 group
+counts as one selected unit and all of its physical members; the aggregate cap
+is 1024. Only summaries are accumulated (first/last ID, member count, O1 kind or
+P1 encoding, phase and receipt presence); a complete group is decoded at a time.
+The response also exposes the recorded cancellation and Committed state. Those
+are observations, **not an eligibility verdict or absence claim**.
+
+The version-1 `metadata_digest` binds schema, state instance, canonical selection,
+all stored facts for that job (including retained/unselected allocation units),
+and shared source enrollment/ownership. Rows stream in stable key order through
+length/type-framed SHA-256; original bytes are preserved, never normalized or
+returned in the digest. Job predicates use existing indexes. Memory does not grow
+with the number of normal rows. Cost is linear in the selected job's stored
+facts, not all retained jobs; the caller's existing full StateInspection validation
+still has its ordinary startup cost. No new reader runs on daemon startup,
+producer admission or retry-discovery paths.
+
+This digest intentionally is **not the final confirmation review digest**. Current
+configuration/authority, normal-effect eligibility, dependency closure and later
+observation proofs must still be bound by subsequent reviewed layers. No caller
+may use this intermediate digest as apply authority.
+
+`RetirementCommand` contains only immutable apply inputs: canonical request UUID,
+state instance, canonical first-ID set and supplied confirmation-review digest.
+Its bounded `CR1;` length-prefixed codec also binds the literal `retire` action;
+unknown versions/actions, noncanonical framing/numbers/UUIDs, extra fields,
+duplicates and oversize records refuse. Its request digest has a separate
+`custody-retirement-request-v1` domain. Computing/decoding it needs no database,
+old units, current eligibility or new preview. Thus a later audit-first replay
+can compare stored request/review digests even after the old rows were retired.
+These are library types; no stored future audit format is enabled by this slice.
+
+## Remaining reviewer nit from #164
+
+An older `allocation …` problem is now kept only when its canonical named ID is
+still pending **for that job**. The upsert uses a primary-key lookup, not a scan
+of history. A resolved/absent ID, Attached allocation, foreign job or malformed
+marker is replaced even if its timestamp is recent: allocation markers cannot
+fall through to the separate ordinary-error recency rule. A still-pending fence
+or an associated ordinary native error remains preserved. Diagnostics still
+supply no custody authority.
+
+Controls include retirement of an older claim allocation followed by a new
+allocation on the same job, plus Attached, absent and foreign-job names. The API
+fence fixture checks its surviving pending units, not merely an `allocation `
+prefix. Stop/delivery-failure and temporary accept-error findings are reserved for
+the coordinator's separate fix PRs; their product paths are untouched here.
+
+## Build order after this slice
+
+1. This typed selection/snapshot and immutable request identity layer.
+2. Typed normal-effect/audit member registry and shared eligibility predicates;
+   counted-job/pending-row predicates, committed cleanup prohibitions, narrow
+   claim-object fences and derived pre-quarantine NFS source-path holds.
+3. Complete actor guards and typed persisted audit/quarantine validation together.
+   Keep future-record refusal until all actors enforce the marker consistently.
+4. Guarded UUID-first command/replay, cancellation-first preview, supervised local
+   absence proof, retirement/quarantine transactions and their crash/refusal cells.
+5. R04-5a exact-artifact evidence. R04-5b NAS proof and R04-6 remain separate.
+
+No synthetic audit/quarantine record becomes active merely because CR1 decodes.
+
+## Validation commands
+
+From `rust/`, with the usual gate SQLite flags, the coordinator can run:
+
+```sh
+cargo test -p mover-store --lib custody_review
+cargo test -p mover-store --lib allocation_fencing
+cargo test -p mover-store --lib
+cargo test -p file-mover --test api
+cargo test -p file-mover --features nfs-qualification --test api
+```
+
+Both SLES modes and independent review remain required. Tests cover bounded and
+canonical selection/identity, immutable-field changes, SQL-only O1 inspection,
+missing/Attached/mixed-job refusals, P1 indivisibility, unchanged database bytes,
+job-fact versus unrelated-job changes, corrupt-last-row refusal and the resolved
+fence regression. Worker compile/runtime results are recorded after verification;
+they do not replace native exact-artifact qualification.
+
+Worker verification (2026-12-20, supplemental): both production and
+nfs-qualification workspace/all-test-target compile checks and Clippy
+`-D warnings` passed with the gate SQLite flags; rustfmt and both trace checks
+passed. Focused selection/identity tests passed **6/6**, diagnostic tests **3/3**.
+The x86-64 emulated full store suite passed **204 executable tests**, six ignored,
+with two process-self-exec controls excluded because this emulator cannot execute
+their child invocations. Native API/SLES and exact-artifact evidence remain
+coordinator work; no native qualification/performance result is claimed here.
