@@ -276,3 +276,12 @@ or quarantine command, accepts no future audit/marker rows and provides no final
 review/absence proof. Remaining actor, eligibility and NFS-hold guards precede
 activation. The #164 resolved-fence diagnostic nit is included. Trace statuses,
 RC closure and all FR gates remain unchanged.
+
+## R17: Slice 3 digest-coverage prerequisite (2026-12-20)
+
+#165 is merged (`e4a42279`). Its [metadata digest coverage follow-up](CUSTODY-SELECTION-REVIEW.md#slice-3-prerequisite-complete-custody-digest-coverage)
+adds the five job-scoped custody tables and audit members joined by owning job,
+with schema inventory, mutation/isolation and job-index controls. Future records
+remain refused; table activation still requires the typed records and complete
+actor guards. This prerequisite must merge first. No trace status, RC closure or
+FR gate changes.
