@@ -2167,15 +2167,27 @@ fn history_clear_failure_rolls_back_prior_jobs_and_all_dependent_rows() {
     let first = history_job(&s, "rollback-one", 4);
     let second = history_job(&s, "rollback-two", 4);
     drop(s);
-    let c = Connection::open(f.db()).unwrap();
-    c.execute_batch(&format!("CREATE TRIGGER fail_clear BEFORE DELETE ON jobs WHEN OLD.job_id={} BEGIN SELECT RAISE(ABORT,'injected late clear failure'); END;", second.job_id)).unwrap();
-    let before = retained_table_rows(&c);
-    drop(c);
+    let before = retained_table_rows(&Connection::open(f.db()).unwrap());
     let s = Store::open_for_history_clear(f.db()).unwrap();
-    assert!(matches!(
-        s.clear_completed_history(&[first.job_id, second.job_id]),
-        Err(StoreError::Sqlite(_))
-    ));
+    let second_id = second.job_id;
+    // Inject only after supported-DDL validation, on the maintenance owner.
+    s.call(move |db| {
+        db.connection.execute_batch(&format!(
+            "CREATE TRIGGER fail_clear BEFORE DELETE ON jobs WHEN OLD.job_id={second_id} \
+             BEGIN SELECT RAISE(ABORT,'injected late clear failure'); END;"
+        ))?;
+        Ok(())
+    })
+    .unwrap();
+    let error = s
+        .clear_completed_history(&[first.job_id, second.job_id])
+        .expect_err("injected late clear failure");
+    assert!(error.to_string().contains("injected late clear failure"));
+    s.call(|db| {
+        db.connection.execute_batch("DROP TRIGGER fail_clear")?;
+        Ok(())
+    })
+    .unwrap();
     drop(s);
     let s = Store::open(f.db()).unwrap();
     assert!(

@@ -437,3 +437,28 @@ fn custody_review_release_job_filter_uses_a_job_leading_index() {
         "{plan:?}"
     );
 }
+
+#[test]
+fn custody_review_old_schema_twenty_without_release_job_index_refuses_unchanged() {
+    let f = Fixture::new();
+    drop(Store::open(f.db()).unwrap());
+    let c = Connection::open(f.db()).unwrap();
+    c.execute_batch("DROP INDEX source_release_jobs").unwrap();
+    assert_eq!(
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+    drop(c);
+    let before = std::fs::read(f.db()).unwrap();
+    assert!(matches!(
+        Store::open(f.db()),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert_eq!(std::fs::read(f.db()).unwrap(), before);
+    assert!(matches!(
+        StateInspection::open(f.db()),
+        Err(StoreError::UnsupportedSchema)
+    ));
+    assert_eq!(std::fs::read(f.db()).unwrap(), before);
+}

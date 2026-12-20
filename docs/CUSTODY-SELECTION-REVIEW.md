@@ -153,3 +153,30 @@ focused review tests passed **9/9**; the x86-64 emulated store suite passed
 **207 executable tests**, six ignored, with two process-self-exec controls
 excluded because this emulator cannot execute their child invocations. Native
 API/SLES qualification remains coordinator work; these are not native gate results.
+
+
+### Schema-20 DDL freeze
+
+Schema-20 DDL may be amended only before the first run that retains state between
+runs: R04-5b lab-NAS qualification, R04-6 target evidence, or any release candidate.
+All Slice 3 DDL amendments must land before any such persistent lab state exists.
+After that boundary, every DDL change requires schema 21 and a guarded migration;
+recreating disposable fixtures is no longer an upgrade strategy. A regression
+creates a fresh schema-20 database, drops `source_release_jobs`, and requires both
+Store and StateInspection to return `UnsupportedSchema` without changing database
+file bytes, checked separately after each refusal.
+
+The old-layout control exposed that direct `Store::open` previously relied on
+external compatibility/inspection checks for exact DDL. It now invokes the same
+schema validator before writable settings and typed-state reads, so direct opens
+also refuse the missing index. This is a startup refusal strengthening, not just
+a test/documentation change; native startup and suite verification should include
+this follow-up head.
+
+Follow-up worker verification (2026-12-20, supplemental): both workspace/all-test
+compile modes and Clippy `-D warnings` passed, with rustfmt and both trace checks.
+The final x86-64 emulated store run passed **208 executable tests**, six ignored,
+two process-self-exec controls excluded. Two rollback fixtures now install their
+fault triggers after supported-DDL validation and remove them before reopening;
+the rollback and retained-fact assertions remain. Native qualification is pending
+on this follow-up head.

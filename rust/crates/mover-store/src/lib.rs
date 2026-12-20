@@ -1229,6 +1229,8 @@ impl Database {
         }
         connection.pragma_update(None, "trusted_schema", "OFF")?;
         if !fresh {
+            // Refuse changed DDL before writable settings or typed-state reads.
+            validate_schema(&connection)?;
             validate_job_sequence(&connection)?;
             // load_records validates identities AND all typed file state in one
             // pass. Keep it before writable settings, as identity refusal was.
