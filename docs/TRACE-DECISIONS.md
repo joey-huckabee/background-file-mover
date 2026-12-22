@@ -406,3 +406,14 @@ approved backlog must cover every D10–D12 item exactly once. It checks coverag
 and bookkeeping, not the merits or sufficiency of evidence. The trace checker
 validates IDs, evidence references and allowed dispositions; neither checker
 rewrites requirements or proves qualification.
+
+
+## Supplemental user decision — admin quarantine code (2026-12-21)
+
+The user chose HTTP **409**, **not retryable**, with the new **`job_quarantined`**
+code for quarantined admin jobs. This supersedes #170's temporary use of
+`recording_blocked` for admin refusals. The public admin/operator schema and
+route vocabulary include the new code. Producer fence/replay behavior and the
+existing admin error envelope remain unchanged. This does not authorize table
+activation, custody release, NFS qualification, deployment or release, and
+closes no trace/FR gate. See [the implementation boundary](CUSTODY-ACTOR-GUARDS.md).

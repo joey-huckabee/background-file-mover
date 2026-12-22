@@ -1942,10 +1942,10 @@ impl Drop for Working {
         self.0.set().remove(&self.1);
     }
 }
-// The proposed job_quarantined code awaits user confirmation. Keep the
-// existing permanent-fence code until then; never classify this as storage I/O.
+// User decision 2026-12-21: quarantined admin work is a permanent conflict,
+// not a temporary storage error. Producer refusal vocabulary stays unchanged.
 fn quarantined_response(id: Option<i64>) -> Response {
-    error(409, "recording_blocked", false, id)
+    error(409, "job_quarantined", false, id)
 }
 fn clear_response(store: &Store, id: i64, busy: impl Fn(i64) -> bool + Send + 'static) -> Response {
     match store.admin_clear(id, busy) {
@@ -3109,7 +3109,7 @@ mod history_tests {
     fn admin_quarantine_refusal_is_a_nonretryable_conflict() {
         let r = super::quarantined_response(Some(7));
         assert_eq!(r.status, 409);
-        assert_eq!(r.error, Some("recording_blocked"));
+        assert_eq!(r.error, Some("job_quarantined"));
         assert!(!r.retryable);
         assert!(!r.source_paths_released);
     }

@@ -320,3 +320,13 @@ for Fenced/Resolved markers. Admin Quarantined errors explicitly map to a
 non-retryable 409; `job_quarantined` awaits user confirmation, with the existing
 `recording_blocked` code retained pending that decision. Activation and trace/
 release statuses remain unchanged.
+
+
+**User decision 2026-12-21 — admin quarantine vocabulary:** superseding the
+pending-code note above, quarantined admin actions return HTTP **409** with
+`job_quarantined`, **not retryable**. The existing admin error envelope is
+`{"error":"job_quarantined"}`; the shared operator response also carries
+`retryable:false` and `source_paths_released:false`. Producer `recording_blocked`
+behavior is unchanged. This code is in the public admin/operator vocabulary and
+route registry. Preserve the job; do not automatically retry or infer new effect
+permission. Guard/table activation, trace statuses and release gates are unchanged.

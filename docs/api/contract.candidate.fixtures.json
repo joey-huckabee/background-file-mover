@@ -2335,6 +2335,35 @@
           "delivery_retry": null
         }
       }
+    },
+    {
+      "id": "admin-job-quarantined",
+      "schema": "AdminError",
+      "valid": true,
+      "value": {
+        "error": "job_quarantined"
+      }
+    },
+    {
+      "id": "operator-job-quarantined",
+      "schema": "OperatorError",
+      "valid": true,
+      "value": {
+        "error": "job_quarantined",
+        "job_id": "7",
+        "source_paths_released": false,
+        "retryable": false
+      }
+    },
+    {
+      "id": "operator-job-quarantined-cannot-retry",
+      "schema": "OperatorError",
+      "valid": false,
+      "value": {
+        "error": "job_quarantined",
+        "source_paths_released": false,
+        "retryable": true
+      }
     }
   ]
 }

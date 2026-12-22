@@ -125,3 +125,20 @@ x86-64 emulated store: **218 passed**, six ignored, two process-self-exec contro
 excluded. The admin 409 mapping control passed **1/1 in each mode**. These
 results include merged #169 and the history-clear controls; native suites and
 the pending UUID lost-reply recheck remain coordinator work.
+
+
+**User decision 2026-12-21 — admin quarantine vocabulary:** superseding the
+pending-code note above, quarantined admin actions return HTTP **409** with
+`job_quarantined`, **not retryable**. The existing admin error envelope is
+`{"error":"job_quarantined"}`; the shared operator response also carries
+`retryable:false` and `source_paths_released:false`. Producer `recording_blocked`
+behavior is unchanged. This code is in the public admin/operator vocabulary and
+route registry. Preserve the job; do not automatically retry or infer new effect
+permission. Guard/table activation, trace statuses and release gates are unchanged.
+
+Decision follow-up worker verification (2026-12-22, supplemental): both-mode
+workspace/all-test compilation and Clippy `-D warnings`, rustfmt, both trace
+checks and the structural contract checker passed (122 fixtures, 19 operations).
+Three quarantine response controls passed in each emulated build, including
+actual admin bridge JSON and unchanged producer vocabulary. No native/SLES or
+full OpenAPI conformance result is claimed by these checks.
