@@ -156,3 +156,15 @@ or release gate. Group 52 settles numeric/filename and legacy-preservation polic
 state migration/refusal, supported upgrade/rollback matrix, cancellation replay,
 completed-retry count classification, durable
 receipts/confirmation design and deployment/security proof remain open.
+
+
+## User decision 2026-12-21: quarantined admin jobs
+
+`job_quarantined` is a permanent HTTP 409 conflict, not retryable. Admin
+confirmation/delete, clear and retry paths propagate this refusal; shared local
+resume/reset/clear/delete helpers use the same code. Admin responses keep the
+existing `{"error":"job_quarantined"}` envelope; operator responses include
+`retryable:false` and `source_paths_released:false`. No retry delay, automatic
+resume, deletion or custody release follows. Producer `recording_blocked` and
+established 202 replay semantics are unchanged. This vocabulary decision does
+not activate quarantine records or qualify any release gate.

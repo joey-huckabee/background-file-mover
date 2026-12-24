@@ -63,6 +63,7 @@ impl Store {
                 return Err(StoreError::InvalidContext);
             }
             let tx=db.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
             let prior=tx.query_row("SELECT command_id,review_epoch,file_index,retry_window_seconds,actor,reason,recorded_at,prior_deadline,prior_blocked,new_deadline FROM missing_resets WHERE job_id=?1 AND command_id=?2",params![id,request.command_id],audit).optional()?;
             if let Some(p)=prior {
                 let r=&p.request;

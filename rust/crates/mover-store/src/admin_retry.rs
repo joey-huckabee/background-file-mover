@@ -102,6 +102,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, o.job_id)?;
             let instance: String = tx.query_row(
                 "SELECT value FROM metadata WHERE key='instance_id'",
                 [],

@@ -1161,9 +1161,9 @@ fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
         mover_fs::ClaimError::Store(StoreError::Cancelled) => {
             error(409, "recording_cancelled", false, Some(id))
         }
-        mover_fs::ClaimError::Store(StoreError::AllocationRecoveryRequired) => {
-            error(409, "recording_blocked", false, Some(id))
-        }
+        mover_fs::ClaimError::Store(
+            StoreError::AllocationRecoveryRequired | StoreError::Quarantined,
+        ) => error(409, "recording_blocked", false, Some(id)),
         mover_fs::ClaimError::Store(_) => error(503, "storage_unavailable", true, Some(id)),
         _ => error(409, "recording_blocked", false, Some(id)),
     }
@@ -1756,6 +1756,7 @@ fn resume_response(store: &Store, id: i64, input: ResumeInput) -> Response {
         Err(StoreError::ActionConflict) => error(409, "command_conflict", false, Some(id)),
         Err(StoreError::AuditFull) => error(409, "operator_audit_capacity", false, Some(id)),
         Err(StoreError::Cancelled) => error(409, "recording_cancelled", false, Some(id)),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, Some(id)),
     }
 }
@@ -1941,6 +1942,11 @@ impl Drop for Working {
         self.0.set().remove(&self.1);
     }
 }
+// User decision 2026-12-21: quarantined admin work is a permanent conflict,
+// not a temporary storage error. Producer refusal vocabulary stays unchanged.
+fn quarantined_response(id: Option<i64>) -> Response {
+    error(409, "job_quarantined", false, id)
+}
 fn clear_response(store: &Store, id: i64, busy: impl Fn(i64) -> bool + Send + 'static) -> Response {
     match store.admin_clear(id, busy) {
         Ok(outcome) => observed(serde_json::json!({"outcome":match outcome {
@@ -1948,6 +1954,7 @@ fn clear_response(store: &Store, id: i64, busy: impl Fn(i64) -> bool + Send + 's
             mover_store::ClearOutcome::Skipped => "skipped",
             mover_store::ClearOutcome::Busy => "busy",
         }})),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -1965,6 +1972,7 @@ fn delete_preview_response(store: &Store, id: i64, scope: mover_store::DeletionS
         })),
         // Missing, unfinished or already deleting: nothing to confirm now.
         Ok(None) => observed(serde_json::json!({"fingerprint": null, "targets": []})),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -1987,6 +1995,7 @@ fn delete_start_response(
         Ok(mover_store::DeletionStart::NoWork | mover_store::DeletionStart::Skipped) => {
             observed(serde_json::json!({"outcome":"none"}))
         }
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -1997,6 +2006,7 @@ fn cancel_response(store: &Store, id: i64, principal: &str) -> Response {
             mover_store::CancelOutcome::Failed => "failed",
             mover_store::CancelOutcome::Skipped => "skipped",
         }})),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -2013,6 +2023,7 @@ fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
         Err(StoreError::ActionConflict) => error(409, "command_conflict", false, None),
         Err(StoreError::InvalidContext) => error(400, "invalid_retry_context", false, None),
         Err(StoreError::ReceiptCapacity) => error(503, "service_busy", true, None),
+        Err(StoreError::Quarantined) => quarantined_response(Some(o.job_id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -2087,6 +2098,7 @@ fn missing_reset_response(store: &Store, id: i64, input: MissingResetInput) -> R
         Err(StoreError::ActionConflict) => error(409, "command_conflict", false, Some(id)),
         Err(StoreError::AuditFull) => error(409, "operator_audit_capacity", false, Some(id)),
         Err(StoreError::Cancelled) => error(409, "recording_cancelled", false, Some(id)),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, Some(id)),
     }
 }
@@ -3093,6 +3105,28 @@ async fn serve_inner(
 
 #[cfg(test)]
 mod history_tests {
+    #[test]
+    fn admin_quarantine_refusal_is_a_nonretryable_conflict() {
+        let r = super::quarantined_response(Some(7));
+        assert_eq!(r.status, 409);
+        assert_eq!(r.error, Some("job_quarantined"));
+        assert!(!r.retryable);
+        assert!(!r.source_paths_released);
+    }
+
+    #[test]
+    fn quarantined_claim_refusal_keeps_the_recording_blocked_contract() {
+        let response = super::claim_error(
+            mover_fs::ClaimError::Store(mover_store::StoreError::Quarantined),
+            7,
+        );
+        assert_eq!(response.status, 409);
+        assert_eq!(response.error, Some("recording_blocked"));
+        assert_eq!(response.job_id.as_deref(), Some("7"));
+        assert!(!response.retryable);
+        assert!(!response.source_paths_released);
+    }
+
     #[test]
     fn retry_epoch_is_null_unless_delivery_review_is_eligible() {
         use super::retry_review_epoch as e;

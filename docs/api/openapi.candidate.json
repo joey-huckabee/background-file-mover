@@ -1323,7 +1323,7 @@
             }
           },
           "409": {
-            "description": "Candidate review_conflict for wrong mover instance; per-occurrence stale epochs/count policy remains separate.",
+            "description": "Candidate review_conflict for wrong mover instance; per-occurrence stale epochs/count policy remains separate. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -1340,7 +1340,8 @@
               }
             },
             "x-error-codes": [
-              "review_conflict"
+              "review_conflict",
+              "job_quarantined"
             ]
           },
           "431": {
@@ -1933,6 +1934,19 @@
                 "description": "Authenticated responses are not cacheable."
               }
             }
+          },
+          "409": {
+            "description": "Permanent job quarantine refusal during confirmation preview. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./contract.candidate.schema.json#/$defs/AdminError"
+                }
+              }
+            },
+            "x-error-codes": [
+              "job_quarantined"
+            ]
           }
         },
         "x-response-max-bytes": {
@@ -3826,7 +3840,7 @@
             }
           },
           "409": {
-            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first.",
+            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3835,7 +3849,8 @@
               }
             },
             "x-error-codes": [
-              "stale_confirmation"
+              "stale_confirmation",
+              "job_quarantined"
             ]
           }
         },
@@ -4143,7 +4158,7 @@
             }
           },
           "409": {
-            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first.",
+            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4152,7 +4167,8 @@
               }
             },
             "x-error-codes": [
-              "stale_confirmation"
+              "stale_confirmation",
+              "job_quarantined"
             ]
           }
         },
@@ -4460,7 +4476,7 @@
             }
           },
           "409": {
-            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first.",
+            "description": "Changed deletion selection/state or invalidated confirmation; no new effects. Exact recognized active/latest deletion replay is checked first. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4469,7 +4485,8 @@
               }
             },
             "x-error-codes": [
-              "stale_confirmation"
+              "stale_confirmation",
+              "job_quarantined"
             ]
           }
         },
@@ -4741,7 +4758,7 @@
             }
           },
           "409": {
-            "description": "Candidate route error; see ROUTE-SCHEMAS.candidate.md for precedence and envelope limits.",
+            "description": "Candidate route error; see ROUTE-SCHEMAS.candidate.md for precedence and envelope limits. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4753,7 +4770,8 @@
               "review_conflict",
               "command_conflict",
               "operator_audit_capacity",
-              "recording_blocked"
+              "recording_blocked",
+              "job_quarantined"
             ],
             "headers": {
               "Cache-Control": {
@@ -5031,7 +5049,7 @@
             }
           },
           "409": {
-            "description": "Candidate route error; see ROUTE-SCHEMAS.candidate.md for precedence and envelope limits.",
+            "description": "Candidate route error; see ROUTE-SCHEMAS.candidate.md for precedence and envelope limits. User decision 2026-12-21: job_quarantined is a non-retryable conflict; preserve state, no automatic retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5043,7 +5061,8 @@
               "review_conflict",
               "command_conflict",
               "operator_audit_capacity",
-              "recording_blocked"
+              "recording_blocked",
+              "job_quarantined"
             ],
             "headers": {
               "Cache-Control": {

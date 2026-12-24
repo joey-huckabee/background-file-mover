@@ -297,6 +297,14 @@ This is the first small Slice 3 chunk; typed custody records and complete actor
 guards remain ahead of table activation. No trace status, RC or FR gate changes.
 
 
+## R17: Slice 3 native registry/admin guards (2026-12-20)
+
+The [native-fact/admin-guard chunk](CUSTODY-ACTOR-GUARDS.md) adds bounded typed
+normal-effect row references and transaction-local Fenced/Resolved checks for
+resume, missing-reset, admin retry and manual deletion preview/start. This is
+partial actor coverage; persisted custody records still refuse. Full typed
+validation, worker/startup/accounting/source-hold guards precede activation.
+No trace status, RC closure or FR gate changes.
 ## R17: Migration close-checkpoint follow-up (2026-12-20)
 
 #168 is merged (`91d1f973`). Its [migration follow-up](CUSTODY-SELECTION-REVIEW.md#migration-connection-follow-up)
@@ -304,3 +312,21 @@ protects legacy/additive writable migration connections until COMMIT succeeds;
 pending-WAL refusal/cut and post-COMMIT controls supplement the open-path tests.
 Custody record activation remains gated on typed validators and complete actor
 guards. No trace status, RC closure or FR gate changes.
+
+
+#170 review follow-up: merged main #169 (`2283fcc2`) without rebasing, retained
+both ledger histories, and added single-clear refusal/batch-clear skip guards
+for Fenced/Resolved markers. Admin Quarantined errors explicitly map to a
+non-retryable 409; `job_quarantined` awaits user confirmation, with the existing
+`recording_blocked` code retained pending that decision. Activation and trace/
+release statuses remain unchanged.
+
+
+**User decision 2026-12-21 — admin quarantine vocabulary:** superseding the
+pending-code note above, quarantined admin actions return HTTP **409** with
+`job_quarantined`, **not retryable**. The existing admin error envelope is
+`{"error":"job_quarantined"}`; the shared operator response also carries
+`retryable:false` and `source_paths_released:false`. Producer `recording_blocked`
+behavior is unchanged. This code is in the public admin/operator vocabulary and
+route registry. Preserve the job; do not automatically retry or infer new effect
+permission. Guard/table activation, trace statuses and release gates are unchanged.

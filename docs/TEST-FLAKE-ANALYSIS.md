@@ -730,6 +730,18 @@ gate SQLite flags. The deterministic socket-selection control passed **1/1 in
 each mode** under x86-64 emulation; rustfmt and both trace checks passed. These
 controls do not execute the credential-backed load case or replace native gates.
 
+
+### Same-host main timing observations reported 2026-12-20
+
+The coordinator reports that main on the same host also fails timing tests
+`actual_executable_handoff_restart_replay_and_reused_paths` and
+`enabled_source_space_native_sample_allows_nested_empty_delivery_without_double_charge`.
+Exact main head, run IDs/counts and per-phase timings were not supplied. Treat
+these as baseline timing flakes for the separate full-review fix PRs, not as
+failures unique to the custody work. This observation does not attribute their
+mechanism or waive performance comparison for a future change. Assertions and
+deadlines remain intact; the native-fact/admin-guard chunk does not alter their
+claim/delivery scheduling paths.
 ### Nested/empty source-space test recurrence reported 2026-12-20
 
 While reporting #168 merged, the coordinator reported one local production

@@ -20,6 +20,8 @@ mod admin_retry;
 pub mod allocations;
 mod cancellations;
 mod custody;
+pub use custody::QuarantineState;
+pub mod custody_facts;
 pub mod custody_review;
 mod deletions;
 pub mod liveness;
@@ -77,6 +79,7 @@ pub enum StoreError {
     InvalidContext,
     CorruptState,
     AllocationRecoveryRequired,
+    Quarantined,
     SourceReserved,
     SourceRootChanged,
     SourceEnrollmentRequired,
@@ -117,6 +120,10 @@ impl fmt::Display for StoreError {
                     "inspect pending allocations and preserve all state and objects; ",
                     "no automatic adoption or deletion"
                 )
+            ),
+            Self::Quarantined => write!(
+                f,
+                "Quarantined: preserved job cannot resume, retry or perform normal effects"
             ),
             Self::Cancelled => write!(
                 f,

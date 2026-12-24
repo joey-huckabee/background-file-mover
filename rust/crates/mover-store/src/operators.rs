@@ -46,6 +46,7 @@ impl Store {
                 return Err(StoreError::InvalidContext);
             }
             let tx = db.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
             let prior: Option<(u32,String,String)> = tx.query_row("SELECT review_epoch,actor,reason FROM operator_resumes WHERE job_id=?1 AND command_id=?2",params![id,request.command_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
             if let Some((review_epoch,actor,reason)) = prior {
                 if review_epoch!=request.review_epoch || actor!=request.actor || reason!=request.reason {return Err(StoreError::ActionConflict);}
