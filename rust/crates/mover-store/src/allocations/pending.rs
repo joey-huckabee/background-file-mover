@@ -382,6 +382,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job)?;
             if unresolved(&tx, job)? {
                 return Err(StoreError::AllocationRecoveryRequired);
             }

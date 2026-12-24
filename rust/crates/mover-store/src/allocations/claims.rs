@@ -85,6 +85,7 @@ fn exact(c: &Connection, expected: &ClaimAllocation) -> Result<ClaimAllocation> 
     if found != *expected {
         return corrupt();
     }
+    custody::require_normal_effects(c, found.observation.job_id)?;
     Ok(found)
 }
 fn authority(
@@ -208,6 +209,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, obs.job_id)?;
             authority(&tx, &auth, &obs)?;
             if read(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
                 // Existing metadata never grants permission to redispatch mkdir,

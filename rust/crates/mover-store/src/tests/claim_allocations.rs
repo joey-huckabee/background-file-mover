@@ -757,3 +757,134 @@ fn combined_claim_commit_cuts_never_expose_a_half_attached_normal_intent() {
         }
     }
 }
+
+fn quarantine_checkpoint_must_not_run(_: &'static str) -> std::io::Result<()> {
+    panic!("quarantined claim reached a dispatch/commit checkpoint")
+}
+
+#[test]
+fn quarantined_claim_actors_preserve_every_allocation_phase_and_normal_fact() {
+    use super::custody_facts::{blocked, marker};
+    for resolved in [false, true] {
+        for phase in ["none", "prepared", "receipted", "retiring", "attached"] {
+            let (f, s, auth, obs) = setup();
+            let record = if phase == "none" {
+                None
+            } else {
+                let mut p = prepared(&s, auth.clone(), obs.clone());
+                if phase != "prepared" {
+                    p = receipted(&s, &p);
+                }
+                if phase == "retiring" {
+                    p = s.retire_claim_allocation(&p, checkpoint).unwrap();
+                } else if phase == "attached" {
+                    assert!(
+                        s.attach_claim_allocation(&p, false, || 0, checkpoint)
+                            .unwrap()
+                    );
+                    p = s.claim_allocation(1, 0).unwrap().unwrap();
+                }
+                Some(p)
+            };
+            s.note_missing(1, 1, 100).unwrap();
+            let job = s.get(1).unwrap().unwrap();
+            let intent = intent_for(&job, 1, u64::MAX);
+            if phase == "attached" {
+                // Leave only file 0's existing normal receipt unfinished. Its
+                // completion would release the entire reservation ledger.
+                s.begin_claim(&intent).unwrap();
+                s.finish_claim(&intent).unwrap();
+            }
+            let mut other_context = context();
+            other_context.source_relative_directory = "elsewhere".into();
+            let other_input = Submission::new(
+                "other",
+                "other",
+                "/mnt/recordings/elsewhere",
+                vec![FileSpec::new("other", None).unwrap()],
+            )
+            .unwrap();
+            let other = s.accept(&other_input, &other_context).unwrap();
+            s.note_missing(other.job_id, 0, 100).unwrap();
+            marker(&s, 1, resolved);
+            assert!(
+                !s.cancellation_requested(1).unwrap(),
+                "guard must not rely on cancel"
+            );
+            let before = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            let jobs = s.missing_retry_jobs().unwrap();
+            assert!(!jobs.iter().any(|(job, _)| *job == 1));
+            assert!(jobs.iter().any(|(job, _)| *job == other.job_id));
+            blocked(s.get_for_effect(1));
+            blocked(s.claim_start_state(1, 1));
+            blocked(s.begin_claim(&intent));
+            blocked(s.begin_claim_admitted(&intent, || panic!("claim admission clock ran")));
+            blocked(s.finish_claim(&intent));
+            if let Some((existing, _)) = s.claim_intent(1, 0).unwrap() {
+                blocked(s.finish_claim(&existing));
+            }
+            blocked(s.note_missing(1, 1, 101));
+            blocked(s.claim_blocked(1, i64::MAX));
+            blocked(s.claim_admissible(1, || panic!("retry admission clock ran")));
+            blocked(s.prepare_claim_allocation(
+                auth,
+                obs,
+                true,
+                || panic!("prepare clock ran"),
+                quarantine_checkpoint_must_not_run,
+            ));
+            blocked(s.finish_allocation_reconciliation(1));
+            if let Some(p) = &record {
+                blocked(s.receipt_claim_allocation(
+                    p,
+                    allocation_receipt(p),
+                    quarantine_checkpoint_must_not_run,
+                ));
+                blocked(s.receipt_and_attach_claim_allocation(
+                    p,
+                    allocation_receipt(p),
+                    true,
+                    || panic!("receipt clock ran"),
+                    quarantine_checkpoint_must_not_run,
+                ));
+                blocked(s.attach_claim_allocation(
+                    p,
+                    true,
+                    || panic!("attach clock ran"),
+                    quarantine_checkpoint_must_not_run,
+                ));
+                blocked(s.retire_claim_allocation(p, quarantine_checkpoint_must_not_run));
+                for proof in [
+                    ClaimAllocationRetirement::NoCreate,
+                    ClaimAllocationRetirement::RemovedAndSynced,
+                ] {
+                    blocked(s.finish_claim_allocation_retirement(
+                        p,
+                        proof,
+                        quarantine_checkpoint_must_not_run,
+                    ));
+                }
+                blocked(s.attach_recovered_claims(
+                    std::slice::from_ref(p),
+                    || panic!("recovery clock ran"),
+                    quarantine_checkpoint_must_not_run,
+                ));
+                assert_eq!(s.claim_allocation(1, 0).unwrap().as_ref(), Some(p));
+            }
+            // Ordinary inspection is still available; none of it grants Apply.
+            assert!(s.get(1).unwrap().is_some());
+            s.claim_intent(1, 0).unwrap();
+            let after = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            assert_eq!(before, after, "changed state: {phase}, resolved={resolved}");
+            drop(s);
+            assert!(matches!(
+                Store::open(f.db()),
+                Err(StoreError::UnsupportedSchema)
+            ));
+        }
+    }
+}

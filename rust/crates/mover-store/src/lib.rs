@@ -621,6 +621,7 @@ impl Store {
     /// Read/replay/status use get(); actors use this before starting new effects.
     pub fn get_for_effect(&self, job_id: i64) -> Result<Option<Accepted>> {
         self.call(move |db| {
+            custody::require_normal_effects(&db.connection, job_id)?;
             if allocations::unresolved(&db.connection, job_id)? {
                 return Err(StoreError::AllocationRecoveryRequired);
             }
@@ -703,6 +704,7 @@ impl Store {
         self.call(move |db| {
             if now < 0 { return Err(StoreError::InvalidContext); }
             let tx = db.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             let job = load(&tx, job_id)?.ok_or(StoreError::InvalidContext)?;
             if job.recording.file_phase(index) != Some(mover_core::FilePhase::Pending) { return Err(StoreError::InvalidContext); }
             let deadline = now.checked_add(i64::from(job.context.missing_retry_seconds)).ok_or(StoreError::InvalidContext)?;
@@ -1325,6 +1327,7 @@ impl Database {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        custody::require_normal_effects(&tx, job_id)?;
         tx.execute(
             "UPDATE missing SET blocked=1 WHERE job_id=?1 AND deadline<=?2",
             params![job_id, now],
@@ -1341,6 +1344,7 @@ impl Database {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        custody::require_normal_effects(&tx, intent.job_id)?;
         let (prior, _) =
             load_claim(&tx, intent.job_id, intent.file_index)?.ok_or(StoreError::InvalidContext)?;
         if prior != *intent {
@@ -2133,6 +2137,7 @@ fn begin_claim_in(
     admission: Option<Box<dyn FnOnce() -> i64 + Send>>,
     limits: Option<(u64, u64)>,
 ) -> Result<bool> {
+    custody::require_normal_effects(tx, intent.job_id)?;
     if allocations::unresolved(tx, intent.job_id)? {
         return Err(StoreError::AllocationRecoveryRequired);
     }

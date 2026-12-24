@@ -330,3 +330,13 @@ pending-code note above, quarantined admin actions return HTTP **409** with
 behavior is unchanged. This code is in the public admin/operator vocabulary and
 route registry. Preserve the job; do not automatically retry or infer new effect
 permission. Guard/table activation, trace statuses and release gates are unchanged.
+
+
+## R17: Claim/claim-allocation guard chunk (2026-12-24)
+
+[Claim-side guards](CUSTODY-CLAIM-GUARDS.md) refuse normal claims, deadline
+mutations and every claim-allocation transition for Fenced/Resolved markers;
+discovery skips by marker while retaining reservations. The final-receipt and
+Retiring/NoCreate controls preserve all rows. This is partial actor coverage;
+startup/destination/cleanup/accounting/source-hold gates and typed persisted
+validation still precede activation. No trace status, RC or FR gate changes.
