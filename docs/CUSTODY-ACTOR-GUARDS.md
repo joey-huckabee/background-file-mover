@@ -104,10 +104,8 @@ Main #169 (`2283fcc2`) is merged into this branch without rebasing; both R17 and
 flake observations are retained. History clear checks immediately after computing
 eligibility: single clear refuses, batch clear skips, and neither forgets a
 Fenced/Resolved marker or its audit. Mixed batches still clear ordinary jobs.
-Admin response mappings explicitly return 409, non-retryable, for Quarantined;
-the proposed `job_quarantined` code awaits user confirmation, so the existing
-`recording_blocked` code remains temporarily. No 503 storage-error fallback is
-used for these refusals. The new code string is not treated as approved.
+Admin response mappings explicitly return 409 `job_quarantined`, non-retryable,
+for single-job quarantine refusals (user decision 2026-12-21).
 
 
 Coordinator native evidence at `83e0cd16`: store 217 passed, fs 84 (87 in
@@ -128,7 +126,7 @@ the pending UUID lost-reply recheck remain coordinator work.
 
 
 **User decision 2026-12-21 — admin quarantine vocabulary:** superseding the
-pending-code note above, quarantined admin actions return HTTP **409** with
+earlier temporary admin code, quarantined admin actions return HTTP **409** with
 `job_quarantined`, **not retryable**. The existing admin error envelope is
 `{"error":"job_quarantined"}`; the shared operator response also carries
 `retryable:false` and `source_paths_released:false`. Producer `recording_blocked`
@@ -142,3 +140,22 @@ checks and the structural contract checker passed (122 fixtures, 19 operations).
 Three quarantine response controls passed in each emulated build, including
 actual admin bridge JSON and unchanged producer vocabulary. No native/SLES or
 full OpenAPI conformance result is claimed by these checks.
+
+
+**User decision 2026-12-24 — multi-job Clear and Retry:** a quarantined
+occurrence is skipped and the remaining jobs are processed. Retry includes it
+in `skipped_count`; multi-job admin clear returns `cleared_count` and
+`skipped_count` (every selected occurrence not cleared, including quarantine).
+Single-job actions still return 409 `job_quarantined`, not retryable; ordinary
+single-clear success retains its existing envelope. Authentication failures and
+other errors still stop the batch; this is not a storage-error retry policy.
+Quarantine refusals change no job/audit facts, and skipped occurrences do not
+renew session activity. This does not activate custody records or close a gate.
+
+Batch-follow-up worker verification (2026-12-24, supplemental): both-mode
+workspace/all-test compilation and Clippy `-D warnings`, rustfmt, trace checks
+and the structural contract checker (123 fixtures) passed. Final x86-64 emulated
+store: **219 passed**, six ignored, two self-exec controls excluded. The admin
+batch response control passed **1/1 in each mode**. Native API/logging-off race,
+TLS and SLES qualification remain coordinator work; no runtime quarantine or
+release gate is qualified by these layered unit controls.

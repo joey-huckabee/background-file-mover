@@ -358,3 +358,96 @@ fn custody_history_clear_refuses_single_and_skips_batch_without_forgetting_marke
         );
     }
 }
+
+#[test]
+fn custody_mixed_clear_and_retry_process_a_and_b_without_changing_q() {
+    for retry in [false, true] {
+        for resolved in [false, true] {
+            let f = Fixture::new();
+            let s = Store::open(f.db()).unwrap();
+            let a = history_job(&s, "batch-a", if retry { 0 } else { 4 });
+            let q = history_job(&s, "batch-q", if retry { 0 } else { 4 });
+            let b = history_job(&s, "batch-b", if retry { 0 } else { 4 });
+            if retry {
+                for job in [&a, &q, &b] {
+                    review(&s, job.job_id);
+                }
+                s.admin_cancel(q.job_id, "test", 200).unwrap();
+            }
+            marker(&s, q.job_id, resolved);
+            let instance = s.instance_id().unwrap();
+            // Fixed framing input only, not an allocation lookup/selection or
+            // an apply token. The digest streams every job-scoped custody row.
+            let selected = crate::custody_review::AllocationSelection::new(vec![1]).unwrap();
+            let before = s
+                .call({
+                    let instance = instance.clone();
+                    let selected = selected.clone();
+                    move |db| {
+                        crate::custody_review::metadata_digest(
+                            &db.connection,
+                            &instance,
+                            &selected,
+                            q.job_id,
+                        )
+                    }
+                })
+                .unwrap();
+            let (mut processed, mut skipped) = (0, 0);
+            for job in [&a, &q, &b] {
+                if retry {
+                    let request = RetryOccurrence {
+                        job_id: job.job_id,
+                        context_key: "d".repeat(64),
+                        principal: "test".into(),
+                        instance_id: instance.clone(),
+                        review_epoch: Some(1),
+                        reason: "mixed batch".into(),
+                        occurrence: 0,
+                    };
+                    match s.admin_retry(&request, 300) {
+                        Ok(r) => {
+                            assert_eq!(r.outcome, RetryOutcome::Accepted);
+                            processed += 1;
+                        }
+                        Err(StoreError::Quarantined) => skipped += 1,
+                        Err(e) => panic!("unexpected retry error: {e}"),
+                    }
+                } else {
+                    match s.admin_clear(job.job_id, |_| false) {
+                        Ok(ClearOutcome::Cleared) => processed += 1,
+                        Err(StoreError::Quarantined) => skipped += 1,
+                        _ => panic!("unexpected clear outcome"),
+                    }
+                }
+            }
+            assert_eq!((processed, skipped), (2, 1));
+            let after = s
+                .call(move |db| {
+                    crate::custody_review::metadata_digest(
+                        &db.connection,
+                        &instance,
+                        &selected,
+                        q.job_id,
+                    )
+                })
+                .unwrap();
+            assert_eq!(before, after, "Q changed during mixed batch");
+            for job in [&a, &b] {
+                if retry {
+                    assert!(s.get(job.job_id).unwrap().is_some());
+                    assert_eq!(
+                        s.call({
+                            let id = job.job_id;
+                            move |db| operators::epoch(&db.connection, id)
+                        })
+                        .unwrap(),
+                        2
+                    );
+                } else {
+                    assert!(s.get(job.job_id).unwrap().is_none());
+                }
+            }
+        }
+    }
+}

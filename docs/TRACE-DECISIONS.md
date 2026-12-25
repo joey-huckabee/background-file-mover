@@ -417,3 +417,14 @@ route vocabulary include the new code. Producer fence/replay behavior and the
 existing admin error envelope remain unchanged. This does not authorize table
 activation, custody release, NFS qualification, deployment or release, and
 closes no trace/FR gate. See [the implementation boundary](CUSTODY-ACTOR-GUARDS.md).
+
+
+**User decision 2026-12-24 — multi-job Clear and Retry:** a quarantined
+occurrence is skipped and the remaining jobs are processed. Retry includes it
+in `skipped_count`; multi-job admin clear returns `cleared_count` and
+`skipped_count` (every selected occurrence not cleared, including quarantine).
+Single-job actions still return 409 `job_quarantined`, not retryable; ordinary
+single-clear success retains its existing envelope. Authentication failures and
+other errors still stop the batch; this is not a storage-error retry policy.
+Quarantine refusals change no job/audit facts, and skipped occurrences do not
+renew session activity. This does not activate custody records or close a gate.

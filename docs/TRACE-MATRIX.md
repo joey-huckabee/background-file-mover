@@ -332,6 +332,16 @@ route registry. Preserve the job; do not automatically retry or infer new effect
 permission. Guard/table activation, trace statuses and release gates are unchanged.
 
 
+## R17: Multi-job quarantine skipping decision (2026-12-24)
+
+#170 merged on main (`6d720e3a`). The user approved multi-job admin Clear/Retry
+skipping quarantine and processing remaining occurrences, with skipped counts;
+single-job conflicts remain unchanged. Layered store/response controls cover
+[A,Q,B], unchanged Q facts and preserved non-quarantine errors. The logging-off
+proc-task ENOENT observation race is fixed without loosening other errors or
+readiness assertions. See CUSTODY-ACTOR-GUARDS.md and TEST-FLAKE-ANALYSIS.md.
+Custody activation and all trace/RC/FR status remain unchanged.
+
 ## R17: Claim/claim-allocation guard chunk (2026-12-24)
 
 [Claim-side guards](CUSTODY-CLAIM-GUARDS.md) refuse normal claims, deadline
