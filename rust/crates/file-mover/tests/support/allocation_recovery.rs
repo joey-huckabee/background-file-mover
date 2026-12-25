@@ -330,6 +330,7 @@ fn interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early(
                 .unwrap()
                 .success()
         );
+        wait_worker_pid_gone(worker);
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
         let excluded = mover_fs::InstanceGuard::for_database(

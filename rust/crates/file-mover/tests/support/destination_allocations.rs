@@ -45,6 +45,7 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
                 .unwrap()
                 .success()
         );
+        wait_worker_pid_gone(worker);
     }
     let mut child = isolation::OwnedChild::new(f.child.take().unwrap());
     child.kill().unwrap();

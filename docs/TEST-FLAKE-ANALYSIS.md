@@ -796,3 +796,32 @@ It passed **3/3 alone**. This is recorded as a timing flake, not an attributed
 mechanism or a passed full qualification run. Exact native test head and run
 IDs were not supplied. Startup showed no regression; numbers were not supplied.
 No deadline, assertion or scheduling policy is changed by this observation.
+
+
+## 2026-12-25 cold-recovery killed-worker exclusion race
+
+Coordinator reports #176 qualification CI failed in
+`allocation_recovery::interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early`
+at support/allocation_recovery.rs:338 with
+`Blocked("local instance or surviving worker already owns state")`.
+The helper sent SIGKILL to the worker and immediately killed/reaped its parent,
+then acquired InstanceGuard and called prepare_workers. Signal delivery does
+not prove the worker has finished exiting and released exclusion. No run/job ID
+was supplied; coordinator reran CI, with outcome pending at this observation.
+
+The test-only fix polls `/proc/PID` until the signalled worker is gone, bounded
+at 30 seconds with a PID diagnostic; unexpected observation errors fail. The
+owning parent remains alive during this wait so it can reap the worker. Only
+then is the parent killed/reaped and fresh worker exclusion prepared. The
+analogous destination-allocation worker-SIGKILL helper uses the same wait.
+Other direct-child kill/guard cases already wait/reap the actual owned child;
+the coordinator-only claim crash helper resumes its surviving child and has a
+bounded exclusion wait. Those patterns are unchanged. No production exclusion,
+fault selector, custody assertion or acceptance deadline is relaxed. The added
+bound synchronizes test setup; it is not evidence that an unresponsive worker
+may be ignored. Native crash-cell execution remains coordinator work.
+
+Supplemental worker checks: production and nfs-qualification workspace/all-test-
+target compilation and Clippy `-D warnings` passed with gate SQLite flags;
+rustfmt and diff checks passed. The exact service/worker crash cells were not
+executed in this worker environment; no native/SLES pass is claimed.
