@@ -634,6 +634,14 @@ existing first-failure/startup-error lifecycle controls passed per emulated
 build. The new signal boundary case is compiled but not executed here; native
 qualification execution and both SLES gates remain coordinator work.
 
+#181 main-merge follow-up: raw capture from #179 is preserved in the signal-stop
+fixture. Both-mode merged-head compilation/Clippy and six focused lifecycle/
+stop-diagnostic controls per emulated build passed. The reviewer correctly notes
+that a fresh daemon with no jobs cannot hit delivery post-processing: #181 does
+not explain that exit-1 recurrence. Attribution and the release block remain
+open; #180's accept paths remain the prime investigation target. Native signal
+boundary runs are still required, and no assertion is weakened.
+
 ## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
 
 At `629077d3`, coordinator's full API run 1 passed **183/183**; run 2 missed the
