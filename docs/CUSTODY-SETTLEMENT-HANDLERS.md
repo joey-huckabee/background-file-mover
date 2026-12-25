@@ -83,3 +83,37 @@ Rustfmt, both trace checks and the structural contract checker (123 fixtures,
 Native API/TLS/SLES and independent review remain coordinator work. These unit
 results do not qualify persisted-marker HTTP/SQLite/restart behavior, remote
 settlement, a target filesystem or a release.
+
+## Coordinator #175 merge report and result-mapping follow-up (2026-12-25)
+
+#175 merged at `8cbd9165`; reviewer approved. Coordinator native results:
+store 229, fs 84/87, TLS 40, qualification API 196/196, production API 195/195.
+Startup samples were main 16.41/16.24 seconds and #175 15.92/17.02 seconds;
+the coordinator reports no average regression. Exact run IDs were not supplied.
+
+The follow-up extracts `clear_result` and `retry_result` from the actual store
+response wrappers. Direct controls exercise Err(Quarantined) versus
+Err(CorruptState), including status, code, retryability, job ID and custody flag.
+Retry's specific error mappings, all success outcomes and the replay flag are
+also checked. The existing real-handler channel stub now supplies Store results
+through these same mappers, and the admin JSON bridge checks both mapper paths.
+Thus changing Quarantined into the generic retryable 503 fails tests at the
+actual store-error/response boundary, rather than only testing a prebuilt 409.
+No store call, persistence rule or API envelope changes.
+
+Persisted-marker restart coverage is still open. The foundation deliberately
+refuses all nonempty custody records on Store/StateInspection reopen. Valid
+record decoding, remaining startup/diagnostic/accounting/source-fence guards
+and the listener/store/restart matrix must be completed before that refusal is
+lifted. Do not add a runtime test bypass or count an opaque-marker refusal test
+as successful operational quarantine recovery. No startup lookup or release
+status changes in this mapping follow-up.
+
+Mapping follow-up worker verification (supplemental): production and
+nfs-qualification workspace/all-test-target compilation and Clippy `-D warnings`
+passed with gate SQLite flags. The three direct mapper controls, two updated
+real-handler controls and the admin JSON bridge control passed **6/6 in each
+emulated build**. Rustfmt, trace checks and the structural contract checker
+(123 fixtures, 19 operations) passed. No new Rust line exceeds 100 columns.
+No store or schema code changed, so the store suite was not repeated for this
+mapping-only follow-up. Native API/TLS/SLES and independent review remain.
