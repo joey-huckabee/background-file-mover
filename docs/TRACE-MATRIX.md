@@ -388,3 +388,13 @@ replacing the copied batch-loop test. This is not persisted-marker restart or
 listener/store qualification. Startup/diagnostic/accounting/source-fence and
 accepted-format coverage remain before activation. No startup per-job marker
 lookup, trace status, RC closure or FR gate change is introduced.
+
+
+## R17: Retry/Clear store-result mapping control (2026-12-25)
+
+The [#175 follow-up](CUSTODY-SETTLEMENT-HANDLERS.md#coordinator-175-merge-report-and-result-mapping-follow-up-2026-12-25)
+extracts the actual Clear/Retry result mappers and tests Quarantined versus a
+normal storage failure. Real action-handler stubs and the admin response bridge
+use those mappers. Successful outcomes/replay and specific retry errors retain
+their contracts. Persisted-marker restart and remaining actor coverage still
+precede activation; no store/startup code, trace status, RC or FR gate changes.

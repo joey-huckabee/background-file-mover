@@ -129,7 +129,7 @@ impl Operator {
         let view = Arc::clone(&ledger);
         let thread = std::thread::spawn(move || {
             while let Ok((work, reply)) = receiver.recv() {
-                let (id, gate, outcome) = match work {
+                let (id, gate, clear) = match work {
                     crate::Observation::RetryScope => {
                         reply
                             .send(crate::observed(serde_json::json!({
@@ -142,9 +142,9 @@ impl Operator {
                         assert_eq!(o.instance_id, INSTANCE);
                         assert_eq!(o.review_epoch, Some(1));
                         assert_eq!(o.principal.len(), 64);
-                        (o.job_id, gate, "accepted")
+                        (o.job_id, gate, false)
                     }
-                    crate::Observation::Clear(id, gate) => (id, gate, "cleared"),
+                    crate::Observation::Clear(id, gate) => (id, gate, true),
                     _ => panic!("unexpected operator action"),
                 };
                 let mut result = None;
@@ -152,14 +152,29 @@ impl Operator {
                     let mut facts = view.lock().unwrap();
                     facts.seen.push(id);
                     result = Some(if id == 2 {
-                        if transient {
-                            crate::error(503, "storage_unavailable", true, Some(id))
+                        let error = if transient {
+                            mover_store::StoreError::CorruptState
                         } else {
-                            crate::quarantined_response(Some(id))
+                            mover_store::StoreError::Quarantined
+                        };
+                        if clear {
+                            crate::clear_result(id, Err(error))
+                        } else {
+                            crate::retry_result(id, Err(error))
                         }
                     } else {
                         facts.changed[(id - 1) as usize] = true;
-                        crate::observed(serde_json::json!({"outcome":outcome, "replay":false}))
+                        if clear {
+                            crate::clear_result(id, Ok(mover_store::ClearOutcome::Cleared))
+                        } else {
+                            crate::retry_result(
+                                id,
+                                Ok(mover_store::RetryResult {
+                                    outcome: mover_store::RetryOutcome::Accepted,
+                                    replay: false,
+                                }),
+                            )
+                        }
                     });
                 }) {
                     reply.send(result.unwrap()).unwrap();

@@ -1984,14 +1984,18 @@ mod tests {
 
     #[test]
     fn quarantine_conflict_survives_the_admin_response_bridge() {
-        let response = crate::quarantined_response(Some(7));
-        assert!(!response.retryable);
-        let reply = super::from_operator(response);
-        assert_eq!(reply.status, 409);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(),
-            serde_json::json!({"error":"job_quarantined"})
-        );
+        for response in [
+            crate::clear_result(7, Err(mover_store::StoreError::Quarantined)),
+            crate::retry_result(7, Err(mover_store::StoreError::Quarantined)),
+        ] {
+            assert!(!response.retryable);
+            let reply = super::from_operator(response);
+            assert_eq!(reply.status, 409);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(),
+                serde_json::json!({"error":"job_quarantined"})
+            );
+        }
     }
 
     #[test]

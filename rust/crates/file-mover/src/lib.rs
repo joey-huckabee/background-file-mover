@@ -1954,7 +1954,10 @@ fn quarantined_response(id: Option<i64>) -> Response {
     error(409, "job_quarantined", false, id)
 }
 fn clear_response(store: &Store, id: i64, busy: impl Fn(i64) -> bool + Send + 'static) -> Response {
-    match store.admin_clear(id, busy) {
+    clear_result(id, store.admin_clear(id, busy))
+}
+fn clear_result(id: i64, result: mover_store::Result<mover_store::ClearOutcome>) -> Response {
+    match result {
         Ok(outcome) => observed(serde_json::json!({"outcome":match outcome {
             mover_store::ClearOutcome::Cleared => "cleared",
             mover_store::ClearOutcome::Skipped => "skipped",
@@ -2017,7 +2020,10 @@ fn cancel_response(store: &Store, id: i64, principal: &str) -> Response {
     }
 }
 fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
-    match store.admin_retry(o, now()) {
+    retry_result(o.job_id, store.admin_retry(o, now()))
+}
+fn retry_result(id: i64, result: mover_store::Result<mover_store::RetryResult>) -> Response {
+    match result {
         Ok(r) => observed(
             serde_json::json!({"replay":r.replay,"outcome":match r.outcome {
                 mover_store::RetryOutcome::Accepted => "accepted",
@@ -2029,7 +2035,7 @@ fn retry_response(store: &Store, o: &mover_store::RetryOccurrence) -> Response {
         Err(StoreError::ActionConflict) => error(409, "command_conflict", false, None),
         Err(StoreError::InvalidContext) => error(400, "invalid_retry_context", false, None),
         Err(StoreError::ReceiptCapacity) => error(503, "service_busy", true, None),
-        Err(StoreError::Quarantined) => quarantined_response(Some(o.job_id)),
+        Err(StoreError::Quarantined) => quarantined_response(Some(id)),
         Err(_) => error(503, "storage_unavailable", true, None),
     }
 }
@@ -3111,6 +3117,87 @@ async fn serve_inner(
 
 #[cfg(test)]
 mod history_tests {
+    #[test]
+    fn action_result_mappers_keep_quarantine_distinct_from_storage_errors() {
+        use mover_store::StoreError::{CorruptState, Quarantined};
+        for r in [
+            super::clear_result(7, Err(Quarantined)),
+            super::retry_result(7, Err(Quarantined)),
+        ] {
+            assert_eq!(
+                (r.status, r.error, r.retryable),
+                (409, Some("job_quarantined"), false)
+            );
+            assert_eq!(r.job_id.as_deref(), Some("7"));
+            assert!(!r.source_paths_released);
+            assert!(r.details.is_none());
+        }
+        for r in [
+            super::clear_result(7, Err(CorruptState)),
+            super::retry_result(7, Err(CorruptState)),
+        ] {
+            assert_eq!(
+                (r.status, r.error, r.retryable),
+                (503, Some("storage_unavailable"), true)
+            );
+            assert_eq!(r.job_id, None);
+            assert!(!r.source_paths_released);
+            assert!(r.details.is_none());
+        }
+    }
+
+    #[test]
+    fn retry_result_mapper_preserves_specific_conflicts_and_capacity_errors() {
+        use mover_store::StoreError;
+        for (error, status, code, retryable) in [
+            (StoreError::ReviewConflict, 409, "review_conflict", false),
+            (StoreError::ActionConflict, 409, "command_conflict", false),
+            (
+                StoreError::InvalidContext,
+                400,
+                "invalid_retry_context",
+                false,
+            ),
+            (StoreError::ReceiptCapacity, 503, "service_busy", true),
+        ] {
+            let r = super::retry_result(7, Err(error));
+            assert_eq!(
+                (r.status, r.error, r.retryable),
+                (status, Some(code), retryable)
+            );
+            assert_eq!(r.job_id, None);
+            assert!(!r.source_paths_released);
+        }
+    }
+
+    #[test]
+    fn action_result_mappers_preserve_success_outcomes_and_replay() {
+        use mover_store::{ClearOutcome, RetryOutcome, RetryResult};
+        for (outcome, label) in [
+            (ClearOutcome::Cleared, "cleared"),
+            (ClearOutcome::Skipped, "skipped"),
+            (ClearOutcome::Busy, "busy"),
+        ] {
+            let r = super::clear_result(7, Ok(outcome));
+            assert_eq!((r.status, r.error), (200, None));
+            assert_eq!(r.details, Some(serde_json::json!({"outcome":label})));
+        }
+        for (outcome, label) in [
+            (RetryOutcome::Accepted, "accepted"),
+            (RetryOutcome::Failed, "failed"),
+            (RetryOutcome::Skipped, "skipped"),
+        ] {
+            for replay in [false, true] {
+                let r = super::retry_result(7, Ok(RetryResult { outcome, replay }));
+                assert_eq!((r.status, r.error), (200, None));
+                assert_eq!(
+                    r.details,
+                    Some(serde_json::json!({"outcome":label,"replay":replay}))
+                );
+            }
+        }
+    }
+
     #[test]
     fn claim_deadline_gate_does_not_retry_quarantine_as_storage_failure() {
         let r = super::claim_block_gate(Err(mover_store::StoreError::Quarantined), 7)
