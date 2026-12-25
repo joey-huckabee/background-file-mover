@@ -833,3 +833,52 @@ deterministically timed out at directory/prepared. Both cold-create and
 destination helpers now send worker SIGKILL, immediately kill/reap the parent,
 then wait for worker PID disappearance before taking fresh exclusion. This
 supersedes the earlier parent-alive ordering; assertions and deadlines remain.
+## 2026-12-25 RELEASE BLOCKER: signal-stop exit 1 recurred
+
+Coordinator's local qualification full run at #178 `f8935824` failed
+`destination_allocation_crash_cells_preserve_custody_and_fence_unattached_objects`
+at support/destination_allocations.rs:119: SIGINT requested, exit code 1, no
+terminating signal/core, service no longer alive. This is a product error exit,
+not a graceful-stop timeout. Stderr was completely redacted and the WSL /tmp log
+was lost on restart. Attribution remains OPEN; release is blocked now, not only
+on another recurrence. No local run identifier was supplied.
+
+Opt-in lab capture: set `FILE_MOVER_TEST_RAW_STDERR_DIR=raw-stop-stderr` when
+running the test. The value must be one relative directory name underneath each
+private fixture root; absolute/traversal/multi-component/symlink or public-mode
+directories refuse. On stop failure only, save at most the last 8192 bytes as
+`raw-stop-stderr/stop-PID.stderr` (0600, create-new; directory 0700), sync it and
+preserve the fixture root. The console reports only capture status and the
+existing sanitized excerpt, never raw bytes. CI/GITHUB_ACTIONS environments
+disable capture even if the opt-in is set. Off by default; successful fixtures
+are removed normally. Files may contain disposable lab secrets: keep private,
+never commit/upload them, inspect locally and remove the preserved fixture when
+finished. Find the files under the test's temporary root; this does not protect
+an ephemeral filesystem from being destroyed. Diagnostic-reader capture uses
+its existing bounded text buffer (invalid UTF-8 may already be replaced).
+
+Supplemental checks: both-mode workspace/all-test-target compile and Clippy
+passed; all four stop-diagnostic controls passed in each emulated API binary,
+including private opt-in, byte cap, no overwrite, unsafe-path refusal and no
+console canary leak. Native signal-stop recurrence reproduction remains open.
+
+Exit-1 audit: main propagates serve_configured's error; an operator signal only
+requests shutdown, it does not erase an earlier lifecycle failure. Before READY,
+configuration, custody/bootstrap, account/TLS/listener setup and readiness
+supervision can refuse. After READY, endpoint validation, listener accept,
+accepted socket conversion/duplication and lifecycle.result can return errors.
+Worker persistence failures and supervised thread/monitor panics latch lifecycle
+failure; drop joins workers and preserves those failures. Two confirmed risky
+paths are queued immediately after this diagnostic patch: accepted? propagates
+temporary accept errors; delivery post-processing can record problems/retry
+failures after stop. Neither is yet proven to explain this lost-stderr event.
+Do not mask genuine prior failures or relax any custody/shutdown assertion.
+
+
+#178 SLES-container follow-up: its PID 1 is sleep infinity, so an orphaned
+killed worker can remain a zombie forever. The bounded observer now accepts
+NotFound or state Z from /proc/PID/stat (parsed after the last closing parenthesis).
+Zombie exit has released file descriptors/locks; normal InstanceGuard and
+prepare_workers checks still run unchanged. Parent-first kill ordering stays.
+An existing but running worker or a malformed/unreadable stat never counts as
+exited. The earlier literal PID-disappearance requirement is superseded.

@@ -49,18 +49,30 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 // A successful signal command is not an exit acknowledgement. Crash-cut callers
 // kill/reap the coordinator first, then observe worker exit before fresh exclusion.
-fn wait_worker_pid_gone(pid: u32) {
-    let path = format!("/proc/{pid}");
+fn worker_stat_is_zombie(stat: &str) -> bool {
+    let (_, fields) = stat.rsplit_once(") ").expect("worker stat framing");
+    fields.split_whitespace().next().expect("worker stat state") == "Z"
+}
+#[test]
+fn worker_exit_parser_handles_parentheses_in_comm_without_accepting_live_states() {
+    assert!(worker_stat_is_zombie("42 (worker ) name) Z 1 2 3"));
+    for state in ["R", "S", "D", "T"] {
+        assert!(!worker_stat_is_zombie(&format!("42 (worker ) name) {state} 1 2 3")));
+    }
+}
+fn wait_worker_exited(pid: u32) {
+    let path = format!("/proc/{pid}/stat");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match std::fs::metadata(&path) {
+        match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => panic!("worker PID {pid} observation failed: {e}"),
+            Ok(stat) if worker_stat_is_zombie(&stat) => return,
             Ok(_) => (),
         }
         assert!(
             Instant::now() < deadline,
-            "worker PID {pid} still present after 30s"
+            "worker PID {pid} still running after 30s"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -2718,7 +2730,8 @@ impl Fixture {
                         &mut child,
                         requested,
                         status,
-                        self.diagnostics.as_deref()
+                        self.diagnostics.as_deref(),
+                        Some(&self.root)
                     )
                 );
                 break;
@@ -2732,7 +2745,8 @@ impl Fixture {
                         &mut child,
                         requested,
                         status,
-                        self.diagnostics.as_deref()
+                        self.diagnostics.as_deref(),
+                        Some(&self.root)
                     )
                 );
             }
@@ -2880,7 +2894,9 @@ impl Drop for Fixture {
         if let Some(diagnostics) = &self.diagnostics {
             diagnostics.finish();
         }
-        std::fs::remove_dir_all(&self.root).unwrap();
+        if !stop_diagnostics::preserve_raw_fixture(&self.root) {
+            std::fs::remove_dir_all(&self.root).unwrap();
+        }
     }
 }
 fn post_bytes(body: &Value) -> Vec<u8> {

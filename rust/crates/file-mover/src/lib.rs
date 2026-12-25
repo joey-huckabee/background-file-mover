@@ -1744,7 +1744,18 @@ fn resume_response(store: &Store, id: i64, input: ResumeInput) -> Response {
         actor: "trusted-loopback-operator".into(),
         reason: input.reason,
     };
-    match store.resume_delivery(id, &request, now()) {
+    resume_result(
+        id,
+        &request.command_id,
+        store.resume_delivery(id, &request, now()),
+    )
+}
+fn resume_result(
+    id: i64,
+    command_id: &str,
+    result: mover_store::Result<mover_store::ResumeReceipt>,
+) -> Response {
+    match result {
         Ok(receipt) => Response {
             status: 200,
             job_id: Some(id.to_string()),
@@ -1752,9 +1763,10 @@ fn resume_response(store: &Store, id: i64, input: ResumeInput) -> Response {
             source_paths_released: true,
             error: None,
             retryable: false,
-            details: Some(
-                serde_json::json!({"action":"DeliveryResumeScheduled","command_id":request.command_id,"review_epoch":receipt.review_epoch,"replay":receipt.replay}),
-            ),
+            details: Some(serde_json::json!({
+                "action":"DeliveryResumeScheduled", "command_id":command_id,
+                "review_epoch":receipt.review_epoch, "replay":receipt.replay,
+            })),
         },
         Err(StoreError::NotFound) => error(404, "not_found", false, None),
         Err(StoreError::InvalidContext) => error(400, "invalid_resume", false, Some(id)),
@@ -1968,7 +1980,11 @@ fn clear_result(id: i64, result: mover_store::Result<mover_store::ClearOutcome>)
     }
 }
 fn delete_preview_response(store: &Store, id: i64, scope: mover_store::DeletionScope) -> Response {
-    match store.deletion_preview(id, scope) {
+    delete_preview_result(id, store.deletion_preview(id, scope))
+}
+type DeletePreviewResult = mover_store::Result<Option<(Vec<mover_store::DeleteTarget>, String)>>;
+fn delete_preview_result(id: i64, result: DeletePreviewResult) -> Response {
+    match result {
         Ok(Some((targets, fingerprint))) => observed(serde_json::json!({
             "fingerprint": fingerprint,
             "targets": targets.iter().map(|t| serde_json::json!({
@@ -1993,7 +2009,16 @@ fn delete_start_response(
     proof_digest: &str,
     confirmed: &str,
 ) -> Response {
-    match store.start_deletion(id, scope, principal, proof_digest, confirmed, now()) {
+    delete_start_result(
+        id,
+        store.start_deletion(id, scope, principal, proof_digest, confirmed, now()),
+    )
+}
+fn delete_start_result(
+    id: i64,
+    result: mover_store::Result<mover_store::DeletionStart>,
+) -> Response {
+    match result {
         Ok(mover_store::DeletionStart::Started(v)) => {
             observed(serde_json::json!({"outcome":"started","status":deletion_view(&v)}))
         }
@@ -2092,7 +2117,18 @@ fn missing_reset_response(store: &Store, id: i64, input: MissingResetInput) -> R
         actor: "trusted-loopback-operator".into(),
         reason: input.reason,
     };
-    match store.reset_missing(id, &request, now()) {
+    missing_reset_result(
+        id,
+        &request.command_id,
+        store.reset_missing(id, &request, now()),
+    )
+}
+fn missing_reset_result(
+    id: i64,
+    command_id: &str,
+    result: mover_store::Result<mover_store::MissingResetReceipt>,
+) -> Response {
+    match result {
         Ok(receipt) => Response {
             status: 200,
             job_id: Some(id.to_string()),
@@ -2100,9 +2136,11 @@ fn missing_reset_response(store: &Store, id: i64, input: MissingResetInput) -> R
             source_paths_released: false,
             error: None,
             retryable: false,
-            details: Some(
-                serde_json::json!({"action":"MissingDeadlineReset","command_id":request.command_id,"missing_review_epoch":receipt.review_epoch,"new_deadline":receipt.new_deadline,"replay":receipt.replay}),
-            ),
+            details: Some(serde_json::json!({
+                "action":"MissingDeadlineReset", "command_id":command_id,
+                "missing_review_epoch":receipt.review_epoch,
+                "new_deadline":receipt.new_deadline, "replay":receipt.replay,
+            })),
         },
         Err(StoreError::NotFound) => error(404, "not_found", false, None),
         Err(StoreError::InvalidContext) => error(400, "invalid_missing_reset", false, Some(id)),
@@ -3117,6 +3155,84 @@ async fn serve_inner(
 
 #[cfg(test)]
 mod history_tests {
+    fn remaining_action_results(error: fn() -> mover_store::StoreError) -> [super::Response; 4] {
+        [
+            super::resume_result(7, "command", Err(error())),
+            super::missing_reset_result(7, "command", Err(error())),
+            super::delete_preview_result(7, Err(error())),
+            super::delete_start_result(7, Err(error())),
+        ]
+    }
+
+    #[test]
+    fn remaining_action_mappers_pin_quarantine_status_and_retryability() {
+        for r in remaining_action_results(|| mover_store::StoreError::Quarantined) {
+            assert_eq!(
+                (r.status, r.error, r.retryable),
+                (409, Some("job_quarantined"), false)
+            );
+            assert_eq!(r.job_id.as_deref(), Some("7"));
+            assert!(!r.source_paths_released);
+            assert!(r.details.is_none());
+        }
+        for r in remaining_action_results(|| mover_store::StoreError::CorruptState) {
+            assert_eq!(
+                (r.status, r.error, r.retryable),
+                (503, Some("storage_unavailable"), true)
+            );
+            assert!(!r.source_paths_released);
+            assert!(r.details.is_none());
+        }
+    }
+
+    #[test]
+    fn remaining_action_mappers_preserve_receipts_and_no_work() {
+        let resumed = super::resume_result(
+            7,
+            "resume-command",
+            Ok(mover_store::ResumeReceipt {
+                review_epoch: 3,
+                replay: true,
+            }),
+        );
+        assert_eq!(resumed.status, 200);
+        assert!(resumed.source_paths_released);
+        assert_eq!(
+            resumed.details,
+            Some(serde_json::json!({
+                "action":"DeliveryResumeScheduled", "command_id":"resume-command",
+                "review_epoch":3, "replay":true,
+            }))
+        );
+        let reset = super::missing_reset_result(
+            7,
+            "reset-command",
+            Ok(mover_store::MissingResetReceipt {
+                review_epoch: 4,
+                new_deadline: 500,
+                replay: false,
+            }),
+        );
+        assert_eq!(reset.status, 200);
+        assert!(!reset.source_paths_released);
+        assert_eq!(
+            reset.details,
+            Some(serde_json::json!({
+                "action":"MissingDeadlineReset", "command_id":"reset-command",
+                "missing_review_epoch":4, "new_deadline":500, "replay":false,
+            }))
+        );
+        let preview = super::delete_preview_result(7, Ok(None));
+        assert_eq!(preview.status, 200);
+        assert_eq!(
+            preview.details,
+            Some(serde_json::json!({"fingerprint":null,"targets":[]}))
+        );
+        let start = super::delete_start_result(7, Ok(mover_store::DeletionStart::NoWork));
+        assert_eq!(start.status, 200);
+        assert_eq!(start.details, Some(serde_json::json!({"outcome":"none"})));
+    }
+
     #[test]
     fn action_result_mappers_keep_quarantine_distinct_from_storage_errors() {
         use mover_store::StoreError::{CorruptState, Quarantined};

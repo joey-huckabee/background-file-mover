@@ -50,7 +50,7 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     if worker != coordinator {
-        wait_worker_pid_gone(worker);
+        wait_worker_exited(worker);
     }
     std::fs::write(resume.0.join("go"), b"").unwrap();
     let end = Instant::now() + Duration::from_secs(30);

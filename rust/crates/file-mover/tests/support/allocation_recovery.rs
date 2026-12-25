@@ -332,7 +332,7 @@ fn interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early(
         );
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        wait_worker_pid_gone(worker);
+        wait_worker_exited(worker);
         let excluded = mover_fs::InstanceGuard::for_database(
             f.root.join("state/jobs.sqlite").to_str().unwrap(),
         )
