@@ -400,8 +400,28 @@ mod tests {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
+    // Correctness tests include synchronous writer commits in after_snapshot.
+    // They do not measure service latency. Bypass the production one-second cap
+    // only here; timeout controls below still use the public constructor.
     fn budget() -> Budget {
-        Budget::new(Instant::now() + Duration::from_secs(1))
+        let mut budget = Budget::new(Instant::now());
+        budget.until = Instant::now() + Duration::from_secs(60);
+        budget
+    }
+    #[test]
+    fn expired_query_budget_returns_worker_stopped_without_poisoning_reader() {
+        let f = Fixture::new();
+        let writer = Store::open(f.db()).unwrap();
+        let mut reader = Reader::open(&writer.read_context().unwrap()).unwrap();
+        let expired = Budget::new(Instant::now());
+        assert!(matches!(
+            reader.query(Query::Status(1), &expired),
+            Err(StoreError::WorkerStopped)
+        ));
+        assert!(reader.healthy());
+        let start = Instant::now();
+        let capped = Budget::new(start + Duration::from_secs(60));
+        assert!(capped.until <= Instant::now() + Duration::from_secs(1));
     }
     #[test]
     fn fast_reader_is_read_only_and_keeps_startup_limits() {
@@ -516,11 +536,17 @@ mod tests {
             limit: 256,
             descending: false,
         };
-        match reader.query(query(), &budget()).unwrap() {
+        match reader
+            .query(query(), &budget())
+            .unwrap_or_else(|error| panic!("snapshot consistency query failed: {error:?}"))
+        {
             Snapshot::Page { rows, .. } => assert!(rows.is_empty(), "page mixed snapshots"),
             _ => panic!("page shape"),
         }
-        match reader.query(query(), &budget()).unwrap() {
+        match reader
+            .query(query(), &budget())
+            .unwrap_or_else(|error| panic!("snapshot consistency query failed: {error:?}"))
+        {
             Snapshot::Page { rows, .. } => {
                 assert_eq!(rows.len(), 1, "next transaction must be fresh")
             }
@@ -593,7 +619,7 @@ mod tests {
         let writer = Store::open(f.db()).unwrap();
         let mut reader = Reader::open(&writer.read_context().unwrap()).unwrap();
         let interrupt = reader.interrupt_handle();
-        let budget = Arc::new(budget());
+        let budget = Arc::new(Budget::new(Instant::now() + Duration::from_secs(1)));
         let done = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
             let monitor_budget = budget.clone();
@@ -629,12 +655,7 @@ mod tests {
         // Even repeated monitor ticks after finishing must not interrupt reuse.
         budget.interrupt(&reader.interrupt_handle());
         assert!(matches!(
-            reader
-                .query(
-                    Query::Status(1),
-                    &Budget::new(Instant::now() + Duration::from_secs(1))
-                )
-                .unwrap(),
+            reader.query(Query::Status(1), &self::budget()).unwrap(),
             Snapshot::Status(None)
         ));
         assert!(reader.healthy());
