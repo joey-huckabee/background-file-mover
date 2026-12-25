@@ -55,6 +55,270 @@ const REASONS: &[&str] = &[
     "watchdog_registration_failed",
     "worker_exited_before_readiness",
 ];
+// Closed program/kernel vocabulary; unknown values are marked, never echoed.
+const THREAD_NAMES: &[&str] = &[
+    "file-mover",
+    "qualification-d",
+    "qualification-r",
+    "mover-sqlite",
+    "mover-read-moni",
+    "mover-read-0",
+    "mover-read-1",
+    "mover-read-2",
+    "mover-read-3",
+    "mover-read-4",
+    "mover-read-5",
+    "mover-read-6",
+    "mover-read-7",
+    "mover-status",
+    "mover-local-cla",
+    "mover-local-del",
+    "mover-delivery-",
+    "mover-source-sp",
+    "mover-source-bo",
+    "mover-lifecycle",
+    "mover-account",
+    "mover-notify",
+    "mover-log-stder",
+    "mover-log-file",
+    "mover-tls-loade",
+    "mover-tls-ipc",
+    "mover-tls-execu",
+    "admin-verifier",
+    "lab-signal",
+    "tokio-runtime-w",
+];
+const KERNEL_WAITS: &[&str] = &[
+    "0",
+    "do_epoll_wait",
+    "ep_poll",
+    "futex_do_wait",
+    "futex_wait_queue_me",
+    "futex_wait_queue",
+    "futex_wait",
+    "futex_wait_multiple",
+    "do_futex",
+    "hrtimer_nanosleep",
+    "do_nanosleep",
+    "pipe_read",
+    "pipe_write",
+    "wait_woken",
+    "do_wait",
+    "kernel_wait4",
+    "wait_for_completion",
+    "wait_for_completion_killable",
+    "wait_for_completion_io",
+    "wait_for_completion_state",
+    "bit_wait",
+    "bit_wait_io",
+    "folio_wait_bit_common",
+    "filemap_fdatawait_range",
+    "io_schedule",
+    "schedule",
+    "schedule_timeout",
+    "schedule_hrtimeout_range_clock",
+    "jbd2_log_wait_commit",
+    "jbd2_complete_transaction",
+    "wait_on_page_bit_common",
+    "wait_on_page_bit",
+    "wait_on_buffer",
+    "__wait_on_buffer",
+    "balance_dirty_pages",
+    "balance_dirty_pages_ratelimited",
+    "nfs_wait_bit_killable",
+    "nfs_wait_on_request",
+    "nfs_wait_on_seqid",
+    "rpc_wait_bit_killable",
+    "rpc_wait_for_completion_task",
+    "xprt_wait_for_buffer_space",
+    "__skb_wait_for_more_packets",
+    "unix_stream_read_generic",
+    "unix_stream_data_wait",
+    "inet_csk_accept",
+    "do_sys_poll",
+    "poll_schedule_timeout",
+    "do_select",
+    "sk_wait_data",
+];
+const SHUTDOWN_STAGES: &[&str] = &[
+    "connections",
+    "tls_executor",
+    "password_verifier",
+    "account_control",
+    "admin_ingress",
+    "endpoints",
+    "native_ingress",
+    "worker_drop",
+    "worker_drain",
+    "readers",
+    "claim_queue_stop",
+    "status_join",
+    "claim_join",
+    "delivery_joins",
+    "worker_fields",
+    "done",
+];
+fn gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
+}
+fn task_state(stat: &str) -> Option<&str> {
+    let state = stat.rsplit_once(") ")?.1.split_ascii_whitespace().next()?;
+    (state.len() == 1 && "RSDZTtXxKWPI".contains(state)).then_some(state)
+}
+fn thread_line(tid: u32, comm: &str, state: &str, wchan: &str) -> String {
+    let comm = if THREAD_NAMES.contains(&comm) {
+        comm
+    } else {
+        "[redacted]"
+    };
+    let wchan = if KERNEL_WAITS.contains(&wchan) {
+        wchan
+    } else {
+        "[redacted]"
+    };
+    format!("stop_thread tid={tid} comm={comm} state={state} wchan={wchan}")
+}
+fn fixed_line(line: &str) -> Option<String> {
+    let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+    match fields.as_slice() {
+        ["file-mover:", "shutdown_stage", stage, elapsed] => {
+            let stage = stage.strip_prefix("stage=")?;
+            let elapsed = elapsed.strip_prefix("elapsed_ms=")?;
+            if !SHUTDOWN_STAGES.contains(&stage) || elapsed.len() > 20 {
+                return None;
+            }
+            let elapsed = elapsed.parse::<u64>().ok()?;
+            Some(format!(
+                "file-mover: shutdown_stage stage={stage} elapsed_ms={elapsed}"
+            ))
+        }
+        [
+            "file-mover:",
+            "stop_signal_received",
+            "signal=SIGINT" | "signal=SIGTERM",
+        ] => Some(fields.join(" ")),
+        ["stop_thread", tid, comm, state, wchan] => {
+            let tid = tid.strip_prefix("tid=")?;
+            if tid.len() > 10 {
+                return None;
+            }
+            let state = state.strip_prefix("state=")?;
+            if state.len() != 1 || !"RSDZTtXxKWPI".contains(state) {
+                return None;
+            }
+            Some(thread_line(
+                tid.parse().ok()?,
+                comm.strip_prefix("comm=")?,
+                state,
+                wchan.strip_prefix("wchan=")?,
+            ))
+        }
+        _ => None,
+    }
+}
+pub(super) fn shutdown_receipt(line: &str) -> bool {
+    (line.starts_with("file-mover: shutdown_stage ")
+        || line.starts_with("file-mover: stop_signal_received "))
+        && fixed_line(line).as_deref() == Some(line)
+}
+fn small_proc(path: &Path, cap: usize) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(cap as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > cap {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+fn snapshot_tasks(root: &Path) -> String {
+    snapshot_tasks_with_budget(root, std::time::Duration::from_millis(100))
+}
+fn snapshot_tasks_with_budget(root: &Path, budget: std::time::Duration) -> String {
+    const THREADS: usize = 64;
+    let started = std::time::Instant::now();
+    let mut tids = Vec::new();
+    let mut errors = 0;
+    let mut vanished = 0;
+    let mut truncated = false;
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) => {
+            return format!(
+                "stop_threads unavailable={}",
+                if gone(&e) { "gone" } else { "read_error" }
+            );
+        }
+    };
+    for (index, entry) in entries.take(257).enumerate() {
+        if index == 256 {
+            truncated = true;
+            break;
+        }
+        match entry {
+            Ok(entry) => {
+                if let Some(tid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    tids.push(tid);
+                }
+            }
+            Err(e) if gone(&e) => vanished += 1,
+            Err(_) => errors += 1,
+        }
+    }
+    tids.sort_unstable();
+    if tids.len() > THREADS {
+        truncated = true;
+        tids.truncate(THREADS);
+    }
+    let mut output = String::new();
+    for tid in tids {
+        if started.elapsed() >= budget {
+            truncated = true;
+            break;
+        }
+        let task = root.join(tid.to_string());
+        let row = (|| -> std::io::Result<String> {
+            let comm = small_proc(&task.join("comm"), 64)?;
+            let stat = small_proc(&task.join("stat"), 4096)?;
+            let wchan = small_proc(&task.join("wchan"), 256)?;
+            let state = task_state(&stat).ok_or(std::io::ErrorKind::InvalidData)?;
+            Ok(thread_line(
+                tid,
+                comm.trim_end_matches('\n'),
+                state,
+                wchan.trim_end_matches('\n'),
+            ))
+        })();
+        match row {
+            Ok(row) => {
+                if output.len() + row.len() + 2 > 8192 {
+                    truncated = true;
+                    break;
+                }
+                if !output.is_empty() {
+                    output.push_str("; ");
+                }
+                output.push_str(&row);
+            }
+            Err(e) if gone(&e) => vanished += 1,
+            Err(_) => errors += 1,
+        }
+    }
+    format!(
+        "stop_threads=[{output}] truncated={truncated} vanished={vanished} \
+        errors={errors} capture_ms={}",
+        started.elapsed().as_millis()
+    )
+}
+/// Deadline-only, before SIGKILL. Reads no environ, cmdline, stacks or payload.
+pub(super) fn thread_snapshot(pid: u32) -> String {
+    snapshot_tasks(&std::path::PathBuf::from(format!("/proc/{pid}/task")))
+}
+
 fn excerpt(bytes: &[u8]) -> String {
     let bytes = &bytes[bytes.len().saturating_sub(TAIL)..];
     let text = String::from_utf8_lossy(bytes);
@@ -111,12 +375,16 @@ fn excerpt(bytes: &[u8]) -> String {
         "restart",
         "blocked",
     ];
-    let mut lines = text.lines().rev().take(12).collect::<Vec<_>>();
+    let mut lines = text.lines().rev().take(32).collect::<Vec<_>>();
     lines.reverse();
     let mut output = String::new();
     for line in lines {
         if !output.is_empty() {
             output.push_str("; ");
+        }
+        if let Some(line) = fixed_line(line) {
+            output.push_str(&line);
+            continue;
         }
         for word in line.split_ascii_whitespace().take(40) {
             let word = word.trim_matches(|c: char| {
@@ -130,7 +398,9 @@ fn excerpt(bytes: &[u8]) -> String {
             output.push(' ');
         }
     }
-    output.truncate(output.len().min(4096)); // Output is ASCII vocabulary only.
+    // Keep the most recent evidence if redaction expands the bounded tail.
+    let excess = output.len().saturating_sub(4096);
+    output.drain(..excess); // Output is ASCII vocabulary only.
     output
 }
 fn read_tail(reader: &mut impl Read) -> (Vec<u8>, &'static str) {
@@ -331,4 +601,79 @@ fn raw_stop_tail_is_private_opt_in_bounded_and_refuses_unsafe_paths() {
     assert!(raw_tail(&root, Some("private".as_ref()), false, 1, b"replacement").is_err());
     assert_eq!(std::fs::read(file).unwrap(), saved);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stop_trace_sanitizer_keeps_only_fixed_receipts_and_kernel_thread_fields() {
+    let input = concat!(
+        "file-mover: stop_signal_received signal=SIGTERM\n",
+        "file-mover: stop_signal_received signal=SIGINT\n",
+        "file-mover: shutdown_stage stage=claim_join elapsed_ms=4999\n",
+        "stop_thread tid=71 comm=mover-sqlite state=D wchan=jbd2_log_wait_commit\n",
+        "file-mover: shutdown_stage stage=CANARY elapsed_ms=5\n",
+        "file-mover: shutdown_stage stage=readers elapsed_ms=/private/token\n",
+        "stop_thread tid=72 comm=CANARY state=S wchan=secret_payload\n",
+    );
+    assert!(shutdown_receipt(
+        "file-mover: shutdown_stage stage=readers elapsed_ms=0"
+    ));
+    assert!(!shutdown_receipt(
+        "file-mover: shutdown_stage stage=readers elapsed_ms=0 CANARY"
+    ));
+    let output = excerpt(input.as_bytes());
+    assert!(output.contains("stop_signal_received signal=SIGTERM"));
+    assert!(output.contains("stop_signal_received signal=SIGINT"));
+    assert!(output.contains("stage=claim_join elapsed_ms=4999"));
+    assert!(output.contains("tid=71 comm=mover-sqlite state=D wchan=jbd2_log_wait_commit"));
+    assert!(output.contains("tid=72 comm=[redacted] state=S wchan=[redacted]"));
+    for secret in ["CANARY", "/private", "token", "secret_payload"] {
+        assert!(!output.contains(secret), "leaked {secret}");
+    }
+}
+
+#[test]
+fn stop_thread_snapshot_is_bounded_sanitized_and_ignores_vanished_tasks() {
+    let root = std::env::temp_dir().join(format!("stop-proc-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    for tid in 1..=66 {
+        let task = root.join(tid.to_string());
+        std::fs::create_dir(&task).unwrap();
+        if tid == 2 {
+            continue;
+        } // Gone between enumeration and reading comm.
+        std::fs::write(
+            task.join("comm"),
+            if tid == 3 { "CANARY" } else { "mover-sqlite\n" },
+        )
+        .unwrap();
+        // The embedded comm (including closing parentheses) must never echo.
+        std::fs::write(
+            task.join("stat"),
+            format!("{tid} (CANARY ) nested)) D 1 2 3\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            task.join("wchan"),
+            if tid == 3 {
+                "/private/payload"
+            } else {
+                "jbd2_log_wait_commit\n"
+            },
+        )
+        .unwrap();
+    }
+    // Fixture-I/O scheduling must not make the vocabulary/cap assertions flaky.
+    let snapshot = snapshot_tasks_with_budget(&root, std::time::Duration::MAX);
+    assert!(snapshot.contains("comm=mover-sqlite state=D wchan=jbd2_log_wait_commit"));
+    assert!(snapshot.contains("tid=3 comm=[redacted] state=D wchan=[redacted]"));
+    assert!(snapshot.contains("truncated=true") && snapshot.contains("vanished=1"));
+    assert!(!snapshot.contains("CANARY") && !snapshot.contains("private"));
+    assert!(snapshot.len() < 8400);
+    assert!(gone(&std::io::Error::from_raw_os_error(2)));
+    assert!(gone(&std::io::Error::from_raw_os_error(3)));
+    assert!(!gone(&std::io::Error::from_raw_os_error(5)));
+    let zero = snapshot_tasks_with_budget(&root, std::time::Duration::ZERO);
+    assert!(zero.contains("stop_threads=[] truncated=true"));
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(snapshot_tasks(&root), "stop_threads unavailable=gone");
 }

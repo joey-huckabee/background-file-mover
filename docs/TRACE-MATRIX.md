@@ -442,3 +442,12 @@ off. Accounting/source fences, complete typed records and successful marker
 restart remain before activation; no trace/RC/FR status changes or new native
 performance result are claimed. Coordinator #184 results and its unassigned
 store-rerun observation are recorded separately.
+
+## R17: stop-latency attribution diagnostics (2026-12-25)
+
+[Stop-latency diagnostics](STOP-LATENCY-DIAGNOSTICS.md) add fixed signal/stage
+receipts and a bounded proc-task sample before the existing harness SIGKILL.
+The #185 SIGTERM-timeout occurrence and 60 non-reproductions are recorded as
+unattributed; the coordinator-local log was not inspected by this worker. The
+five-second deadline and service budget remain unchanged. No trace/RC/FR or
+custody-activation status changes; release remains blocked on stop attribution.

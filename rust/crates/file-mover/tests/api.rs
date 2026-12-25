@@ -2834,10 +2834,19 @@ impl Fixture {
                 break;
             }
             if Instant::now() >= deadline {
-                child.kill().unwrap();
+                let threads = stop_diagnostics::thread_snapshot(child.id());
+                if let Err(error) = child.kill() {
+                    // A child may exit during the bounded snapshot. Reap that
+                    // exit too; do not lose evidence to a kill(ESRCH) unwrap.
+                    assert!(
+                        error.raw_os_error() == Some(3),
+                        "graceful shutdown timeout: {threads}; kill failed: {:?}",
+                        error.kind()
+                    );
+                }
                 let status = child.wait().unwrap();
                 panic!(
-                    "graceful shutdown timeout: {}",
+                    "graceful shutdown timeout: {threads}; {}",
                     stop_diagnostics::failure(
                         &mut child,
                         requested,
@@ -3418,6 +3427,53 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
             "Source-space admission policy: {}\n",
             serde_json::to_string(&c.source_space_admission).unwrap()
         ));
+        let text = String::from_utf8(err).unwrap();
+        let receipts = text
+            .lines()
+            .filter(|line| stop_diagnostics::shutdown_receipt(line))
+            .collect::<Vec<_>>();
+        let stages = receipts
+            .iter()
+            .filter_map(|line| {
+                line.strip_prefix("file-mover: shutdown_stage stage=")
+                    .and_then(|rest| rest.split_once(" elapsed_ms=").map(|(stage, _)| stage))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            vec![
+                "connections",
+                "tls_executor",
+                "password_verifier",
+                "account_control",
+                "admin_ingress",
+                "endpoints",
+                "native_ingress",
+                "worker_drop",
+                "worker_drain",
+                "readers",
+                "claim_queue_stop",
+                "status_join",
+                "claim_join",
+                "delivery_joins",
+                "worker_fields",
+                "done",
+            ]
+        );
+        assert_eq!(
+            receipts
+                .iter()
+                .filter(|line| line.starts_with("file-mover: stop_signal_received signal="))
+                .count(),
+            1
+        );
+        // Only the explicitly added, validated records vary in elapsed time.
+        // Everything else retains the original byte-for-byte OFF contract.
+        let err = text
+            .split_inclusive('\n')
+            .filter(|line| !stop_diagnostics::shutdown_receipt(line.trim_end_matches('\n')))
+            .collect::<String>()
+            .into_bytes();
         assert_eq!(err, expected.as_bytes());
         assert!(!f.root.join("never-created-logs").exists());
         captured.push((out, err));

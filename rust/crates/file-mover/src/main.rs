@@ -561,14 +561,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let terminate_stop = lifecycle.clone();
                     tokio::spawn(async move {
                         while terminate.recv().await.is_some() {
-                            terminate_stop.request_shutdown();
+                            terminate_stop
+                                .signal_stop_received(file_mover::control::StopSignal::Terminate);
                         }
                     });
                 }
                 let signal_stop = lifecycle.clone();
                 tokio::spawn(async move {
                     while tokio::signal::ctrl_c().await.is_ok() {
-                        signal_stop.request_shutdown();
+                        signal_stop
+                            .signal_stop_received(file_mover::control::StopSignal::Interrupt);
                     }
                 });
                 file_mover::ingress::serve_configured(config, lifecycle.clone()).await

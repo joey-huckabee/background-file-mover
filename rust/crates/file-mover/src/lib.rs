@@ -1118,12 +1118,24 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.control.lifecycle.request_stop();
         self.control.lifecycle.phase("Draining");
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::WorkerDrain);
         let _ = mover_fs::qualification_pause("shutdown_drain");
         self.stop.store(true, Ordering::Relaxed);
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::Readers);
         self.readers.take(); // Join/close readers while writer and instance remain owned.
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::ClaimQueueStop);
         if let Some(sender) = self.sender.take() {
             sender.stop();
         }
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::StatusJoin);
         self.observer.take();
         if let Some(t) = self.observation.take()
             && t.join().is_err()
@@ -1132,6 +1144,9 @@ impl Drop for Worker {
                 .lifecycle
                 .request_failure("observation_thread_panicked");
         }
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::ClaimJoin);
         if let Some(t) = self.thread.take()
             && t.join().is_err()
         {
@@ -1139,6 +1154,9 @@ impl Drop for Worker {
                 .lifecycle
                 .request_failure("claim_thread_panicked");
         }
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::DeliveryJoins);
         for t in self.deliveries.drain(..) {
             if t.join().is_err() {
                 self.control
@@ -1146,6 +1164,11 @@ impl Drop for Worker {
                     .request_failure("delivery_thread_panicked");
             }
         }
+        // Automatic fields still drop after this body: source-space monitor,
+        // writer ownership, lifecycle server and logging. This is not "done".
+        self.control
+            .lifecycle
+            .shutdown_stage(control::ShutdownStage::WorkerFields);
     }
 }
 fn writer_fault_selected() -> bool {
@@ -3178,9 +3201,12 @@ async fn serve_inner(
             }
         }
     }
+    lifecycle.shutdown_stage(control::ShutdownStage::Connections);
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
+    lifecycle.shutdown_stage(control::ShutdownStage::TlsExecutor);
     drop(tls_pool); // Join actual TLS executor exit while control/guard remain owned.
+    lifecycle.shutdown_stage(control::ShutdownStage::PasswordVerifier);
     // A timed-out password verifier may still run; join it before the guard goes.
     if let Some(bound) = &admin_ingress
         && let Some(verifier) = bound.admin.sessions.shutdown()
@@ -3189,11 +3215,17 @@ async fn serve_inner(
     }
     // The account thread (a publication may be in progress) is joined while the
     // instance guard is still owned.
+    lifecycle.shutdown_stage(control::ShutdownStage::AccountControl);
     drop(account_control);
+    lifecycle.shutdown_stage(control::ShutdownStage::AdminIngress);
     drop(admin_ingress);
+    lifecycle.shutdown_stage(control::ShutdownStage::Endpoints);
     drop(endpoints);
+    lifecycle.shutdown_stage(control::ShutdownStage::NativeIngress);
     drop(native);
+    lifecycle.shutdown_stage(control::ShutdownStage::WorkerDrop);
     drop(worker); // Local effects may finish; shutdown does not cancel syscalls.
+    lifecycle.shutdown_stage(control::ShutdownStage::Done);
     lifecycle.result()
 }
 
