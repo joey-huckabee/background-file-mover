@@ -962,3 +962,17 @@ no outcome is inferred here. The stop-attribution release block remains open.
 Supplemental queued-nit checks: both-mode workspace/all-test-target compile and
 Clippy passed; ESRCH/ENOENT versus EIO/EACCES/EMFILE control passed 1/1 per
 emulated API build; fmt/diff checks passed. Native stress outcomes remain open.
+
+### Main stress follow-up reported 2026-12-25
+
+Coordinator reports main `f7ca1509` completed three qualification and two
+production full runs with `FILE_MOVER_TEST_RAW_STDERR_DIR` enabled: all five
+clean, with no stop failure or timing flakes. No run IDs were supplied. This is
+supplemental non-reproduction evidence, not attribution of the earlier SIGINT
+exit 1; the stop failure remains unexplained and release-blocking.
+
+The [quarantine failure-routing follow-up](CUSTODY-FAILURE-ROUTING.md) prevents
+future per-job Quarantined result writes from latching a daemon failure. Records
+are still inactive, so that future path cannot explain the recorded main
+recurrence. Other storage errors and pre-existing lifecycle failures remain
+fatal; the raw-capture setting and assertions are unchanged.

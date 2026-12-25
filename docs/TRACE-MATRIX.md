@@ -419,3 +419,14 @@ records; successful post-restart quarantine, typed records, startup continuation
 accounting and source-fence coverage remain before activation. No startup
 per-history-job marker lookup or trace/RC/FR status change is introduced. Stop
 attribution remains pending and release-blocking.
+
+## R17: Slice 3 refusal routing and pending-WAL opens (2026-12-25)
+
+The [#183 review follow-up](CUSTODY-FAILURE-ROUTING.md) extends persisted-marker
+restart refusal to every opener and checks main/WAL bytes with no writer left.
+The daemon skips per-job Quarantined persistence/eligibility refusals while
+retaining genuine storage failures and sticky lifecycle errors. Other
+request_failure callers are audited in the document. Activation remains off;
+successful restart and remaining actor/startup/accounting/source-fence work stay
+open. Five clean coordinator main stress runs are non-reproduction evidence,
+not stop attribution. No trace status, RC or FR gate changes.
