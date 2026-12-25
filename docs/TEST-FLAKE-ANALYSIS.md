@@ -608,6 +608,40 @@ bounded stderr tail without waiting for EOF from surviving descendants. Do not
 classify the failure as harmless timing noise or change the exit expectation.
 
 
+## Stop-time delivery accounting follow-up
+
+A delivery result used to flow into problem, binding-refusal, retry, capacity
+and deferral persistence even after an operator stop had been observed by the
+worker. A stopped operation could therefore consume a failure attempt or turn
+shutdown-time persistence failure into a latched daemon failure. The new
+Acquire stop check is immediately after delivery returns and before all of
+those writes. Existing durable allocation/transfer facts remain for recovery;
+no receipt is invented, uncertain row retired or syscall cancelled. Previously
+latched service failures still return failure through lifecycle.result.
+
+A qualification-only pause arms on an actual Err delivery result before
+post-processing. The new API case injects payload_copy_write failure, waits for
+the boundary, requests SIGINT/SIGTERM and observes Draining through the independent
+control socket before releasing the worker. It requires the unchanged strict
+exit-0/five-second stop check, no problem or failure/backoff row, and preserved
+held source bytes. Production never reads pause selectors. The case must run
+on the native qualification artifact; a production early-return is not proof.
+The stop-attribution/release block stays open: this is a reviewed-code defect
+fix candidate, not proof of the lost-stderr recurrence's cause.
+
+Both-mode workspace/all-test-target compilation and Clippy passed; the two
+existing first-failure/startup-error lifecycle controls passed per emulated
+build. The new signal boundary case is compiled but not executed here; native
+qualification execution and both SLES gates remain coordinator work.
+
+#181 main-merge follow-up: raw capture from #179 is preserved in the signal-stop
+fixture. Both-mode merged-head compilation/Clippy and six focused lifecycle/
+stop-diagnostic controls per emulated build passed. The reviewer correctly notes
+that a fresh daemon with no jobs cannot hit delivery post-processing: #181 does
+not explain that exit-1 recurrence. Attribution and the release block remain
+open; #180's accept paths remain the prime investigation target. Native signal
+boundary runs are still required, and no assertion is weakened.
+
 ## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
 
 At `629077d3`, coordinator's full API run 1 passed **183/183**; run 2 missed the
@@ -797,6 +831,43 @@ mechanism or a passed full qualification run. Exact native test head and run
 IDs were not supplied. Startup showed no regression; numbers were not supplied.
 No deadline, assertion or scheduling policy is changed by this observation.
 
+
+## 2026-12-25 cold-recovery killed-worker exclusion race
+
+Coordinator reports #176 qualification CI failed in
+`allocation_recovery::interrupted_cold_create_never_fabricates_a_receipt_or_releases_custody_early`
+at support/allocation_recovery.rs:338 with
+`Blocked("local instance or surviving worker already owns state")`.
+The helper sent SIGKILL to the worker and immediately killed/reaped its parent,
+then acquired InstanceGuard and called prepare_workers. Signal delivery does
+not prove the worker has finished exiting and released exclusion. No run/job ID
+was supplied; coordinator reran CI, with outcome pending at this observation.
+
+The test-only fix polls `/proc/PID` until the signalled worker is gone, bounded
+at 30 seconds with a PID diagnostic; unexpected observation errors fail. The
+owning parent remains alive during this wait so it can reap the worker. Only
+then is the parent killed/reaped and fresh worker exclusion prepared. The
+analogous destination-allocation worker-SIGKILL helper uses the same wait.
+Other direct-child kill/guard cases already wait/reap the actual owned child;
+the coordinator-only claim crash helper resumes its surviving child and has a
+bounded exclusion wait. Those patterns are unchanged. No production exclusion,
+fault selector, custody assertion or acceptance deadline is relaxed. The added
+bound synchronizes test setup; it is not evidence that an unresponsive worker
+may be ignored. Native crash-cell execution remains coordinator work.
+
+Supplemental worker checks: production and nfs-qualification workspace/all-test-
+target compilation and Clippy `-D warnings` passed with gate SQLite flags;
+rustfmt and diff checks passed. The exact service/worker crash cells were not
+executed in this worker environment; no native/SLES pass is claimed.
+
+
+#178 correction: waiting before coordinator death widened the crash cut and
+allowed the live coordinator to react to the killed worker. Qualification CI
+deterministically timed out at directory/prepared. Both cold-create and
+destination helpers now send worker SIGKILL, immediately kill/reap the parent,
+then wait for worker PID disappearance before taking fresh exclusion. This
+supersedes the earlier parent-alive ordering; assertions and deadlines remain.
+
 ## Temporary listener accept failure follow-up
 
 The serve loop previously propagated every accept error with `?`, turning even
@@ -856,6 +927,14 @@ temporary accept errors; delivery post-processing can record problems/retry
 failures after stop. Neither is yet proven to explain this lost-stderr event.
 Do not mask genuine prior failures or relax any custody/shutdown assertion.
 
+
+#178 SLES-container follow-up: its PID 1 is sleep infinity, so an orphaned
+killed worker can remain a zombie forever. The bounded observer now accepts
+NotFound or state Z from /proc/PID/stat (parsed after the last closing parenthesis).
+Zombie exit has released file descriptors/locks; normal InstanceGuard and
+prepare_workers checks still run unchanged. Parent-first kill ordering stays.
+An existing but running worker or a malformed/unreadable stat never counts as
+exited. The earlier literal PID-disappearance requirement is superseded.
 
 #180 review follow-up: the same accept policy now applies to the operator
 control listener. Its quit flag is distinct from service stop, so status/stop
