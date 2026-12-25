@@ -46,6 +46,40 @@ use std::{
     time::{Duration, Instant},
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+// A successful signal command is not an exit acknowledgement. Crash-cut callers
+// kill/reap the coordinator first, then observe worker exit before fresh exclusion.
+fn worker_stat_is_zombie(stat: &str) -> bool {
+    let (_, fields) = stat.rsplit_once(") ").expect("worker stat framing");
+    fields.split_whitespace().next().expect("worker stat state") == "Z"
+}
+#[test]
+fn worker_exit_parser_handles_parentheses_in_comm_without_accepting_live_states() {
+    assert!(worker_stat_is_zombie("42 (worker ) name) Z 1 2 3"));
+    for state in ["R", "S", "D", "T"] {
+        assert!(!worker_stat_is_zombie(&format!(
+            "42 (worker ) name) {state} 1 2 3"
+        )));
+    }
+}
+fn wait_worker_exited(pid: u32) {
+    let path = format!("/proc/{pid}/stat");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => panic!("worker PID {pid} observation failed: {e}"),
+            Ok(stat) if worker_stat_is_zombie(&stat) => return,
+            Ok(_) => (),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker PID {pid} still running after 30s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn pending_capacity_retry_survives_restart_and_recovers_without_operator_resume() {
     let mut f = Fixture::uninitialized(300);
