@@ -47,6 +47,7 @@ impl Store {
                 })()
                 .unwrap_or(false);
                 reply(ready);
+                None // Read-only advisory callback, no deferred Store::call reply.
             })))
             .is_ok()
     }

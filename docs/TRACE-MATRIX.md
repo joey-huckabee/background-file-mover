@@ -442,3 +442,13 @@ off. Accounting/source fences, complete typed records and successful marker
 restart remain before activation; no trace/RC/FR status changes or new native
 performance result are claimed. Coordinator #184 results and its unassigned
 store-rerun observation are recorded separately.
+
+## R17: independent Store listener ordering fix (2026-12-25)
+
+The [listener ordering fix](STORE-LISTENER-ORDERING.md) reproduces a reply-before-
+notification race reported in production CI 51820495771. The owner now notifies
+before returning success/error results, retaining rolled-back-write semantics
+and the immediate-count assertion. No extra owner command/SQL commit, custody
+activation, trace status, RC or FR change. The separate stop failure remains
+unattributed and release-blocking; #184's unnamed store failure is not assigned
+a cause without its log. This PR is independent of #185.
