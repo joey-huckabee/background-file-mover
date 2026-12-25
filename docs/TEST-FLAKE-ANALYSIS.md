@@ -608,6 +608,32 @@ bounded stderr tail without waiting for EOF from surviving descendants. Do not
 classify the failure as harmless timing noise or change the exit expectation.
 
 
+## Stop-time delivery accounting follow-up
+
+A delivery result used to flow into problem, binding-refusal, retry, capacity
+and deferral persistence even after an operator stop had been observed by the
+worker. A stopped operation could therefore consume a failure attempt or turn
+shutdown-time persistence failure into a latched daemon failure. The new
+Acquire stop check is immediately after delivery returns and before all of
+those writes. Existing durable allocation/transfer facts remain for recovery;
+no receipt is invented, uncertain row retired or syscall cancelled. Previously
+latched service failures still return failure through lifecycle.result.
+
+A qualification-only pause arms on an actual Err delivery result before
+post-processing. The new API case injects payload_copy_write failure, waits for
+the boundary, requests SIGINT/SIGTERM and observes Draining through the independent
+control socket before releasing the worker. It requires the unchanged strict
+exit-0/five-second stop check, no problem or failure/backoff row, and preserved
+held source bytes. Production never reads pause selectors. The case must run
+on the native qualification artifact; a production early-return is not proof.
+The stop-attribution/release block stays open: this is a reviewed-code defect
+fix candidate, not proof of the lost-stderr recurrence's cause.
+
+Both-mode workspace/all-test-target compilation and Clippy passed; the two
+existing first-failure/startup-error lifecycle controls passed per emulated
+build. The new signal boundary case is compiled but not executed here; native
+qualification execution and both SLES gates remain coordinator work.
+
 ## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
 
 At `629077d3`, coordinator's full API run 1 passed **183/183**; run 2 missed the

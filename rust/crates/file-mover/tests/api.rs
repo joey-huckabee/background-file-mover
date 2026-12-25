@@ -46,6 +46,82 @@ use std::{
     time::{Duration, Instant},
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn signal_stop_after_delivery_result_does_not_persist_failure_or_problem() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for signal in ["-INT", "-TERM"] {
+        let mut f = Fixture::new(300);
+        f.stop();
+        provision_destination(&f);
+        f.write("data", b"preserved stop-time payload");
+        let pause = f.root.join("delivery-result-stop");
+        std::fs::create_dir(&pause).unwrap();
+        std::fs::set_permissions(&pause, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+        command
+            .env(
+                "FILE_MOVER_QUALIFICATION_PAUSE",
+                "delivery_error_before_persist",
+            )
+            .env("FILE_MOVER_QUALIFICATION_RENDEZVOUS", &pause)
+            .env(
+                "FILE_MOVER_QUALIFICATION_PAYLOAD_FAULT",
+                "payload_copy_write",
+            );
+        f.start_command(command);
+        assert_eq!(f.post(&f.input("stop-result", json!(["data"]))).0, 202);
+        let end = Instant::now() + Duration::from_secs(30);
+        while !pause.join("ready").exists() {
+            assert!(Instant::now() < end, "post-delivery boundary not reached");
+            assert!(f.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let db = f.root.join("state/jobs.sqlite");
+        let observed_db = db.clone();
+        let monitor = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let end = Instant::now() + Duration::from_secs(3);
+            let mut stopped = false;
+            while Instant::now() < end {
+                if let Ok((snapshot, _)) = runtime.block_on(file_mover::control::command(
+                    observed_db.to_str().unwrap(),
+                    false,
+                )) && snapshot.phase == "Draining"
+                {
+                    stopped = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Always release the fixture boundary, even on failed observation.
+            let _ = std::fs::write(pause.join("go"), b"");
+            stopped
+        });
+        f.stop_with_signal(signal); // Original strict exit-0 / five-second assertion.
+        assert!(
+            monitor.join().unwrap(),
+            "stop not observed before releasing delivery"
+        );
+        let store = mover_store::Store::open(db).unwrap();
+        let state = store.status(1).unwrap().unwrap();
+        assert!(state.problem.is_none(), "stop wrote a delivery problem");
+        assert!(
+            state.delivery.is_none(),
+            "stop changed failure/backoff accounting"
+        );
+        assert_eq!(
+            std::fs::read(f.root.join("source/.file-mover/1-0/data")).unwrap(),
+            b"preserved stop-time payload"
+        );
+    }
+}
+
 #[test]
 fn pending_capacity_retry_survives_restart_and_recovers_without_operator_resume() {
     let mut f = Fixture::uninitialized(300);
@@ -2673,12 +2749,16 @@ impl Fixture {
     }
     #[track_caller]
     fn stop(&mut self) {
-        let mut child = self.child.take().unwrap();
         let requested = if NEXT.load(Ordering::Relaxed).is_multiple_of(2) {
             "-INT"
         } else {
             "-TERM"
         };
+        self.stop_with_signal(requested);
+    }
+    #[track_caller]
+    fn stop_with_signal(&mut self, requested: &str) {
+        let mut child = self.child.take().unwrap();
         let sent = Command::new("/bin/kill")
             .args([requested, &child.id().to_string()])
             .status()

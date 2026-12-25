@@ -881,6 +881,17 @@ impl Worker {
                                     shared.as_deref(),
                                     tuning,
                                 );
+                                if result.is_err() {
+                                    let _ = mover_fs::qualification_pause(
+                                        "delivery_error_before_persist",
+                                    );
+                                }
+                                if delivery_stop.load(Ordering::Acquire) {
+                                    // Stop is not an attempt failure. The child has
+                                    // exited; retain its durable facts for recovery.
+                                    // This precedes problem/counter/backoff writes.
+                                    continue;
+                                }
                                 // A failed shared delivery may mean stale custody
                                 // (for example a remounted destination): the next
                                 // delivery reacquires instead of reusing it.
