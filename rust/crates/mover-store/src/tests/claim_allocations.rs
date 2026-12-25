@@ -888,3 +888,25 @@ fn quarantined_claim_actors_preserve_every_allocation_phase_and_normal_fact() {
         }
     }
 }
+
+#[test]
+fn quarantined_allocation_fence_preserves_original_problem_and_failure() {
+    use super::custody_facts::{blocked, marker};
+    for resolved in [false, true] {
+        let (_f, s, auth, obs) = setup();
+        prepared(&s, auth, obs);
+        let row = s.pending_allocation_objects(0, 1).unwrap().remove(0);
+        s.mark_allocation_fence(&row, "prior fence", 100).unwrap();
+        marker(&s, row.observation.job_id, resolved);
+        let before = s
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap();
+        blocked(s.mark_allocation_fence(&row, "replacement fence", 300));
+        blocked(s.delivery_failed(row.observation.job_id, 300));
+        assert_eq!(
+            before,
+            s.call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap()
+        );
+    }
+}

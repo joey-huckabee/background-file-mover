@@ -77,7 +77,11 @@ impl Store {
         }
         let diagnostic = diagnostic.to_owned();
         self.call(move |db| {
-            db.connection.execute(
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
+            tx.execute(
                 "INSERT INTO job_problems SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM jobs WHERE job_id=?1) \
                  ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,diagnostic=excluded.diagnostic,\
                  file_index=excluded.file_index,recorded_at=excluded.recorded_at",
@@ -89,6 +93,7 @@ impl Store {
                     now
                 ],
             )?;
+            tx.commit()?;
             Ok(())
         })
     }

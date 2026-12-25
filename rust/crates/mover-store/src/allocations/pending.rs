@@ -424,6 +424,7 @@ pub(super) fn mark_fence_in(
     now: i64,
     file: Option<i64>,
 ) -> Result<()> {
+    custody::require_normal_effects(tx, job)?;
     let diagnostic = format!("allocation {}: {reason}; preserve objects", id);
     let stage = if kind == AllocationKind::Claim {
         "claim"

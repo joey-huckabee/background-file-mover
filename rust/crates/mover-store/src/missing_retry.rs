@@ -203,7 +203,9 @@ impl Store {
     pub fn missing_deadlines_between(&self, after: i64, until: i64) -> Result<Vec<i64>> {
         self.call(move |db| {
             let mut s = db.connection.prepare(
-                "SELECT DISTINCT job_id FROM missing WHERE deadline>?1 AND deadline<=?2 ORDER BY 1",
+                "SELECT DISTINCT m.job_id FROM missing m WHERE deadline>?1 AND deadline<=?2 \
+                 AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=m.job_id) \
+                 ORDER BY 1",
             )?;
             Ok(s.query_map(params![after, until], |r| r.get::<_, i64>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?)
@@ -218,7 +220,9 @@ impl Store {
         self.call(move |db| {
             let mut s = db.connection.prepare(
                 "SELECT DISTINCT m.job_id FROM missing m JOIN jobs j ON j.job_id=m.job_id \
-                 WHERE COALESCE((SELECT max(r.recorded_at) FROM missing_resets r WHERE r.job_id=m.job_id \
+                 WHERE NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=m.job_id) \
+                 AND COALESCE((SELECT max(r.recorded_at) FROM missing_resets r \
+                 WHERE r.job_id=m.job_id \
                  AND r.file_index=m.file_index AND r.new_deadline=m.deadline), \
                  m.deadline - j.missing_retry_seconds) > ?1 ORDER BY 1",
             )?;

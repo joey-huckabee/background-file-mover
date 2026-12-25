@@ -408,3 +408,14 @@ normal storage failure. Real action-handler stubs and the admin response bridge
 use those mappers. Successful outcomes/replay and specific retry errors retain
 their contracts. Persisted-marker restart and remaining actor coverage still
 precede activation; no store/startup code, trace status, RC or FR gate changes.
+
+## R17: Slice 3 restart-refusal and diagnostic guards (2026-12-25)
+
+The [restart/diagnostic chunk](CUSTODY-DIAGNOSTIC-GUARDS.md) preserves foundation
+refusal for persisted Fenced/Resolved markers and extends transaction-local
+normal-effect guards to problem, failure/backoff and allocation-fence writers.
+Clock-anomaly candidate queries exclude marked jobs. No command creates accepted
+records; successful post-restart quarantine, typed records, startup continuation,
+accounting and source-fence coverage remain before activation. No startup
+per-history-job marker lookup or trace/RC/FR status change is introduced. Stop
+attribution remains pending and release-blocking.
