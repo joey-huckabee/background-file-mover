@@ -685,7 +685,7 @@ impl Worker {
                                 Ok(true) => (),
                                 Ok(false) => continue,
                                 Err(StoreError::Quarantined) => continue,
-                            Err(error) => {
+                                Err(error) => {
                                     crate::logging::diagnostic_line!(Error, "destination_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
                                     if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("destination_cleanup_eligibility_failed"); }
                                     break;

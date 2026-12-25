@@ -682,3 +682,57 @@ fn allocation_fencing_replaces_resolved_or_foreign_fences_even_when_recent() {
         Some(expected)
     );
 }
+
+#[test]
+fn quarantine_excludes_each_pending_phase_from_startup_but_not_raw_inspection() {
+    use super::custody_facts::marker;
+    for resolved in [false, true] {
+        // Job 2 is Prepared, 3 Receipted, 4 Retiring. No payload lookup is
+        // needed to suppress even local Prepared/Retiring absence recovery.
+        for quarantined in [2, 3, 4] {
+            let (_f, s) = pending_fixture();
+            marker(&s, quarantined, resolved);
+            let before = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            let page = s.pending_allocation_jobs(0, None).unwrap();
+            assert_eq!(page.quarantined_jobs, vec![quarantined]);
+            assert_eq!(
+                page.jobs,
+                [2, 3, 4]
+                    .into_iter()
+                    .filter(|job| *job != quarantined)
+                    .collect::<Vec<_>>()
+            );
+            assert!(page.complete);
+            assert_eq!(page.last, 4);
+            assert_eq!(s.pending_allocation_objects(0, 64).unwrap().len(), 3);
+            assert_eq!(
+                s.pending_allocations_for_job(quarantined, 0, 64)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                before,
+                s.call(|db| Ok(retained_table_rows(&db.connection)))
+                    .unwrap()
+            );
+            // Unknown marker states remain corruption, never a silent skip.
+            s.call(move |db| {
+                db.connection
+                    .pragma_update(None, "ignore_check_constraints", true)?;
+                db.connection.execute(
+                    "UPDATE job_quarantines SET state=2 WHERE job_id=?1",
+                    [quarantined],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(matches!(
+                s.pending_allocation_jobs(0, None),
+                Err(StoreError::CorruptState)
+            ));
+        }
+    }
+}

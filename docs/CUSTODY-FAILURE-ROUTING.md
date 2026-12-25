@@ -49,7 +49,7 @@ capture setting or public response vocabulary changes.
 | Reader monitor/worker | Panic or unhealthy SQLite connection; the unhealthy-connection latch is independent of an individual query's result. |
 | Source-space worker | Sequence exhaustion or unexpected thread exit/panic, not a quarantined job. |
 | TLS executor and watchdog lifecycle | Executor supervision / invalid or incomplete progress registration, not normal-effect persistence. |
-| Startup error / supervisor disconnect | A refused startup still fails closed; there is no running job whose normal-effect refusal should be treated as permission to start. |
+| Startup error / supervisor disconnect | A refused startup still fails closed. `allocation_recovery.rs` propagates Store errors from `mark_allocation_fence`, `mark_pending_allocation_fence`, `finish_allocation_reconciliation`, `attach_recovered_claims`, `receipt_claim_allocation`, and `finish_claim_allocation_retirement`. This handling must be reviewed together with startup-continuation suppression before activation: the [startup guard](CUSTODY-STARTUP-GUARDS.md) prevents marked jobs entering those calls; unexpected storage errors still fail closed. |
 
 This audits the current production `request_failure` call sites, including
 indirect claim-thread exit. It does not claim future code is automatically

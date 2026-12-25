@@ -680,6 +680,20 @@ pub(crate) fn startup(
         let page = crate::pre_effect(stop, "allocation discovery", || {
             store.pending_allocation_jobs(after, through)
         })?;
+        for job in page.quarantined_jobs {
+            if seen.insert(job) {
+                crate::logging::diagnostic_line!(
+                    Info,
+                    "quarantined_allocation_continuation_skipped",
+                    Some(job),
+                    None,
+                    eprintln!(
+                        "Job {job} quarantined_allocation_continuation_skipped; \
+                         pending facts preserved without observation or continuation"
+                    )
+                );
+            }
+        }
         for job in page.jobs {
             // Fenced rows stay pending and can span multiple physical pages.
             // Inspect/fence each affected job once in this finite startup pass.
