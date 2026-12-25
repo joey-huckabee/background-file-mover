@@ -977,6 +977,27 @@ are still inactive, so that future path cannot explain the recorded main
 recurrence. Other storage errors and pre-existing lifecycle failures remain
 fatal; the raw-capture setting and assertions are unchanged.
 
+## 2026-12-25 Store listener reply/notification race
+
+Coordinator reports production CI run
+[51820495771](https://github.com/joey-huckabee/background-file-mover/actions/runs/51820495771)
+failed `tests::change_listener_fires_for_writes_not_reads` at tests.rs:3278,
+`accept must notify`. `Store::call` sent the result inside the operation, before
+the owner's change-listener step. Thus the caller could legitimately win the
+race against the immediate counter assertion. A bounded blocked-listener
+control reproduced the early result on main `9fcfead2` (0.31 s).
+
+The [ordering fix](STORE-LISTENER-ORDERING.md) moves result delivery after the
+existing notification step. The immediate assertion stays; rolled-back writes
+still may notify. The new control pins callback completion before the caller
+can observe a result. Queue fairness and SQL/commit counts do not change.
+
+The coordinator suspects this also caused #184's earlier unnamed store-lib
+failure. No identifying log was supplied for that run, so that association is
+unverified. Do not attribute the separate SIGINT exit-1 release blocker to this
+race. Native confirmation of this fix is recorded when supplied; worker
+compile/emulation controls are supplemental.
+
 ## 2026-12-25 #185 qualification: unattributed SIGTERM-hang form
 
 Coordinator reports `allocation_recovery::cold_recovery_never_adopts_changed_missing_nonempty_or_unreceipted_objects`

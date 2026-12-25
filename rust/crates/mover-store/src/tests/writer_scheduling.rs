@@ -22,6 +22,7 @@ fn enqueue_claim(store: Arc<Store>, index: usize, events: mpsc::Sender<String>) 
                     // again: prove ordinary commits progress under contention.
                     enqueue_claim(next, index + 1, events);
                 }
+                None
             })),
             true,
         )
@@ -46,6 +47,7 @@ fn actual_writer_bounds_claim_wait_and_services_regular_commits_between_claims()
             Command::Run(Box::new(move |_| {
                 started.send(()).unwrap();
                 blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+                None
             })),
             false,
         )
@@ -59,6 +61,7 @@ fn actual_writer_bounds_claim_wait_and_services_regular_commits_between_claims()
             .send_in(
                 Command::Run(Box::new(move |db| {
                     record(db, &format!("regular-{index}"), &events);
+                    None
                 })),
                 false,
             )

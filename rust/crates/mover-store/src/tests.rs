@@ -3285,6 +3285,99 @@ fn change_listener_fires_for_writes_not_reads() {
     );
 }
 
+#[test]
+fn change_listener_completes_before_write_result_can_return() {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    let f = Fixture::new();
+    let s = Store::open(f.db()).unwrap();
+    let (entered, notified) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let complete = Arc::new(AtomicBool::new(false));
+    let done = complete.clone();
+    s.set_change_listener(move || {
+        entered.send(()).unwrap();
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+    });
+    std::thread::scope(|threads| {
+        struct Unblock(Option<mpsc::SyncSender<()>>);
+        impl Drop for Unblock {
+            fn drop(&mut self) {
+                if let Some(send) = self.0.take() {
+                    let _ = send.send(());
+                }
+            }
+        }
+        let release = Unblock(Some(release));
+        let (returned, observed) = mpsc::sync_channel(1);
+        let store = &s;
+        let call = threads.spawn(move || {
+            let result = store.accept(&input("listener", "ordering", "data"), &context());
+            returned.send(()).unwrap();
+            result
+        });
+        notified.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The listener is deliberately blocked, not awaited to make a racy
+        // assertion pass. The original immediate-count control remains above.
+        let premature = observed.recv_timeout(Duration::from_millis(100));
+        drop(release);
+        call.join().unwrap().unwrap();
+        assert!(
+            matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
+            "write result returned before its listener completed"
+        );
+        assert!(complete.load(Ordering::SeqCst));
+    });
+}
+
+#[test]
+fn change_listener_rollback_notification_precedes_error_reply_without_committing_rows() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let f = Fixture::new();
+    let s = Store::open(f.db()).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    s.set_change_listener(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+    });
+    let result = s.call::<()>(|db| {
+        let tx = db.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO metadata VALUES('listener-rollback','attempted')",
+            [],
+        )?;
+        Err(StoreError::ReviewConflict) // Drop rolls the write back before notify.
+    });
+    assert!(matches!(result, Err(StoreError::ReviewConflict)));
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "rollback must notify before returning"
+    );
+    let rows = s
+        .call(|db| {
+            Ok(db.connection.query_row(
+                "SELECT count(*) FROM metadata WHERE key='listener-rollback'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "the verification read must not notify"
+    );
+}
+
 fn retry_occurrence(
     s: &Store,
     job_id: i64,
@@ -5703,6 +5796,7 @@ fn queued_hint_permits_survive_caller_abandonment_until_writer_completion() {
         .send(Command::Run(Box::new(move |_| {
             let _ = reached.send(());
             let _ = wait.recv();
+            None
         })))
         .unwrap();
     struct Release(Option<mpsc::SyncSender<()>>);

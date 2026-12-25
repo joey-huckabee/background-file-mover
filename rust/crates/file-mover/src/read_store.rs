@@ -859,8 +859,8 @@ mod tests {
                 // Enrollment refuses once jobs exist and cannot trigger this
                 // listener. A first missing observation commits an actual row.
                 assert!(!writer.note_missing(1, 0, 100)?);
-                // The operation's reply precedes listener notification. Queue
-                // another writer read so this thread stays blocked as well.
+                // The write itself awaits listener completion. After release,
+                // confirm this writer still services the following read.
                 writer.job_count()
             });
             // Release before scope joins even when a display assertion panics.
