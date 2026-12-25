@@ -50,6 +50,7 @@ pub(crate) enum ShutdownStage {
     DeliveryJoins,
     WorkerFields,
     Done,
+    Exit,
 }
 impl ShutdownStage {
     fn name(self) -> &'static str {
@@ -70,6 +71,7 @@ impl ShutdownStage {
             Self::DeliveryJoins => "delivery_joins",
             Self::WorkerFields => "worker_fields",
             Self::Done => "done",
+            Self::Exit => "exit",
         }
     }
 }
@@ -134,6 +136,10 @@ impl Lifecycle {
             "file-mover: stop_signal_received signal={}",
             signal.name()
         ));
+    }
+    /// Final daemon return boundary, after runtime and notification teardown.
+    pub fn shutdown_exit(&self) {
+        self.shutdown_stage(ShutdownStage::Exit);
     }
     pub(crate) fn shutdown_stage(&self, stage: ShutdownStage) {
         let first = self
