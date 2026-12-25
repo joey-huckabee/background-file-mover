@@ -454,39 +454,96 @@ fn custody_mixed_clear_and_retry_process_a_and_b_without_changing_q() {
 
 #[test]
 fn persisted_markers_refuse_restart_without_changing_custody_or_diagnostic_rows() {
-    for committed in [false, true] {
-        for resolved in [false, true] {
-            let f = Fixture::new();
-            let s = Store::open(f.db()).unwrap();
-            let job = history_job(&s, "restart-q", if committed { 4 } else { 2 });
-            s.record_problem(
-                job.job_id,
-                ProblemStage::Delivery,
-                "preserved restart diagnostic",
-                Some(0),
-                200,
-            )
-            .unwrap();
-            marker(&s, job.job_id, resolved);
-            let rows = s
-                .call(|db| Ok(retained_table_rows(&db.connection)))
+    for pending_wal in [false, true] {
+        for committed in [false, true] {
+            for resolved in [false, true] {
+                let f = Fixture::new();
+                let s = Store::open(f.db()).unwrap();
+                let job = history_job(&s, "restart-q", if committed { 4 } else { 2 });
+                s.record_problem(
+                    job.job_id,
+                    ProblemStage::Delivery,
+                    "preserved restart diagnostic",
+                    Some(0),
+                    200,
+                )
                 .unwrap();
-            drop(s);
-            let bytes = std::fs::read(f.db()).unwrap();
-            for _ in 0..2 {
-                assert!(matches!(
-                    Store::open(f.db()),
-                    Err(StoreError::UnsupportedSchema)
-                ));
-                assert!(matches!(
-                    StateInspection::open(f.db()),
-                    Err(StoreError::UnsupportedSchema)
-                ));
-                assert_eq!(std::fs::read(f.db()).unwrap(), bytes);
-                let c =
-                    Connection::open_with_flags(f.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                if pending_wal {
+                    // #168's no-writer-left control: validation must not
+                    // checkpoint committed future facts when its handle closes.
+                    s.call(|db| {
+                        db.connection.set_db_config(
+                            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                            true,
+                        )?;
+                        db.connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                marker(&s, job.job_id, resolved);
+                let rows = s
+                    .call(|db| Ok(retained_table_rows(&db.connection)))
+                    .unwrap();
+                drop(s);
+                let bytes = std::fs::read(f.db()).unwrap();
+                let wal_path = f.db().with_file_name("state.sqlite-wal");
+                let wal = std::fs::read(&wal_path).ok();
+                if pending_wal {
+                    assert!(wal.as_ref().is_some_and(|bytes| bytes.len() > 32));
+                }
+                for _ in 0..2 {
+                    for (path, name) in [
+                        "Store::open",
+                        "StateInspection::open",
+                        "check_compatibility(false)",
+                        "check_compatibility(true)",
+                        "open_for_history_clear",
+                        "open_read_only",
+                        "open_current_with",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        let mut visited = false;
+                        let result = match path {
+                            0 => Store::open(f.db()).map(drop),
+                            1 => StateInspection::open(f.db()).map(drop),
+                            2 => Store::check_compatibility(f.db(), false),
+                            3 => Store::check_compatibility(f.db(), true),
+                            4 => Store::open_for_history_clear(f.db()).map(drop),
+                            5 => Store::open_read_only(f.db()).map(drop),
+                            6 => StateInspection::open_current_with(f.db(), |_, _, _, _| {
+                                visited = true;
+                                Ok(())
+                            })
+                            .map(drop),
+                            _ => unreachable!(),
+                        };
+                        assert!(
+                            matches!(result, Err(StoreError::UnsupportedSchema)),
+                            "{name} pending_wal={pending_wal}: {result:?}"
+                        );
+                        assert!(
+                            !visited,
+                            "daemon preflight visited an unsupported custody job"
+                        );
+                        assert_eq!(std::fs::read(f.db()).unwrap(), bytes, "{name}");
+                        if let Some(expected) = &wal {
+                            assert_eq!(std::fs::read(&wal_path).unwrap(), *expected, "{name} WAL");
+                        } else {
+                            // SQLite may create an empty bookkeeping WAL on open.
+                            // It must not introduce frames or change the main file.
+                            assert!(std::fs::read(&wal_path).unwrap_or_default().is_empty());
+                        }
+                        let c = Connection::open_with_flags(
+                            f.db(),
+                            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                        )
                         .unwrap();
-                assert_eq!(retained_table_rows(&c), rows);
+                        assert_eq!(retained_table_rows(&c), rows);
+                    }
+                }
             }
         }
     }

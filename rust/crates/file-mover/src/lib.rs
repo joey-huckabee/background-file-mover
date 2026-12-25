@@ -14,6 +14,7 @@ pub mod control;
 pub mod delivery_worker;
 mod diagnostic;
 mod display;
+mod effect_failure;
 pub mod enrollment;
 mod http;
 pub mod ingress;
@@ -636,15 +637,17 @@ impl Worker {
                         let diagnostic = diagnostic.or_else(|| {
                             matches!(&outcome, Ok(true)).then(|| mover_store::PRIVATE_LEFTOVERS.to_owned())
                         });
-                        if let Err(error) = delivery_store.finish_deletion_target(
+                        if !effect_failure::Write::RetainedDeletion.persist(
+                            &delivery_lifecycle,
                             job,
-                            index,
-                            outcome.is_ok(),
-                            diagnostic.as_deref(),
-                            now(),
+                            delivery_store.finish_deletion_target(
+                                job,
+                                index,
+                                outcome.is_ok(),
+                                diagnostic.as_deref(),
+                                now(),
+                            ),
                         ) {
-                            crate::logging::diagnostic_line!(Error, "retained_deletion_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
-                            delivery_lifecycle.request_failure("retained_deletion_persist_failed");
                             break;
                         }
                     }
@@ -681,7 +684,8 @@ impl Worker {
                             match pre_effect(&delivery_stop, "automatic_cleanup_eligibility", || delivery_store.automatic_cleanup_eligible(&work)) {
                                 Ok(true) => (),
                                 Ok(false) => continue,
-                                Err(error) => {
+                                Err(StoreError::Quarantined) => continue,
+                            Err(error) => {
                                     crate::logging::diagnostic_line!(Error, "destination_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion discovery failed: {error}"));
                                     if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("destination_cleanup_eligibility_failed"); }
                                     break;
@@ -737,9 +741,11 @@ impl Worker {
                                 now(),
                             )
                         };
-                        if let Err(error) = recorded {
-                            crate::logging::diagnostic_line!(Error, "destination_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Deletion result persistence failed: {error}"));
-                            delivery_lifecycle.request_failure("destination_cleanup_persist_failed");
+                        if !effect_failure::Write::DestinationCleanup.persist(
+                            &delivery_lifecycle,
+                            work.job_id,
+                            recorded,
+                        ) {
                             break;
                         }
                     }
@@ -770,6 +776,7 @@ impl Worker {
                         match pre_effect(&delivery_stop, "source_cleanup_eligibility", || delivery_store.source_cleanup_eligible(&work, now())) {
                             Ok(true) => (),
                             Ok(false) => continue,
+                            Err(StoreError::Quarantined) => continue,
                             Err(error) => {
                                 crate::logging::diagnostic_line!(Error, "source_cleanup_eligibility_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup discovery failed: {error}"));
                                 if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("source_cleanup_eligibility_failed"); }
@@ -818,9 +825,11 @@ impl Worker {
                         let recorded =
                             delivery_store.finish_source_cleanup(work.job_id, &outcomes, now());
                         drop(lane);
-                        if let Err(error) = recorded {
-                            crate::logging::diagnostic_line!(Error, "source_cleanup_persist_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Source cleanup result persistence failed: {error}"));
-                            delivery_lifecycle.request_failure("source_cleanup_persist_failed");
+                        if !effect_failure::Write::SourceCleanup.persist(
+                            &delivery_lifecycle,
+                            work.job_id,
+                            recorded,
+                        ) {
                             break;
                         }
                     }
@@ -846,6 +855,7 @@ impl Worker {
                                         break;
                                     }
                                     Ok(false) => continue,
+                                    Err(StoreError::Quarantined) => continue,
                                     Err(error) => {
                                         crate::logging::diagnostic_line!(Error, "delivery_discovery_failed", None, None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery discovery failed: {error}"));
                                         if !delivery_stop.load(Ordering::Relaxed) { delivery_lifecycle.request_failure("delivery_eligibility_failed"); }
@@ -904,16 +914,18 @@ impl Worker {
                                 let reported_failure = problem.as_ref().filter(|_| logging::enabled(logging::Level::Warn)).and_then(|p| logging::Detail::from_diagnostic(&p.diagnostic));
                                 // Informational record first, so the review shows the cause.
                                 if let Some(p) = problem
-                                    && let Err(error) = delivery_store.record_problem(
+                                    && !effect_failure::Write::Problem.persist(
+                                        &delivery_lifecycle,
                                         id,
-                                        mover_store::ProblemStage::Delivery,
-                                        &p.diagnostic,
-                                        p.file,
-                                        now(),
+                                        delivery_store.record_problem(
+                                            id,
+                                            mover_store::ProblemStage::Delivery,
+                                            &p.diagnostic,
+                                            p.file,
+                                            now(),
+                                        ),
                                     )
                                 {
-                                    crate::logging::diagnostic_line!(Error, "delivery_problem_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery {id} problem record failed: {error}"));
-                                    delivery_lifecycle.request_failure("delivery_problem_persist_failed");
                                     continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DeliveryCancelled>()) {
@@ -921,34 +933,41 @@ impl Worker {
                                     continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DestinationBindingRefused>()) {
-                                    if let Err(error)=delivery_store.destination_binding_refused(id,now()) {
-                                        crate::logging::diagnostic_line!(Error, "destination_refusal_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Destination refusal persistence failed: {error}"));
-                                        delivery_lifecycle.request_failure("destination_refusal_persist_failed");
-                                    }
+                                    effect_failure::Write::BindingRefusal.persist(
+                                        &delivery_lifecycle,
+                                        id,
+                                        delivery_store.destination_binding_refused(id, now()),
+                                    );
                                     continue;
                                 }
                                 if matches!(&result, Err(error) if error.is::<delivery_worker::DestinationCapacity>()) {
                                     crate::logging::diagnostic_line!(Warn, "delivery_capacity_backoff", Some(id), None, reported_failure, eprintln!("Delivery {id} destination capacity backoff scheduled"));
-                                    if let Err(error) = delivery_store.delivery_failed_with_kind(id, now(), mover_core::DeliveryFailureKind::DestinationCapacity) {
-                                        crate::logging::diagnostic_line!(Error, "delivery_capacity_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery capacity retry persistence failed: {error}"));
-                                        delivery_lifecycle.request_failure("delivery_capacity_persist_failed");
-                                    }
+                                    effect_failure::Write::Capacity.persist(
+                                        &delivery_lifecycle,
+                                        id,
+                                        delivery_store.delivery_failed_with_kind(
+                                            id,
+                                            now(),
+                                            mover_core::DeliveryFailureKind::DestinationCapacity,
+                                        ),
+                                    );
                                     continue;
                                 }
                                 if matches!(result, Ok(false)) {
-                                    if let Err(error) = delivery_store.delivery_deferred(id, now())
-                                    {
-                                        crate::logging::diagnostic_line!(Error, "delivery_deferral_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery deferral persistence failed: {error}"));
-                                        delivery_lifecycle.request_failure("delivery_deferral_persist_failed");
-                                    }
+                                    effect_failure::Write::Deferral.persist(
+                                        &delivery_lifecycle,
+                                        id,
+                                        delivery_store.delivery_deferred(id, now()),
+                                    );
                                     continue;
                                 }
                                 if let Err(error) = result {
                                     crate::logging::diagnostic_line!(Warn, "delivery_requires_reconciliation", Some(id), None, reported_failure.or_else(|| Some(crate::logging::Detail::error(error.as_ref()))), eprintln!("Delivery {id} requires reconciliation: {error}"));
-                                    if let Err(error) = delivery_store.delivery_failed(id, now()) {
-                                        crate::logging::diagnostic_line!(Error, "delivery_retry_persist_failed", Some(id), None, Some(crate::logging::Detail::error(&error)), eprintln!("Delivery retry persistence failed: {error}"));
-                                        delivery_lifecycle.request_failure("delivery_retry_persist_failed");
-                                    }
+                                    effect_failure::Write::Retry.persist(
+                                        &delivery_lifecycle,
+                                        id,
+                                        delivery_store.delivery_failed(id, now()),
+                                    );
                                 } else {
                                     logging::context(logging::Level::Info, "delivery_completed", Some(id), None);
                                 }
