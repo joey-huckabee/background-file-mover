@@ -1703,6 +1703,18 @@ fn quarantine_keeps_prepared_chains_whole_for_payload_and_manifest() {
             let before = s
                 .call(|db| Ok(retained_table_rows(&db.connection)))
                 .unwrap();
+            let page = s.pending_allocation_jobs(0, None).unwrap();
+            assert!(page.jobs.is_empty());
+            assert_eq!(page.quarantined_jobs, vec![1]);
+            assert!(page.complete);
+            assert_eq!(page.last, chain.plans.last().unwrap().id());
+            let raw = s.pending_allocations_for_job(1, 0, 64).unwrap();
+            assert_eq!(raw.len(), 1);
+            assert_eq!(raw[0].member_count(), chain.plans.len());
+            assert!(matches!(
+                &raw[0],
+                crate::allocations::PendingAllocation::Chain(_)
+            ));
             blocked(s.prepare_destination_chain(proposal, quarantined_destination_checkpoint));
             blocked(
                 s.retire_destination_chain_no_create(&chain, quarantined_destination_checkpoint),
