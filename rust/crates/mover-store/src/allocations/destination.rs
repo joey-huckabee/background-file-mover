@@ -38,6 +38,7 @@ fn exact(c: &Connection, record: &AllocationRecord) -> Result<()> {
     if read(c, record.id)? != *record {
         return corrupt();
     }
+    custody::require_normal_effects(c, record.observation.job_id)?;
     Ok(())
 }
 pub(crate) fn promote(
@@ -103,6 +104,7 @@ impl Store {
         recovery: bool,
     ) -> Result<AllocationRecord> {
         self.call(move |db| {
+            custody::require_normal_effects(&db.connection, observation.job_id)?;
             if !recovery && db.boot_allocation_fenced(observation.job_id)? {
                 return Err(StoreError::AllocationRecoveryRequired);
             }
@@ -279,6 +281,7 @@ impl Store {
         let obs = observation.clone();
         let prior = self.call(move |db| {
             let c = &db.connection;
+            custody::require_normal_effects(c, obs.job_id)?;
             if cancellations::requested(c, obs.job_id)? {
                 return Err(StoreError::Cancelled);
             }
@@ -412,6 +415,7 @@ impl Store {
         let relative = relative.to_owned();
         let object = object.clone();
         self.call(move |db| {
+            custody::require_normal_effects(&db.connection, job)?;
             let id = db
                 .connection
                 .query_row(

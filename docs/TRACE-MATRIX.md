@@ -350,3 +350,16 @@ discovery skips by marker while retaining reservations. The final-receipt and
 Retiring/NoCreate controls preserve all rows. This is partial actor coverage;
 startup/destination/cleanup/accounting/source-hold gates and typed persisted
 validation still precede activation. No trace status, RC or FR gate changes.
+
+
+## R17: Slice 3 destination/delivery guards (2026-12-25)
+
+The [destination/delivery chunk](CUSTODY-DELIVERY-GUARDS.md) checks Fenced/Resolved
+markers before ordinary worker snapshots, capacity permission, O1/P1 allocation
+operations and transfer/manifest receipt resolution or writes. Whole-group and
+unchanged-fact controls supplement the existing actor tests. It also preserves
+the producer non-retryable 409 mapping at `claim_gates` and extends the proc-task
+observation race filter to ESRCH. Persisted records still refuse; real admin
+Retry/Clear-handler tests are an explicit activation prerequisite. No trace
+status, RC closure or FR gate changes. The two full-review runtime fixes remain
+queued after Slice 3, including release-blocking stop-failure attribution.

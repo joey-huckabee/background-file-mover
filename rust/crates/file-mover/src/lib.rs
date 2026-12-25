@@ -1243,6 +1243,16 @@ pub(crate) fn size_policy_ok(
     Ok(true)
 }
 
+fn claim_block_gate(result: mover_store::Result<bool>, id: i64) -> Result<(), Response> {
+    match result {
+        Ok(false) => Ok(()),
+        Ok(true) | Err(StoreError::Quarantined) => {
+            Err(error(409, "recording_blocked", false, Some(id)))
+        }
+        Err(_) => Err(error(503, "storage_unavailable", true, Some(id))),
+    }
+}
+
 /// Whole-job gates before claiming, shared unchanged by producer requests and
 /// timer retries (docs/MISSING-FILE-RETRY-DESIGN.md), in order: cancellation,
 /// persisted block, custody of completed claims, the complete size-map policy.
@@ -1260,11 +1270,7 @@ pub(crate) fn claim_gates(
         Ok(true) => return Err(error(409, "recording_cancelled", false, Some(job.job_id))),
         Err(_) => return Err(error(503, "storage_unavailable", true, Some(job.job_id))),
     }
-    match store.claim_blocked(job.job_id, now()) {
-        Ok(false) => (),
-        Ok(true) => return Err(error(409, "recording_blocked", false, Some(job.job_id))),
-        Err(_) => return Err(error(503, "storage_unavailable", true, Some(job.job_id))),
-    }
+    claim_block_gate(store.claim_blocked(job.job_id, now()), job.job_id)?;
     if let Err(e) = claim_worker::validate_existing(store, guard, stop, job.job_id, false) {
         return Err(claim_error(e, job.job_id));
     }
@@ -3105,6 +3111,23 @@ async fn serve_inner(
 
 #[cfg(test)]
 mod history_tests {
+    #[test]
+    fn claim_deadline_gate_does_not_retry_quarantine_as_storage_failure() {
+        let r = super::claim_block_gate(Err(mover_store::StoreError::Quarantined), 7)
+            .expect_err("quarantine must refuse");
+        assert_eq!(
+            (r.status, r.error, r.retryable),
+            (409, Some("recording_blocked"), false)
+        );
+        let r = super::claim_block_gate(Err(mover_store::StoreError::CorruptState), 7)
+            .expect_err("storage error must refuse");
+        assert_eq!(
+            (r.status, r.error, r.retryable),
+            (503, Some("storage_unavailable"), true)
+        );
+        assert!(super::claim_block_gate(Ok(false), 7).is_ok());
+    }
+
     #[test]
     fn admin_quarantine_refusal_is_a_nonretryable_conflict() {
         let r = super::quarantined_response(Some(7));

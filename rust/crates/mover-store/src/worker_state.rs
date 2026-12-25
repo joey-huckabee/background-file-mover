@@ -68,6 +68,7 @@ impl Store {
         }
         self.call(move |db| {
             let c = &db.connection;
+            custody::require_normal_effects(c, job)?;
             let cancelled = cancellations::requested(c, job)?;
             let claim = load_claim(c, job, index)?;
             let transfer = load_transfer(c, job, index)?;
