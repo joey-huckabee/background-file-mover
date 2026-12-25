@@ -430,3 +430,15 @@ request_failure callers are audited in the document. Activation remains off;
 successful restart and remaining actor/startup/accounting/source-fence work stay
 open. Five clean coordinator main stress runs are non-reproduction evidence,
 not stop attribution. No trace status, RC or FR gate changes.
+
+## R17: Slice 3 startup continuation guard (2026-12-25)
+
+The [startup/result-refusal chunk](CUSTODY-STARTUP-GUARDS.md) excludes marked jobs
+in the existing bounded pending-allocation cursor before the recovery driver
+observes or continues them, including P1 groups and metadata-only Retiring
+retirement. Raw inspection remains inclusive. Result refusals carry job/stage
+Info/Warn diagnostics; genuine storage errors remain fatal. Activation stays
+off. Accounting/source fences, complete typed records and successful marker
+restart remain before activation; no trace/RC/FR status changes or new native
+performance result are claimed. Coordinator #184 results and its unassigned
+store-rerun observation are recorded separately.

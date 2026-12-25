@@ -244,6 +244,8 @@ pub struct PendingJobsPage {
     pub through: i64,
     pub complete: bool,
     pub jobs: Vec<i64>,
+    /// Preserved jobs omitted from startup continuation, not from inspection.
+    pub quarantined_jobs: Vec<i64>,
 }
 // Keyset over unresolved journal rows only: never retained job headers or
 // Attached history. A row's owning job is returned once per bounded page.
@@ -261,6 +263,50 @@ pub(super) const JOBS_PAGE_SQL: &str = concat!(
     "ORDER BY allocation_id LIMIT 32"
 );
 
+fn jobs_page(c: &Connection, after: i64, through: Option<i64>) -> Result<PendingJobsPage> {
+    let through = match through {
+        Some(high) if high >= after && after >= 0 => high,
+        Some(_) => return Err(StoreError::InvalidContext),
+        None if after >= 0 => c.query_row(
+            "SELECT next_id-1 FROM allocation_sequence WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?,
+        None => return Err(StoreError::InvalidContext),
+    };
+    let mut q = c.prepare(JOBS_PAGE_SQL)?;
+    let rows = q
+        .query_map(params![after, through], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let last = rows.last().map_or(after, |r| r.0);
+    let complete = rows.len() < 32 || last >= through;
+    let candidates = rows
+        .into_iter()
+        .map(|r| r.1)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut jobs = Vec::new();
+    let mut quarantined_jobs = Vec::new();
+    // At most 32 indexed marker reads, for unresolved rows only, in
+    // this same owner turn. Never visit retained job history. Cursor
+    // progress uses physical rows even when every job is quarantined.
+    for job in candidates {
+        if custody::marker(c, job)?.is_some() {
+            quarantined_jobs.push(job);
+        } else {
+            jobs.push(job);
+        }
+    }
+    Ok(PendingJobsPage {
+        last,
+        through,
+        complete,
+        jobs,
+        quarantined_jobs,
+    })
+}
+
 impl Store {
     pub fn has_pending_allocations(&self) -> Result<bool> {
         self.call(|db| any_pending(&db.connection))
@@ -275,39 +321,7 @@ impl Store {
         after: i64,
         through: Option<i64>,
     ) -> Result<PendingJobsPage> {
-        self.call(move |db| {
-            let c = &db.connection;
-            let through = match through {
-                Some(high) if high >= after && after >= 0 => high,
-                Some(_) => return Err(StoreError::InvalidContext),
-                None if after >= 0 => c.query_row(
-                    "SELECT next_id-1 FROM allocation_sequence WHERE singleton=1",
-                    [],
-                    |r| r.get(0),
-                )?,
-                None => return Err(StoreError::InvalidContext),
-            };
-            let mut q = c.prepare(JOBS_PAGE_SQL)?;
-            let rows = q
-                .query_map(params![after, through], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let last = rows.last().map_or(after, |r| r.0);
-            let complete = rows.len() < 32 || last >= through;
-            let jobs = rows
-                .into_iter()
-                .map(|r| r.1)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            Ok(PendingJobsPage {
-                last,
-                through,
-                complete,
-                jobs,
-            })
-        })
+        self.call(move |db| jobs_page(&db.connection, after, through))
     }
     /// Read-only bounded keyset page of one job's pending records. Attached
     /// layout is read separately by the direct-child inventory, not retained
@@ -474,6 +488,7 @@ mod discovery_tests {
             "CREATE TABLE allocation_intents (
                 allocation_id INTEGER PRIMARY KEY, job_id INTEGER, phase INTEGER);
              CREATE INDEX allocation_pending ON allocation_intents(phase,allocation_id);
+             CREATE TABLE job_quarantines(job_id INTEGER PRIMARY KEY,state INTEGER);
              WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000)
              INSERT INTO allocation_intents SELECT x,7,2 FROM n;
              WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<75)
@@ -499,6 +514,29 @@ mod discovery_tests {
             ids.extend(page);
         }
         assert_eq!(ids, (100001..=100075).collect::<Vec<_>>());
+        // Whole physical pages of quarantined rows must advance, not signal
+        // completion and hide ordinary jobs on a later page. Query-only rows
+        // intentionally omit descriptors; Store validation is tested elsewhere.
+        c.execute_batch(
+            "INSERT INTO job_quarantines SELECT 1000+x,x%2 FROM \
+             (WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<35) \
+              SELECT x FROM n)",
+        )
+        .unwrap();
+        let first = jobs_page(&c, 0, Some(100075)).unwrap();
+        assert!(first.jobs.is_empty());
+        assert_eq!(first.quarantined_jobs, (1001..=1032).collect::<Vec<_>>());
+        assert_eq!(first.last, 100032);
+        assert!(!first.complete);
+        let second = jobs_page(&c, first.last, Some(first.through)).unwrap();
+        assert_eq!(second.quarantined_jobs, vec![1033, 1034, 1035]);
+        assert_eq!(second.jobs, (1036..=1064).collect::<Vec<_>>());
+        assert_eq!(second.last, 100064);
+        assert!(!second.complete);
+        let third = jobs_page(&c, second.last, Some(second.through)).unwrap();
+        assert!(third.quarantined_jobs.is_empty());
+        assert_eq!(third.jobs, (1065..=1075).collect::<Vec<_>>());
+        assert!(third.complete);
         c.execute("DELETE FROM allocation_intents WHERE phase!=2", [])
             .unwrap();
         let mut q = c.prepare(JOBS_PAGE_SQL).unwrap();
@@ -510,5 +548,9 @@ mod discovery_tests {
                 .is_some()
         );
         assert!(q.get_status(StatementStatus::VmStep) < 200);
+        drop(q);
+        c.execute_batch("DROP TABLE job_quarantines").unwrap();
+        let empty = jobs_page(&c, 0, Some(100075)).unwrap();
+        assert!(empty.complete && empty.jobs.is_empty() && empty.quarantined_jobs.is_empty());
     }
 }
