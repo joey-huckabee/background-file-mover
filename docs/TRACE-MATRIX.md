@@ -363,3 +363,15 @@ observation race filter to ESRCH. Persisted records still refuse; real admin
 Retry/Clear-handler tests are an explicit activation prerequisite. No trace
 status, RC closure or FR gate changes. The two full-review runtime fixes remain
 queued after Slice 3, including release-blocking stop-failure attribution.
+
+
+## R17: Slice 3 cleanup/deletion guards (2026-12-25)
+
+The [cleanup/deletion chunk](CUSTODY-CLEANUP-GUARDS.md) follows merged #172/#173.
+It excludes Fenced/Resolved markers from normal cleanup/deletion discovery,
+refuses stale result/authorization writes and guards the retained-source worker
+snapshot. Destination pin, prepare and resume use transaction-local marker
+checks. Unchanged-fact and unrelated-job discovery controls supplement existing
+O1/P1 tests. Startup/diagnostic/accounting/source-fence and real Retry/Clear
+handler coverage remain before persisted-record activation. No trace, RC or FR
+status changes; both full-review runtime fixes remain queued after Slice 3.

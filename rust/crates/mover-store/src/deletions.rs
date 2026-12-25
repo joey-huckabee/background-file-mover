@@ -327,6 +327,7 @@ fn superseded(c: &Connection, only: Option<(i64, i64, i64)>) -> Result<Option<(i
          WHERE p.job_id=t.job_id AND p.file_index=t.file_index AND p.phase=4) \
          AND NOT EXISTS(SELECT 1 FROM destination_deletion_targets d WHERE d.job_id=t.job_id \
          AND d.kind='UnfinishedDestinationStaging' AND d.file_index=t.file_index AND d.attempt=t.attempt) \
+         AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=t.job_id) \
          AND NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=t.job_id \
          AND a.phase IN (0,1,3)) \
          AND (?1 IS NULL OR (t.job_id=?1 AND t.file_index=?2 AND t.attempt=?3)) \
@@ -506,6 +507,7 @@ impl Store {
                 .connection
                 .query_row(
                     "SELECT job_id,file_index FROM deletion_targets t WHERE state='Pending' \
+                     AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=t.job_id) \
                      AND NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=t.job_id \
                      AND a.phase IN (0,1,3)) ORDER BY job_id,file_index LIMIT 1",
                     [],
@@ -541,6 +543,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             let changed = tx.execute(
                 "UPDATE deletion_targets SET state=?3,diagnostic=?4 \
                  WHERE job_id=?1 AND file_index=?2 AND kind='RetainedSource' AND state='Pending'",
@@ -568,7 +571,9 @@ impl Store {
             let next: Option<(i64, String, i64, i64)> = c
                 .query_row(
                     "SELECT job_id,kind,file_index,attempt FROM destination_deletion_targets t \
-                     WHERE state='Pending' AND NOT EXISTS(SELECT 1 FROM allocation_intents a \
+                     WHERE state='Pending' \
+                     AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=t.job_id) \
+                     AND NOT EXISTS(SELECT 1 FROM allocation_intents a \
                      WHERE a.job_id=t.job_id AND a.phase IN (0,1,3)) \
                      ORDER BY job_id,kind,file_index,attempt LIMIT 1",
                     [],
@@ -660,6 +665,9 @@ impl Store {
         }
         self.call(move |db| {
             let c = &db.connection;
+            if custody::marker(c, job_id)?.is_some() {
+                return Ok(false);
+            }
             if superseded(c, Some((job_id, file_index, attempt)))?.is_none() {
                 return Ok(false);
             }
@@ -691,7 +699,11 @@ impl Store {
         let (job_id, file_index, attempt) = (work.job_id, work.file_index, work.attempt);
         let diagnostic = diagnostic.map(str::to_owned);
         self.call(move |db| {
-            let changed = db.connection.execute(
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
+            let changed = tx.execute(
                 "INSERT INTO destination_deletion_targets VALUES(?1,'UnfinishedDestinationStaging',?2,?3,NULL,?4,?5) \
                  ON CONFLICT(job_id,kind,file_index,attempt) DO NOTHING",
                 params![
@@ -705,6 +717,7 @@ impl Store {
             if changed != 1 {
                 return Err(StoreError::CorruptState);
             }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -727,6 +740,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             let changed = tx.execute(
                 "UPDATE destination_deletion_targets SET state=?5,diagnostic=?6 WHERE job_id=?1 \
                  AND kind=?2 AND file_index=?3 AND attempt=?4 AND state='Pending'",

@@ -23,6 +23,20 @@ pub struct DeliveryFileState {
     pub directories: Vec<KnownAllocationDirectory>,
 }
 impl Store {
+    /// Normal deletion's claim snapshot, never an independent removal permit.
+    /// The caller still needs the confirmed pass and source-custody validation.
+    /// Inspection uses `claim_intent` and remains available for marked jobs.
+    pub fn retained_deletion_claim(
+        &self,
+        job: i64,
+        index: usize,
+    ) -> Result<Option<(ClaimIntent, bool)>> {
+        self.call(move |db| {
+            custody::require_normal_effects(&db.connection, job)?;
+            load_claim(&db.connection, job, index)
+        })
+    }
+
     /// Read-only owner snapshot; prepare/attach repeat admission transactionally.
     pub fn claim_start_state(&self, job: i64, index: usize) -> Result<Option<ClaimStartState>> {
         self.call(move |db| {
