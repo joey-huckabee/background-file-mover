@@ -1545,3 +1545,209 @@ fn prepared_chain_count_missing_member_and_partial_phase_refuse_group_inspection
         );
     }
 }
+
+fn quarantined_destination_checkpoint(_: &'static str) -> std::io::Result<()> {
+    panic!("quarantined destination reached a dispatch/commit checkpoint")
+}
+#[test]
+fn quarantine_blocks_destination_objects_and_normal_delivery_without_mutation() {
+    use super::custody_facts::{blocked, marker};
+    use crate::allocations::AllocationPhase;
+    for resolved in [false, true] {
+        for stage in ["prepared", "receipted", "attached"] {
+            let (f, s, auth) = setup();
+            let mut rows = Vec::new();
+            for (kind, path, parent, inode) in [
+                (AllocationKind::Directory, "1", 10, 20),
+                (AllocationKind::Directory, "1/.staging", 20, 21),
+                (AllocationKind::Directory, "1/nest", 20, 22),
+                (AllocationKind::Payload, "1/.staging/1.part", 21, 23),
+            ] {
+                let p = prepare(&s, &auth, observation(kind, path, parent));
+                rows.push(if kind == AllocationKind::Payload && stage == "prepared" {
+                    p
+                } else {
+                    receipt(&s, &p, inode)
+                });
+            }
+            if stage == "attached" {
+                s.save_allocated_transfer(&transfer(), &rows).unwrap();
+                for row in &mut rows {
+                    row.phase = AllocationPhase::Attached;
+                }
+            }
+            let other = ready_job(&s);
+            marker(&s, 1, resolved);
+            let before = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            assert!(!s.delivery_candidates(500, 32).unwrap().contains(&1));
+            assert!(
+                s.delivery_candidates(500, 32)
+                    .unwrap()
+                    .contains(&other.job_id)
+            );
+            assert!(!s.is_delivery_candidate(1, 500).unwrap());
+            blocked(s.delivery_file_state(1, 0, vec![]));
+            blocked(s.transfer_capacity(1, 0));
+            blocked(s.validate_destination_directory(1, "1", &object(20)));
+            for row in &rows {
+                blocked(s.prepare_destination_allocation(
+                    auth.clone(),
+                    row.observation.clone(),
+                    quarantined_destination_checkpoint,
+                ));
+                blocked(s.resume_destination_allocation(
+                    auth.clone(),
+                    row.observation.clone(),
+                    quarantined_destination_checkpoint,
+                ));
+                blocked(s.retire_destination_allocation_no_create(
+                    row,
+                    quarantined_destination_checkpoint,
+                ));
+                let proof = AllocationReceipt {
+                    allocation_id: row.id,
+                    descriptor_sha256: allocation_digest(&row.authorization, &row.observation)
+                        .unwrap(),
+                    object: object(30),
+                    mode: 0o600,
+                    synced: true,
+                };
+                blocked(s.receipt_destination_allocation(
+                    row,
+                    proof,
+                    quarantined_destination_checkpoint,
+                ));
+            }
+            blocked(s.save_allocated_transfer(&transfer(), &rows));
+            let mut t = transfer();
+            for phase in [
+                TransferPhase::Intent,
+                TransferPhase::Copied,
+                TransferPhase::Verified,
+                TransferPhase::PublishIntent,
+                TransferPhase::Published,
+            ] {
+                t.phase = phase;
+                if phase != TransferPhase::Intent {
+                    t.sha256 = Some("a".repeat(64));
+                    t.stage.size = 7;
+                }
+                blocked(s.save_transfer(&t));
+            }
+            let mut m = ManifestRecord {
+                job_id: 1,
+                bytes: "manifest".into(),
+                sha256: "b".repeat(64),
+                phase: 0,
+                object: None,
+            };
+            for phase in 0..=4 {
+                m.phase = phase;
+                m.object = (phase > 0).then(|| object(70));
+                blocked(s.save_manifest(&m));
+            }
+            assert_eq!(
+                before,
+                s.call(|db| Ok(retained_table_rows(&db.connection)))
+                    .unwrap()
+            );
+            drop(s);
+            assert!(matches!(
+                Store::open(f.db()),
+                Err(StoreError::UnsupportedSchema)
+            ));
+        }
+    }
+}
+
+#[test]
+fn quarantine_keeps_prepared_chains_whole_for_payload_and_manifest() {
+    use super::custody_facts::{blocked, marker};
+    use crate::allocations::chain::{ChainParent, PreparedChain};
+    for resolved in [false, true] {
+        for manifest in [false, true] {
+            let (_f, s, auth) = setup();
+            let m = ManifestRecord {
+                job_id: 1,
+                bytes: "manifest".into(),
+                sha256: "a".repeat(64),
+                phase: 0,
+                object: None,
+            };
+            let proposal = if manifest {
+                let rows = records(&s, &auth);
+                s.save_allocated_transfer(&transfer(), &rows).unwrap();
+                published(&s, &transfer());
+                s.save_manifest(&m).unwrap();
+                let mut p = chain_proposal(&auth).plans[0].clone();
+                p.count = 1;
+                p.kind = AllocationKind::Manifest;
+                p.attempt = 1;
+                p.relative_path = "1/.staging/COMMITTED.part".into();
+                p.parent = ChainParent::Known(object(21), 0o700);
+                PreparedChain {
+                    authorization: auth.clone(),
+                    plans: vec![p],
+                }
+            } else {
+                chain_proposal(&auth)
+            };
+            let chain = s
+                .prepare_destination_chain(proposal.clone(), checkpoint)
+                .unwrap();
+            let proofs = chain_records_at(&chain, if manifest { 70 } else { 20 });
+            let other = ready_job(&s);
+            marker(&s, 1, resolved);
+            let before = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            blocked(s.prepare_destination_chain(proposal, quarantined_destination_checkpoint));
+            blocked(
+                s.retire_destination_chain_no_create(&chain, quarantined_destination_checkpoint),
+            );
+            if manifest {
+                let mut next = m.clone();
+                next.phase = 1;
+                next.object = proofs[0].receipt.as_ref().map(|r| r.object.clone());
+                blocked(s.save_destination_chain_manifest(
+                    &next,
+                    &proofs,
+                    quarantined_destination_checkpoint,
+                ));
+                blocked(s.save_allocated_manifest(&next, &proofs));
+                // Public context refusal and the writer's authoritative-group guard
+                // independently prohibit resolving Q through an unmarked job.
+                next.job_id = other.job_id;
+                assert!(matches!(
+                    s.save_allocated_manifest(&next, &proofs),
+                    Err(StoreError::InvalidContext)
+                ));
+                let proofs = proofs.clone();
+                blocked(s.call(move |db| db.save_manifest_allocations(&next, &proofs)));
+            } else {
+                blocked(s.save_destination_chain_transfer(
+                    &transfer(),
+                    &proofs,
+                    quarantined_destination_checkpoint,
+                ));
+                blocked(s.save_allocated_transfer(&transfer(), &proofs));
+                let mut unrelated = transfer();
+                unrelated.job_id = other.job_id;
+                assert!(matches!(
+                    s.save_allocated_transfer(&unrelated, &proofs),
+                    Err(StoreError::InvalidContext)
+                ));
+                let proofs = proofs.clone();
+                blocked(s.call(move |db| db.save_transfer_allocations(&unrelated, &proofs)));
+            }
+            assert_eq!(
+                before,
+                s.call(|db| Ok(retained_table_rows(&db.connection)))
+                    .unwrap(),
+                "chain resolved or lost receipt: manifest={manifest}, resolved={resolved}"
+            );
+        }
+    }
+}

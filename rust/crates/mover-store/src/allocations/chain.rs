@@ -492,6 +492,7 @@ pub(crate) fn resolve(c: &Connection, records: &[AllocationRecord]) -> Result<bo
         return Ok(false);
     }
     let chain = read(c, record.id)?;
+    custody::require_normal_effects(c, chain.plans.first().ok_or(StoreError::CorruptState)?.job)?;
     graph(c, &chain)?;
     chain.check_records(records)?;
     for r in records {
@@ -531,6 +532,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, leaf.job)?;
             graph(&tx, &chain)?;
             let instance: String = tx.query_row(
                 "SELECT value FROM metadata WHERE key='instance_id'",
@@ -625,6 +627,10 @@ impl Store {
             {
                 return corrupt();
             }
+            custody::require_normal_effects(
+                &tx,
+                chain.plans.first().ok_or(StoreError::InvalidContext)?.job,
+            )?;
             for p in &chain.plans {
                 tx.execute(
                     "DELETE FROM allocation_intents WHERE allocation_id=?1",

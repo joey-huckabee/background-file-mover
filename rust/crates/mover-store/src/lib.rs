@@ -754,6 +754,7 @@ impl Store {
     /// memory only: they cover work in flight, never durable state.
     pub fn transfer_capacity(&self, id: i64, index: usize) -> Result<CapacityHold<'_>> {
         let token = self.call(move |db| {
+            custody::require_normal_effects(&db.connection, id)?;
             let Some((_, bytes)) = db.limits else {
                 return Ok(None);
             };
@@ -1512,6 +1513,7 @@ impl Database {
         let mut tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        custody::require_normal_effects(&tx, t.job_id)?;
         let chain = allocations::chain::resolve(&tx, records)?;
         let refusal = if chain {
             let mut attach = tx.savepoint()?;
@@ -1613,6 +1615,7 @@ impl Database {
         let mut tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        custody::require_normal_effects(&tx, m.job_id)?;
         let chain = allocations::chain::resolve(&tx, records)?;
         let refusal = if chain {
             let mut attach = tx.savepoint()?;
@@ -2080,7 +2083,8 @@ fn load_manifest(c: &Connection, id: i64) -> Result<Option<ManifestRecord>> {
 const DELIVERY_CANDIDATES: &str = concat!(
     "FROM jobs j LEFT JOIN manifests m ON m.job_id=j.job_id ",
     "LEFT JOIN delivery_failures d ON d.job_id=j.job_id ",
-    "WHERE NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=j.job_id ",
+    "WHERE NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=j.job_id) ",
+    "AND NOT EXISTS(SELECT 1 FROM allocation_intents a WHERE a.job_id=j.job_id ",
     "AND a.phase IN (0,1,3)) ",
     "AND NOT EXISTS(SELECT 1 FROM cancellations x WHERE x.job_id=j.job_id) ",
     "AND j.file_count=(SELECT count(*) FROM claims c WHERE c.job_id=j.job_id AND c.done=1) ",

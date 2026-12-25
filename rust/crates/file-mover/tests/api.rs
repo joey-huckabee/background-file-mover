@@ -3169,6 +3169,25 @@ fn enabled_logging_keeps_secrets_out_of_private_leveled_files_and_refuses_root_o
     assert!(text.lines().all(|line| line.len() <= 1024));
 }
 
+// Linux /proc comm_show may return ESRCH (3) after the task exits, even
+// when opening the comm entry succeeded. Do not swallow unrelated I/O errors.
+fn vanished_proc_task(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
+}
+#[test]
+fn proc_task_vanish_filter_accepts_only_not_found_or_esrch() {
+    for errno in [2, 3] {
+        assert!(vanished_proc_task(&std::io::Error::from_raw_os_error(
+            errno
+        )));
+    }
+    for errno in [5, 13, 24] {
+        assert!(!vanished_proc_task(&std::io::Error::from_raw_os_error(
+            errno
+        )));
+    }
+}
+
 #[test]
 fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
     let mut f = Fixture::uninitialized(300);
@@ -3229,12 +3248,12 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
         {
             let task = match task {
                 Ok(task) => task,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if vanished_proc_task(&e) => continue,
                 Err(e) => panic!("read task entry: {e}"),
             };
             let comm = match std::fs::read_to_string(task.path().join("comm")) {
                 Ok(comm) => comm,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) if vanished_proc_task(&e) => continue,
                 Err(e) => panic!("read task comm: {e}"),
             };
             assert!(!comm.starts_with("mover-log-"), "OFF started {comm}");

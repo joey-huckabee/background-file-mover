@@ -159,7 +159,7 @@ fn custody_native_registry_uses_the_jobs_primary_key_ranges_without_sorting_hist
     }
 }
 
-fn marker(s: &Store, job: i64, resolved: bool) {
+pub(super) fn marker(s: &Store, job: i64, resolved: bool) {
     // Opaque future records, injected only after opening the test owner.
     // Foundation validation MUST continue refusing these on every reopen.
     s.call(move |db| {
@@ -183,7 +183,7 @@ fn marker(s: &Store, job: i64, resolved: bool) {
     })
     .unwrap();
 }
-fn blocked<T>(r: Result<T>) {
+pub(super) fn blocked<T>(r: Result<T>) {
     match r {
         Err(StoreError::Quarantined) => {}
         Err(other) => panic!("wrong refusal: {other}"),

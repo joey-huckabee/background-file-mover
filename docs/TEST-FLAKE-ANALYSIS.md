@@ -770,3 +770,17 @@ Coordinator's #170 merge report also records native suites clean, including
 qualification API 195/195 and production API 194/194 twice. The UUID HTTP
 lost-reply test passed 3/3 alone and was classified as load-sensitive; its timing
 assertions remain intact and no mechanism is attributed by the batch follow-up.
+
+
+### 2026-12-25 proc-task observation follow-up
+
+The #171 reviewer notes that a vanished Linux task can also return ESRCH from
+`comm_show` after the comm file has been opened. The logging-off test now treats
+ESRCH (Linux errno 3), like ENOENT, as an exited task during observation. A pure
+filter control accepts only those two errors and rejects EIO, EACCES and EMFILE.
+The parent-process liveness check and all logger/readiness assertions remain.
+This is a review-found missing race case, not a new measured CI failure.
+
+The requested-stop-as-delivery-failure and temporary-accept-error daemon-exit
+findings remain queued for separate full-review fix PRs after Slice 3. They are
+not attributed or repaired by the proc observer or destination custody guards.
