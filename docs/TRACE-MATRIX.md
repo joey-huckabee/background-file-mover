@@ -461,3 +461,10 @@ The #185 SIGTERM-timeout occurrence and 60 non-reproductions are recorded as
 unattributed; the coordinator-local log was not inspected by this worker. The
 five-second deadline and service budget remain unchanged. No trace/RC/FR or
 custody-activation status changes; release remains blocked on stop attribution.
+
+## R17: stop diagnostic follow-up (2026-12-25)
+
+Partial proc visibility retains each readable field and marks unreadable fields
+unavailable. A final exit-stage receipt follows runtime/notifier/lab-signal
+teardown. The unread stderr-pipe candidate is documented without attribution.
+No trace status, deadline, release gate or record activation changes.

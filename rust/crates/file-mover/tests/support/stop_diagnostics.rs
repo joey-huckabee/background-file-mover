@@ -57,6 +57,7 @@ const REASONS: &[&str] = &[
 ];
 // Closed program/kernel vocabulary; unknown values are marked, never echoed.
 const THREAD_NAMES: &[&str] = &[
+    "unavailable",
     "file-mover",
     "qualification-d",
     "qualification-r",
@@ -89,6 +90,7 @@ const THREAD_NAMES: &[&str] = &[
     "tokio-runtime-w",
 ];
 const KERNEL_WAITS: &[&str] = &[
+    "unavailable",
     "0",
     "do_epoll_wait",
     "ep_poll",
@@ -157,6 +159,7 @@ const SHUTDOWN_STAGES: &[&str] = &[
     "delivery_joins",
     "worker_fields",
     "done",
+    "exit",
 ];
 fn gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
@@ -203,7 +206,7 @@ fn fixed_line(line: &str) -> Option<String> {
                 return None;
             }
             let state = state.strip_prefix("state=")?;
-            if state.len() != 1 || !"RSDZTtXxKWPI".contains(state) {
+            if state != "unavailable" && (state.len() != 1 || !"RSDZTtXxKWPI".contains(state)) {
                 return None;
             }
             Some(thread_line(
@@ -282,15 +285,33 @@ fn snapshot_tasks_with_budget(root: &Path, budget: std::time::Duration) -> Strin
         }
         let task = root.join(tid.to_string());
         let row = (|| -> std::io::Result<String> {
-            let comm = small_proc(&task.join("comm"), 64)?;
-            let stat = small_proc(&task.join("stat"), 4096)?;
-            let wchan = small_proc(&task.join("wchan"), 256)?;
-            let state = task_state(&stat).ok_or(std::io::ErrorKind::InvalidData)?;
+            let mut field = |name: &str, cap| -> std::io::Result<Option<String>> {
+                match small_proc(&task.join(name), cap) {
+                    Ok(value) => Ok(Some(value)),
+                    Err(e) if gone(&e) => Err(e),
+                    Err(_) => {
+                        errors += 1;
+                        Ok(None)
+                    }
+                }
+            };
+            let comm = field("comm", 64)?;
+            let stat = field("stat", 4096)?;
+            let wchan = field("wchan", 256)?;
+            let state = stat
+                .as_deref()
+                .and_then(task_state)
+                .unwrap_or("unavailable");
             Ok(thread_line(
                 tid,
-                comm.trim_end_matches('\n'),
+                comm.as_deref()
+                    .unwrap_or("unavailable")
+                    .trim_end_matches('\n'),
                 state,
-                wchan.trim_end_matches('\n'),
+                wchan
+                    .as_deref()
+                    .unwrap_or("unavailable")
+                    .trim_end_matches('\n'),
             ))
         })();
         match row {
@@ -617,6 +638,13 @@ fn stop_trace_sanitizer_keeps_only_fixed_receipts_and_kernel_thread_fields() {
     assert!(shutdown_receipt(
         "file-mover: shutdown_stage stage=readers elapsed_ms=0"
     ));
+    assert!(shutdown_receipt(
+        "file-mover: shutdown_stage stage=exit elapsed_ms=5000"
+    ));
+    assert_eq!(
+        fixed_line("stop_thread tid=1 comm=unavailable state=unavailable wchan=unavailable"),
+        Some("stop_thread tid=1 comm=unavailable state=unavailable wchan=unavailable".into())
+    );
     assert!(!shutdown_receipt(
         "file-mover: shutdown_stage stage=readers elapsed_ms=0 CANARY"
     ));
@@ -662,8 +690,12 @@ fn stop_thread_snapshot_is_bounded_sanitized_and_ignores_vanished_tasks() {
         )
         .unwrap();
     }
+    // An unreadable proc field must not hide the other fields of the task.
+    std::fs::remove_file(root.join("4/wchan")).unwrap();
+    std::fs::create_dir(root.join("4/wchan")).unwrap();
     // Fixture-I/O scheduling must not make the vocabulary/cap assertions flaky.
     let snapshot = snapshot_tasks_with_budget(&root, std::time::Duration::MAX);
+    assert!(snapshot.contains("tid=4 comm=mover-sqlite state=D wchan=unavailable"));
     assert!(snapshot.contains("comm=mover-sqlite state=D wchan=jbd2_log_wait_commit"));
     assert!(snapshot.contains("tid=3 comm=[redacted] state=D wchan=[redacted]"));
     assert!(snapshot.contains("truncated=true") && snapshot.contains("vanished=1"));

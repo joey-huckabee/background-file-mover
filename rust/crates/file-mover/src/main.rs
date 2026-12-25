@@ -578,6 +578,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     })();
     lifecycle.service_finished(result.is_err());
     drop(notifications);
+    lifecycle.shutdown_exit();
     result
 }
 

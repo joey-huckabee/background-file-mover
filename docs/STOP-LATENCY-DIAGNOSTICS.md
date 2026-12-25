@@ -34,6 +34,7 @@ The normal cleanup order is:
 | Async serve cleanup | `connections`, `tls_executor`, `password_verifier`, `account_control`, `admin_ingress`, `endpoints`, `native_ingress`, `worker_drop` |
 | `Worker::drop` | `worker_drain`, `readers`, `claim_queue_stop`, `status_join`, `claim_join`, `delivery_joins`, `worker_fields` |
 | Serve cleanup return | `done` |
+| Daemon return after outer teardown | `exit` |
 
 `worker_drain` precedes the existing qualification pause. `worker_fields` is
 **not** completion: automatic field destruction still follows (source-space
@@ -118,3 +119,23 @@ Rustfmt, diff, new-Rust 100-column, 199/199 trace mapping and trace-decision
 checks passed. The enhanced real-daemon OFF-output/stage-order test was compiled,
 not executed here: the coordinator's native executable/namespace fixture is
 still required. No attribution or native stop-latency result is inferred.
+
+## Follow-up: final exit and partial proc visibility
+
+The final `stage=exit` receipt is emitted immediately before the daemon `run()`
+returns, after runtime, qualification signal receiver and notifier teardown.
+It uses the same first-stop instant and does not imply successful exit.
+Unreadable individual proc fields now appear as `unavailable`; other fields in
+that thread row remain visible. Disappearing tasks (ENOENT/ESRCH) are still skipped.
+
+When load diagnostics are off, the API fixture pipes daemon stderr without reading
+it until stop. More than the pipe capacity (commonly 64 KiB) of stderr could block
+an `eprintln!`, visible as `wchan=pipe_write`. This is a candidate only; neither the
+SIGTERM hang nor the exit-1 stop failure has been attributed to it. This follow-up
+does not change pipe draining, deadlines, activation or release criteria.
+
+Follow-up worker checks: production/qualification workspace all-test-target
+compile and Clippy passed; diagnostic controls 6/6 per build; production real-daemon
+OFF-output/stage-order control 1/1; fmt and both trace checks passed. The first OFF
+invocation lacked FILE_MOVER_TEST_EXECUTABLE and failed in fixture setup; the
+corrected invocation passed. These are supplemental, not full native/SLES suites.

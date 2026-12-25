@@ -3458,6 +3458,7 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
                 "delivery_joins",
                 "worker_fields",
                 "done",
+                "exit",
             ]
         );
         assert_eq!(
