@@ -796,3 +796,22 @@ It passed **3/3 alone**. This is recorded as a timing flake, not an attributed
 mechanism or a passed full qualification run. Exact native test head and run
 IDs were not supplied. Startup showed no regression; numbers were not supplied.
 No deadline, assertion or scheduling policy is changed by this observation.
+
+## Temporary listener accept failure follow-up
+
+The serve loop previously propagated every accept error with `?`, turning even
+EINTR, an aborted/reset pending connection or descriptor/memory/socket-buffer
+pressure into daemon exit 1. The new accept-result classifier retries these
+known Linux connection/resource conditions with a 100 ms backoff. EBADF,
+EINVAL, permissions and unknown errors remain fatal; endpoint validators are
+unchanged. Stop observed after accept drops a just-accepted stream and drains;
+previously latched lifecycle failure still determines the final result. No
+connection is admitted after the observed stop. No TLS/auth/budget changes.
+
+Both-mode workspace/all-test-target compile and Clippy passed; two focused
+classifier/lifecycle controls passed in each emulated build. They cover all
+listed transient errno cases, next-connection success, fatal-error propagation
+and preserved prior failure during shutdown. Native listener/load/SLES checks
+remain required. This fixes a confirmed error-propagation defect; the lost-
+stderr SIGINT event remains unattributed and release-blocking. Accepted socket
+conversion/duplication errors are separate still-fallible serve-loop paths.

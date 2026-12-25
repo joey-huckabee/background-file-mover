@@ -1,4 +1,5 @@
 //! Bounded loopback handoff and durable local recording delivery. No deletion.
+mod accept_policy;
 pub mod account;
 pub mod account_cli;
 mod account_ipc;
@@ -2857,7 +2858,16 @@ async fn serve_inner(
         )
         .await
         {
-            let (mut stream, audience) = accepted?;
+            let (mut stream, audience) =
+                match accept_policy::classify(accepted, stop.load(Ordering::Acquire))? {
+                    Some(connection) => connection,
+                    None => {
+                        // Bound retry CPU/log pressure; the outer loop rechecks stop
+                        // and validates endpoints before another accept attempt.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
             let tls_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             if matches!(audience, ingress::Audience::Admin) {
                 let (Some(bound), Some(pool)) = (admin_ingress.as_ref(), tls_pool.as_ref()) else {
