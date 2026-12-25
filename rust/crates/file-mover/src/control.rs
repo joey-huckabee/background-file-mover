@@ -401,13 +401,21 @@ impl Server {
             .name("mover-lifecycle".into())
             .spawn(move || {
                 mover_store::liveness::install(progress);
+                let mut accept_warnings = crate::accept_policy::Warnings::default();
                 while !thread_quit.load(Ordering::Relaxed) {
                     mover_store::liveness::pulse();
                     if thread_state.stop.load(Ordering::Relaxed) {
                         thread_state.request_stop();
                     }
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
+                    let accepted = listener.accept();
+                    if let Err(error) = &accepted {
+                        accept_warnings.report(error, "control");
+                    }
+                    match crate::accept_policy::classify(
+                        accepted,
+                        thread_quit.load(Ordering::Acquire),
+                    ) {
+                        Ok(Some((mut stream, _))) => {
                             let result = (|| -> Result<()> {
                                 stream.set_read_timeout(Some(Duration::from_millis(100)))?;
                                 stream.set_write_timeout(Some(Duration::from_millis(100)))?;
@@ -437,9 +445,7 @@ impl Server {
                                 let _ = stream.shutdown(std::net::Shutdown::Both);
                             }
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(10))
-                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                         Err(_) => {
                             thread_state.request_failure("control_listener_failed");
                             break;

@@ -867,6 +867,25 @@ deterministically timed out at directory/prepared. Both cold-create and
 destination helpers now send worker SIGKILL, immediately kill/reap the parent,
 then wait for worker PID disappearance before taking fresh exclusion. This
 supersedes the earlier parent-alive ordering; assertions and deadlines remain.
+
+## Temporary listener accept failure follow-up
+
+The serve loop previously propagated every accept error with `?`, turning even
+EINTR, an aborted/reset pending connection or descriptor/memory/socket-buffer
+pressure into daemon exit 1. The new accept-result classifier retries these
+known Linux connection/resource conditions with a 100 ms backoff. EBADF,
+EINVAL, permissions and unknown errors remain fatal; endpoint validators are
+unchanged. Stop observed after accept drops a just-accepted stream and drains;
+previously latched lifecycle failure still determines the final result. No
+connection is admitted after the observed stop. No TLS/auth/budget changes.
+
+Both-mode workspace/all-test-target compile and Clippy passed; two focused
+classifier/lifecycle controls passed in each emulated build. They cover all
+listed transient errno cases, next-connection success, fatal-error propagation
+and preserved prior failure during shutdown. Native listener/load/SLES checks
+remain required. This fixes a confirmed error-propagation defect; the lost-
+stderr SIGINT event remains unattributed and release-blocking. Accepted socket
+conversion/duplication errors are separate still-fallible serve-loop paths.
 ## 2026-12-25 RELEASE BLOCKER: signal-stop exit 1 recurred
 
 Coordinator's local qualification full run at #178 `f8935824` failed
@@ -916,3 +935,18 @@ Zombie exit has released file descriptors/locks; normal InstanceGuard and
 prepare_workers checks still run unchanged. Parent-first kill ordering stays.
 An existing but running worker or a malformed/unreadable stat never counts as
 exited. The earlier literal PID-disappearance requirement is superseded.
+
+#180 review follow-up: the same accept policy now applies to the operator
+control listener. Its quit flag is distinct from service stop, so status/stop
+commands remain available during Draining. EPERM (Linux per-connection firewall
+refusal) retries; errno 65 is ENOPKG and remains fatal. Retryable non-WouldBlock
+errors emit a Warn with only the static listener label and numeric errno, at
+most once per 30 seconds per listener. Idle WouldBlock never logs. Tautological
+lifecycle assertions were replaced with an owned accepted-value drop control;
+existing lifecycle tests separately protect first-failure preservation.
+
+Coordinator native #180: TLS passed, production API 195/195; qualification
+reported cold_source_recovery_repeats_only_absent_creates_or_positive_receipts
+background commitment timeout under load and the known source-space timing
+flake. Recheck is pending; do not count that full run as passed or attribute
+the cold-recovery failure without its evidence. No native run IDs supplied.
