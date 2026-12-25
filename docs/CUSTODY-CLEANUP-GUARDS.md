@@ -93,3 +93,13 @@ snapshot changes.
 Native API/TLS, both SLES gate reports, performance measurements and independent
 review remain coordinator work. These checks qualify neither accepted custody
 records nor remote deletion, NFS settlement or a release.
+
+## Coordinator #174 merge report (2026-12-25)
+
+#174 merged at `9cb10751`; reviewer approved. Coordinator native results:
+store 228, fs 84/87, TLS 40, qualification API 196/196 and production API 195/195.
+Same-host startup: main 16.05/16.58 seconds; #174 16.16/17.32 seconds. Means are
+16.315 vs 16.740 seconds, about +2.6%. The coordinator considers this within
+noise but trending upward; the cause is not attributed. Exact native run IDs
+were not supplied. Do not add per-history-job quarantine probes to startup.
+This observation does not close performance or release qualification.
