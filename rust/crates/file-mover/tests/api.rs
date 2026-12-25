@@ -57,7 +57,9 @@ fn worker_stat_is_zombie(stat: &str) -> bool {
 fn worker_exit_parser_handles_parentheses_in_comm_without_accepting_live_states() {
     assert!(worker_stat_is_zombie("42 (worker ) name) Z 1 2 3"));
     for state in ["R", "S", "D", "T"] {
-        assert!(!worker_stat_is_zombie(&format!("42 (worker ) name) {state} 1 2 3")));
+        assert!(!worker_stat_is_zombie(&format!(
+            "42 (worker ) name) {state} 1 2 3"
+        )));
     }
 }
 fn wait_worker_exited(pid: u32) {
