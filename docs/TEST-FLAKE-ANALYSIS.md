@@ -639,7 +639,7 @@ fixture. Both-mode merged-head compilation/Clippy and six focused lifecycle/
 stop-diagnostic controls per emulated build passed. The reviewer correctly notes
 that a fresh daemon with no jobs cannot hit delivery post-processing: #181 does
 not explain that exit-1 recurrence. Attribution and the release block remain
-open; #180's accept paths remain the prime investigation target. Native signal
+open; #180's accept paths are a candidate; attribution awaits raw capture. Native signal
 boundary runs are still required, and no assertion is weakened.
 
 ## 2026-12-15 nested/empty source-space delivery: possible residual #159 regression
@@ -950,3 +950,15 @@ reported cold_source_recovery_repeats_only_absent_creates_or_positive_receipts
 background commitment timeout under load and the known source-space timing
 flake. Recheck is pending; do not count that full run as passed or attribute
 the cold-recovery failure without its evidence. No native run IDs supplied.
+
+
+Queued #178/#181 review nits (2026-12-25): the worker stat observer treats ESRCH
+(errno 3), as well as NotFound, as exited when reaping races the read. Zombie
+handling and parent-first ordering remain; other I/O errors still fail. The
+accept-path hypothesis is a candidate only; attribution awaits raw capture.
+Main f7ca150's qualification/production stress runs are coordinator work and
+no outcome is inferred here. The stop-attribution release block remains open.
+
+Supplemental queued-nit checks: both-mode workspace/all-test-target compile and
+Clippy passed; ESRCH/ENOENT versus EIO/EACCES/EMFILE control passed 1/1 per
+emulated API build; fmt/diff checks passed. Native stress outcomes remain open.

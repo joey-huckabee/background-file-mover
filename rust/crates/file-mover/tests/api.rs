@@ -62,12 +62,28 @@ fn worker_exit_parser_handles_parentheses_in_comm_without_accepting_live_states(
         )));
     }
 }
+fn worker_stat_read_was_exit(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
+}
+#[test]
+fn worker_exit_observer_accepts_esrch_but_keeps_other_io_errors_strict() {
+    for errno in [2, 3] {
+        assert!(worker_stat_read_was_exit(
+            &std::io::Error::from_raw_os_error(errno)
+        ));
+    }
+    for errno in [5, 13, 24] {
+        assert!(!worker_stat_read_was_exit(
+            &std::io::Error::from_raw_os_error(errno)
+        ));
+    }
+}
 fn wait_worker_exited(pid: u32) {
     let path = format!("/proc/{pid}/stat");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if worker_stat_read_was_exit(&e) => return,
             Err(e) => panic!("worker PID {pid} observation failed: {e}"),
             Ok(stat) if worker_stat_is_zombie(&stat) => return,
             Ok(_) => (),
