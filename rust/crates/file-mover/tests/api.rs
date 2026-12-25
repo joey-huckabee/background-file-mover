@@ -2698,7 +2698,8 @@ impl Fixture {
                         &mut child,
                         requested,
                         status,
-                        self.diagnostics.as_deref()
+                        self.diagnostics.as_deref(),
+                        Some(&self.root)
                     )
                 );
                 break;
@@ -2712,7 +2713,8 @@ impl Fixture {
                         &mut child,
                         requested,
                         status,
-                        self.diagnostics.as_deref()
+                        self.diagnostics.as_deref(),
+                        Some(&self.root)
                     )
                 );
             }
@@ -2860,7 +2862,9 @@ impl Drop for Fixture {
         if let Some(diagnostics) = &self.diagnostics {
             diagnostics.finish();
         }
-        std::fs::remove_dir_all(&self.root).unwrap();
+        if !stop_diagnostics::preserve_raw_fixture(&self.root) {
+            std::fs::remove_dir_all(&self.root).unwrap();
+        }
     }
 }
 fn post_bytes(body: &Value) -> Vec<u8> {
