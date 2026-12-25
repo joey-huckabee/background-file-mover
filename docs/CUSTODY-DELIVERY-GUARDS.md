@@ -102,3 +102,14 @@ clean full rerun passed. No production change was needed for that correction.
 Native API/TLS, both SLES gate reports, performance measurements and independent
 review remain coordinator work. Emulated unit tests do not qualify accepted
 quarantine records, target filesystems or a release.
+
+## Coordinator #173 merge report (2026-12-25)
+
+#173 merged on main at `335cac0c` after main #172 was merged into its branch
+(`90cd3f0`, preserving both R17 entries). Reviewer approved. Coordinator native
+results: store 224, fs 84/87, TLS 40, production API 195/195; qualification API
+195/196. The failure was `retry_admission_reads_the_clock_after_a_slow_allocation`
+("retry did not reach Allocate", 20-second rendezvous deadline), then 3/3 passes
+alone. See TEST-FLAKE-ANALYSIS.md; the failed full run is not counted as passed.
+Startup showed no regression. Exact native test head/run IDs and timing numbers
+were not supplied. Custody activation and release gates remain open.

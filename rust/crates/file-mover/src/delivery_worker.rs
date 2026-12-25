@@ -557,7 +557,7 @@ pub(crate) fn clean_sources(
     let mut current: Option<usize> = None;
     let mut slot: Option<Session> = None;
     let result = (|| -> Result<()> {
-        let job = store.get(work.job_id)?.ok_or("unknown job")?;
+        let job = store.get_for_effect(work.job_id)?.ok_or("unknown job")?;
         let opened = open_session(
             store,
             work.job_id,
@@ -652,7 +652,7 @@ pub(crate) fn discard(
             (DeleteKind::ManifestStaging, false) => "manifest",
             _ => return Err("invalid destination target".into()),
         };
-        let job = store.get(work.job_id)?.ok_or("unknown job")?;
+        let job = store.get_for_effect(work.job_id)?.ok_or("unknown job")?;
         let opened = open_session(
             store,
             work.job_id,

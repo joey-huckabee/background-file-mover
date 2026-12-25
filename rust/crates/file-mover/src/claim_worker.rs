@@ -878,7 +878,7 @@ pub(crate) fn discard(
     index: usize,
 ) -> Result<bool, String> {
     let describe = |e: &ClaimError| super::diagnostic::describe(e);
-    let (intent, done) = match store.claim_intent(job_id, index) {
+    let (intent, done) = match store.retained_deletion_claim(job_id, index) {
         Ok(Some(c)) => c,
         Ok(None) => return Err("blocked: missing claim".into()),
         Err(_) => return Err("store_error".into()),

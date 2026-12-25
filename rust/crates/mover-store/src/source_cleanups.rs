@@ -87,6 +87,9 @@ fn file_eligible(c: &Connection, job: &Accepted, index: usize, now: i64) -> Resu
 
 /// Job-level eligibility: move policy, committed, no active deletion pass.
 fn job_eligible(c: &Connection, job_id: i64) -> Result<Option<Accepted>> {
+    if custody::marker(c, job_id)?.is_some() {
+        return Ok(None);
+    }
     let Some(job) = load(c, job_id)? else {
         return Ok(None);
     };
@@ -168,6 +171,7 @@ impl Store {
             let mut s = c.prepare(
                 "SELECT j.job_id FROM jobs j JOIN manifests m ON m.job_id=j.job_id AND m.phase=4 \
                  WHERE j.delete_source_after_commit=1 \
+                 AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=j.job_id) \
                  AND NOT EXISTS(SELECT 1 FROM deletion_passes p WHERE p.job_id=j.job_id AND p.state='Active') \
                  AND EXISTS(SELECT 1 FROM files f WHERE f.job_id=j.job_id AND NOT EXISTS(\
                  SELECT 1 FROM source_cleanups s WHERE s.job_id=f.job_id AND s.file_index=f.file_index \
@@ -225,6 +229,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             let job = job_eligible(&tx, job_id)?.ok_or(StoreError::InvalidContext)?;
             if !file_eligible(&tx, &job, file_index, now)? {
                 return Err(StoreError::InvalidContext);
@@ -262,6 +267,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             let job = load(&tx, job_id)?.ok_or(StoreError::InvalidContext)?;
             for (index, failure) in &outcomes {
                 let row: Option<(String, i64, u32)> = tx

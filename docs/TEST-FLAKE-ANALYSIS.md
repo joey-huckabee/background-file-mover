@@ -784,3 +784,15 @@ This is a review-found missing race case, not a new measured CI failure.
 The requested-stop-as-delivery-failure and temporary-accept-error daemon-exit
 findings remain queued for separate full-review fix PRs after Slice 3. They are
 not attributed or repaired by the proc observer or destination custody guards.
+
+
+## 2026-12-25 retry admission allocation rendezvous timing observation
+
+For #173 (merged on main at `335cac0c`), the coordinator reports native store
+224 passed, fs 84/87, TLS 40 and production API 195/195. Qualification API was
+**195/196**, with `retry_admission_reads_the_clock_after_a_slow_allocation`
+failing "retry did not reach Allocate" at its 20-second rendezvous deadline.
+It passed **3/3 alone**. This is recorded as a timing flake, not an attributed
+mechanism or a passed full qualification run. Exact native test head and run
+IDs were not supplied. Startup showed no regression; numbers were not supplied.
+No deadline, assertion or scheduling policy is changed by this observation.

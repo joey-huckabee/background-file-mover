@@ -388,6 +388,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
             let prior: Option<(String, Option<String>)> = tx
                 .query_row(
                     "SELECT binding,observation FROM destination_bindings WHERE job_id=?1",

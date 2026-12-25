@@ -104,10 +104,7 @@ impl Store {
         recovery: bool,
     ) -> Result<AllocationRecord> {
         self.call(move |db| {
-            custody::require_normal_effects(&db.connection, observation.job_id)?;
-            if !recovery && db.boot_allocation_fenced(observation.job_id)? {
-                return Err(StoreError::AllocationRecoveryRequired);
-            }
+            let boot_fenced = !recovery && db.boot_allocation_fenced(observation.job_id)?;
             // Replace this file's optional in-memory hold with its durable
             // payload reservation. CLI first attempts may have no hold at all.
             let pending = if observation.kind == AllocationKind::Payload {
@@ -118,6 +115,10 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, observation.job_id)?;
+            if boot_fenced {
+                return Err(StoreError::AllocationRecoveryRequired);
+            }
             if observation.kind == AllocationKind::Claim {
                 return corrupt();
             }
@@ -280,7 +281,12 @@ impl Store {
         let auth = authorization.clone();
         let obs = observation.clone();
         let prior = self.call(move |db| {
-            let c = &db.connection;
+            let limits = db.limits;
+            let pending = db.pending_bytes(None);
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let c = &tx;
             custody::require_normal_effects(c, obs.job_id)?;
             if cancellations::requested(c, obs.job_id)? {
                 return Err(StoreError::Cancelled);
@@ -302,9 +308,9 @@ impl Store {
             let Some(id) = id else { return Ok(None) };
             let record = read(c, id)?;
             if record.observation.kind == AllocationKind::Payload
-                && let Some((_, bytes)) = db.limits
+                && let Some((_, bytes)) = limits
             {
-                check_retained_bytes(c, 0, bytes, true, db.pending_bytes(None))?;
+                check_retained_bytes(c, 0, bytes, true, pending)?;
             }
             if !matches!(
                 record.phase,
@@ -316,6 +322,7 @@ impl Store {
             {
                 return Err(StoreError::AllocationRecoveryRequired);
             }
+            tx.commit()?;
             Ok(Some(record))
         })?;
         match prior {
