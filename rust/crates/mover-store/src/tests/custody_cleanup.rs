@@ -293,3 +293,77 @@ fn quarantine_preserves_pending_cancellation_for_both_delivery_outcomes() {
         }
     }
 }
+
+#[test]
+fn quarantine_preserves_problem_and_delivery_backoff_writes() {
+    for resolved in [false, true] {
+        for committed in [false, true] {
+            let f = Fixture::new();
+            let s = Store::open(f.db()).unwrap();
+            let q = history_job(&s, "diagnostic-q", if committed { 4 } else { 2 });
+            s.record_problem(
+                q.job_id,
+                ProblemStage::Delivery,
+                "prior diagnostic",
+                Some(0),
+                200,
+            )
+            .unwrap();
+            marker(&s, q.job_id, resolved);
+            let before = snapshot(&s);
+            for stage in [ProblemStage::Claim, ProblemStage::Delivery] {
+                blocked(s.record_problem(q.job_id, stage, "new diagnostic", None, 300));
+            }
+            blocked(s.delivery_failed(q.job_id, 300));
+            blocked(s.delivery_failed_with_kind(
+                q.job_id,
+                300,
+                DeliveryFailureKind::DestinationCapacity,
+            ));
+            blocked(s.delivery_deferred(q.job_id, 300));
+            blocked(s.destination_binding_refused(q.job_id, 300));
+            assert_eq!(before, snapshot(&s));
+            assert_eq!(
+                s.status(q.job_id)
+                    .unwrap()
+                    .unwrap()
+                    .problem
+                    .unwrap()
+                    .diagnostic,
+                "prior diagnostic"
+            );
+        }
+    }
+}
+
+#[test]
+fn clock_anomaly_discovery_skips_quarantine_and_leaves_facts_readable() {
+    for resolved in [false, true] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        let mut ids = Vec::new();
+        for name in ["clock-q", "clock-other"] {
+            let input = Submission::new(
+                "g",
+                name,
+                "/mnt/recordings/current",
+                vec![FileSpec::new(name, None).unwrap()],
+            )
+            .unwrap();
+            let job = s.accept(&input, &context()).unwrap();
+            s.note_missing(job.job_id, 0, 100).unwrap();
+            ids.push(job.job_id);
+        }
+        assert_eq!(s.missing_deadlines_between(0, i64::MAX).unwrap(), ids);
+        assert_eq!(s.missing_recorded_after(0).unwrap(), ids);
+        marker(&s, ids[0], resolved);
+        let before = snapshot(&s);
+        assert_eq!(
+            s.missing_deadlines_between(0, i64::MAX).unwrap(),
+            vec![ids[1]]
+        );
+        assert_eq!(s.missing_recorded_after(0).unwrap(), vec![ids[1]]);
+        assert!(s.status(ids[0]).unwrap().is_some());
+        assert_eq!(before, snapshot(&s));
+    }
+}

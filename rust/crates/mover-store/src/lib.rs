@@ -836,22 +836,27 @@ impl Store {
             if now < 0 {
                 return Err(StoreError::InvalidContext);
             }
-            if allocations::unresolved(&db.connection, id)? {
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
+            if allocations::unresolved(&tx, id)? {
                 // A failed create/attachment is now fenced, not a timer retry.
                 // Preserve its existing detailed problem; do not hide it in an
                 // indefinitely Retrying view after candidate filtering stops it.
-                db.connection.execute(
+                tx.execute(
                     "INSERT INTO delivery_failures VALUES(?1,3,?2,'delivery_requires_review') \
                      ON CONFLICT(job_id) DO UPDATE SET failures=3, \
                      retry_after=excluded.retry_after,code=excluded.code",
                     params![id, now],
                 )?;
+                tx.commit()?;
                 return Ok(());
             }
             let [first, second, third] = kind.delays().map(|delay| now.saturating_add(delay));
             // One atomic statement persists count, classification and absolute deadline.
             // A late capacity result cannot replace an already durable review reason.
-            db.connection.execute(
+            tx.execute(
                 "INSERT INTO delivery_failures VALUES(?1,1,?2,?5)
                 ON CONFLICT(job_id) DO UPDATE SET failures=min(3,failures+1),
                 retry_after=CASE min(3,failures+1) WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END,
@@ -865,18 +870,52 @@ impl Store {
                     i64::from(kind == DeliveryFailureKind::DestinationCapacity)
                 ],
             )?;
+            tx.commit()?;
             Ok(())
         })
     }
     pub fn destination_binding_refused(&self, id: i64, now: i64) -> Result<()> {
         self.call(move |db| {
-            if now<0 {return Err(StoreError::InvalidContext);}
-            db.connection.execute("INSERT INTO delivery_failures VALUES(?1,3,?2,'destination_binding_requires_review') ON CONFLICT(job_id) DO UPDATE SET failures=3,retry_after=excluded.retry_after,code=excluded.code",params![id,now])?;
+            if now < 0 {
+                return Err(StoreError::InvalidContext);
+            }
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
+            tx.execute(
+                concat!(
+                    "INSERT INTO delivery_failures ",
+                    "VALUES(?1,3,?2,'destination_binding_requires_review') ",
+                    "ON CONFLICT(job_id) DO UPDATE SET failures=3, ",
+                    "retry_after=excluded.retry_after,code=excluded.code"
+                ),
+                params![id, now],
+            )?;
+            tx.commit()?;
             Ok(())
         })
     }
     pub fn delivery_deferred(&self, id: i64, now: i64) -> Result<()> {
-        self.call(move|db| {if now<0 {return Err(StoreError::InvalidContext);}db.connection.execute("INSERT INTO delivery_failures VALUES(?1,0,?2,'destination_unavailable') ON CONFLICT(job_id) DO UPDATE SET retry_after=excluded.retry_after,code=excluded.code",params![id,now.saturating_add(5)])?;Ok(())})
+        self.call(move |db| {
+            if now < 0 {
+                return Err(StoreError::InvalidContext);
+            }
+            let tx = db
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, id)?;
+            tx.execute(
+                concat!(
+                    "INSERT INTO delivery_failures VALUES(?1,0,?2,'destination_unavailable') ",
+                    "ON CONFLICT(job_id) DO UPDATE SET ",
+                    "retry_after=excluded.retry_after,code=excluded.code"
+                ),
+                params![id, now.saturating_add(5)],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 }
 impl Drop for Store {

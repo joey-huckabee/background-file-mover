@@ -451,3 +451,43 @@ fn custody_mixed_clear_and_retry_process_a_and_b_without_changing_q() {
         }
     }
 }
+
+#[test]
+fn persisted_markers_refuse_restart_without_changing_custody_or_diagnostic_rows() {
+    for committed in [false, true] {
+        for resolved in [false, true] {
+            let f = Fixture::new();
+            let s = Store::open(f.db()).unwrap();
+            let job = history_job(&s, "restart-q", if committed { 4 } else { 2 });
+            s.record_problem(
+                job.job_id,
+                ProblemStage::Delivery,
+                "preserved restart diagnostic",
+                Some(0),
+                200,
+            )
+            .unwrap();
+            marker(&s, job.job_id, resolved);
+            let rows = s
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap();
+            drop(s);
+            let bytes = std::fs::read(f.db()).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    Store::open(f.db()),
+                    Err(StoreError::UnsupportedSchema)
+                ));
+                assert!(matches!(
+                    StateInspection::open(f.db()),
+                    Err(StoreError::UnsupportedSchema)
+                ));
+                assert_eq!(std::fs::read(f.db()).unwrap(), bytes);
+                let c =
+                    Connection::open_with_flags(f.db(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                        .unwrap();
+                assert_eq!(retained_table_rows(&c), rows);
+            }
+        }
+    }
+}
