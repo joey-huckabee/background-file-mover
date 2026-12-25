@@ -452,3 +452,12 @@ and the immediate-count assertion. No extra owner command/SQL commit, custody
 activation, trace status, RC or FR change. The separate stop failure remains
 unattributed and release-blocking; #184's unnamed store failure is not assigned
 a cause without its log. This PR is independent of #185.
+
+## R17: stop-latency attribution diagnostics (2026-12-25)
+
+[Stop-latency diagnostics](STOP-LATENCY-DIAGNOSTICS.md) add fixed signal/stage
+receipts and a bounded proc-task sample before the existing harness SIGKILL.
+The #185 SIGTERM-timeout occurrence and 60 non-reproductions are recorded as
+unattributed; the coordinator-local log was not inspected by this worker. The
+five-second deadline and service budget remain unchanged. No trace/RC/FR or
+custody-activation status changes; release remains blocked on stop attribution.

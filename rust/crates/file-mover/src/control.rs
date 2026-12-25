@@ -18,6 +18,77 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SOCKET: &str = "control.sock";
 const IO_WAIT: Duration = Duration::from_millis(500);
 
+/// Actual signal receipts only; operator requests do not fabricate a signal.
+#[derive(Clone, Copy)]
+pub enum StopSignal {
+    Interrupt,
+    Terminate,
+}
+impl StopSignal {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Interrupt => "SIGINT",
+            Self::Terminate => "SIGTERM",
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) enum ShutdownStage {
+    Connections,
+    TlsExecutor,
+    PasswordVerifier,
+    AccountControl,
+    AdminIngress,
+    Endpoints,
+    NativeIngress,
+    WorkerDrop,
+    WorkerDrain,
+    Readers,
+    ClaimQueueStop,
+    StatusJoin,
+    ClaimJoin,
+    DeliveryJoins,
+    WorkerFields,
+    Done,
+}
+impl ShutdownStage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::TlsExecutor => "tls_executor",
+            Self::PasswordVerifier => "password_verifier",
+            Self::AccountControl => "account_control",
+            Self::AdminIngress => "admin_ingress",
+            Self::Endpoints => "endpoints",
+            Self::NativeIngress => "native_ingress",
+            Self::WorkerDrop => "worker_drop",
+            Self::WorkerDrain => "worker_drain",
+            Self::Readers => "readers",
+            Self::ClaimQueueStop => "claim_queue_stop",
+            Self::StatusJoin => "status_join",
+            Self::ClaimJoin => "claim_join",
+            Self::DeliveryJoins => "delivery_joins",
+            Self::WorkerFields => "worker_fields",
+            Self::Done => "done",
+        }
+    }
+}
+fn stage_line(stage: ShutdownStage, first: Instant, now: Instant) -> String {
+    let elapsed = now
+        .saturating_duration_since(first)
+        .as_millis()
+        .min(u128::from(u64::MAX));
+    format!(
+        "file-mover: shutdown_stage stage={} elapsed_ms={elapsed}",
+        stage.name()
+    )
+}
+fn trace_line(line: &str) {
+    // Diagnostics must not turn teardown into an error exit on a broken pipe.
+    let line = format!("{line}\n");
+    let _ = mover_fs::log_file::try_write_diagnostic_stderr(line.as_bytes());
+}
+
 pub struct Lifecycle {
     pub(crate) stop: Arc<AtomicBool>,
     requested_shutdown: AtomicBool,
@@ -55,6 +126,24 @@ impl Lifecycle {
     pub fn request_shutdown(&self) {
         self.requested_shutdown.store(true, Ordering::Release);
         self.request_stop();
+    }
+    /// Preserve the original stop deadline before emitting a fixed receipt.
+    pub fn signal_stop_received(&self, signal: StopSignal) {
+        self.request_shutdown();
+        trace_line(&format!(
+            "file-mover: stop_signal_received signal={}",
+            signal.name()
+        ));
+    }
+    pub(crate) fn shutdown_stage(&self, stage: ShutdownStage) {
+        let first = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .first_stop;
+        if let Some(first) = first {
+            trace_line(&stage_line(stage, first, Instant::now()));
+        }
     }
     pub(crate) fn startup_error(&self, error: String) -> Result<()> {
         if self.requested_shutdown.load(Ordering::Acquire) {
@@ -733,5 +822,26 @@ mod tests {
         assert!(cancelled.startup_error("startup cancelled".into()).is_ok());
         cancelled.request_failure("real_failure");
         assert!(cancelled.startup_error("startup cancelled".into()).is_err());
+    }
+    #[test]
+    fn shutdown_trace_is_fixed_and_uses_the_original_stop_instant() {
+        let lifecycle = Lifecycle::new(Arc::new(AtomicBool::new(false)), 60);
+        lifecycle.request_shutdown();
+        let first = lifecycle.state.lock().unwrap().first_stop.unwrap();
+        lifecycle.request_stop();
+        lifecycle.signal_stop_received(StopSignal::Terminate);
+        lifecycle.signal_stop_received(StopSignal::Interrupt);
+        assert_eq!(lifecycle.state.lock().unwrap().first_stop, Some(first));
+        assert_eq!(
+            stage_line(
+                ShutdownStage::Readers,
+                first,
+                first + Duration::from_millis(42)
+            ),
+            "file-mover: shutdown_stage stage=readers elapsed_ms=42"
+        );
+        assert_eq!(StopSignal::Interrupt.name(), "SIGINT");
+        assert_eq!(StopSignal::Terminate.name(), "SIGTERM");
+        assert!(lifecycle.result().is_ok());
     }
 }

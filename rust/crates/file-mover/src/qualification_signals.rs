@@ -62,7 +62,9 @@ impl Receiver {
                             Ok(Some(())) => {
                                 sequence += 1;
                                 eprintln!("{}", receipt(std::process::id(), sequence));
-                                lifecycle.request_shutdown();
+                                lifecycle.signal_stop_received(
+                                    file_mover::control::StopSignal::Terminate,
+                                );
                             }
                             Ok(None) => break,
                             Err(_) => {}

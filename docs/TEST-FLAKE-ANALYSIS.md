@@ -997,3 +997,24 @@ failure. No identifying log was supplied for that run, so that association is
 unverified. Do not attribute the separate SIGINT exit-1 release blocker to this
 race. Native confirmation of this fix is recorded when supplied; worker
 compile/emulation controls are supplemental.
+
+## 2026-12-25 #185 qualification: unattributed SIGTERM-hang form
+
+Coordinator reports `allocation_recovery::cold_recovery_never_adopts_changed_missing_nonempty_or_unreceipted_objects`
+failed at claim_allocations.rs:92: graceful shutdown timeout, requested `-TERM`,
+status signal 9 (SIGKILL), `raw_stderr_capture=disabled`. The harness killed it
+at its five-second deadline; this differs from the daemon's prior exit-1-on-
+SIGINT form. The fixture allows a 60-second drain, so a drain exceeding five
+seconds is a candidate explanation, **not confirmed**. The reviewer found this
+occurrence is not linked to #185. It did not recur in **60/60 reruns**; those
+reruns do not erase the original failure or attribute it. No run ID/head was
+supplied for this occurrence.
+
+Saved coordinator-local evidence: `bfm-logs/evidence/pr185-sigterm-hang.log`.
+The worker has not read that local file; the above is the supplied observation.
+The release-blocking stop failure remains open until explained.
+
+[Stop-latency diagnostics](STOP-LATENCY-DIAGNOSTICS.md) now add a bounded, safe
+per-thread deadline sample before SIGKILL and fixed signal/stage receipts. The
+five-second harness deadline stays unchanged. These are attribution tools, not
+a shutdown fix, acceptance evidence, or permission to extend the deadline.

@@ -280,3 +280,126 @@ pub fn diagnostic_stderr() -> std::io::Result<File> {
     use std::os::fd::AsFd;
     Ok(File::from(std::io::stderr().as_fd().try_clone_to_owned()?))
 }
+
+/// One bounded diagnostic write. Never changes inherited descriptor flags.
+/// Pipes/terminals use an independently opened nonblocking description; sockets
+/// use per-send flags. Regular files retain their shared offset. No retry/fsync.
+pub fn try_write_diagnostic_stderr(bytes: &[u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsFd;
+    try_write_diagnostic_fd(std::io::stderr().as_fd(), bytes)
+}
+fn try_write_diagnostic_fd(
+    fd: std::os::fd::BorrowedFd<'_>,
+    bytes: &[u8],
+) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    if bytes.len() > 512 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "diagnostic line cap",
+        ));
+    }
+    match FileType::from_raw_mode(fs::fstat(fd)?.st_mode) {
+        FileType::Socket => Ok(rustix::net::send(
+            fd,
+            bytes,
+            rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL,
+        )?),
+        FileType::Fifo | FileType::CharacterDevice => {
+            let reopened = fs::open(
+                format!("/proc/self/fd/{}", fd.as_raw_fd()),
+                OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+                Mode::empty(),
+            )?;
+            Ok(rustix::io::write(&reopened, bytes)?)
+        }
+        FileType::RegularFile => Ok(rustix::io::write(fd, bytes)?),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "diagnostic sink type",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod shutdown_diagnostic_tests {
+    use super::*;
+    use std::os::{
+        fd::AsFd,
+        unix::{fs::OpenOptionsExt, net::UnixStream},
+    };
+
+    #[test]
+    fn diagnostic_socket_full_or_closed_never_changes_flags_or_retries() {
+        let (writer, peer) = UnixStream::pair().unwrap();
+        let flags = fs::fcntl_getfl(&writer).unwrap();
+        let mut full = false;
+        for _ in 0..4096 {
+            match try_write_diagnostic_fd(writer.as_fd(), &[b'x'; 512]) {
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    full = true;
+                    break;
+                }
+                Err(e) => panic!("unexpected socket failure: {e}"),
+            }
+        }
+        assert!(full, "fixture must fill its unread socket");
+        assert_eq!(fs::fcntl_getfl(&writer).unwrap(), flags);
+        drop(peer);
+        assert!(try_write_diagnostic_fd(writer.as_fd(), b"line\n").is_err());
+        assert_eq!(fs::fcntl_getfl(&writer).unwrap(), flags);
+    }
+
+    #[test]
+    fn diagnostic_regular_file_preserves_shared_offset_and_caps_writes() {
+        let path = std::env::temp_dir().join(format!("shutdown-fd-{}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"abc").unwrap();
+        assert_eq!(try_write_diagnostic_fd(file.as_fd(), b"DEF").unwrap(), 3);
+        file.write_all(b"ghi").unwrap();
+        assert!(try_write_diagnostic_fd(file.as_fd(), &[b'x'; 513]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcDEFghi");
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn diagnostic_pipe_full_never_changes_inherited_status_flags() {
+        struct Reap(std::process::Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Reap(
+            std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let writer = child.0.stdin.take().unwrap();
+        let flags = fs::fcntl_getfl(&writer).unwrap();
+        let mut full = false;
+        for _ in 0..4096 {
+            match try_write_diagnostic_fd(writer.as_fd(), &[b'x'; 512]) {
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    full = true;
+                    break;
+                }
+                Err(e) => panic!("unexpected pipe failure: {e}"),
+            }
+        }
+        assert!(full, "fixture must fill its unread pipe");
+        assert_eq!(fs::fcntl_getfl(&writer).unwrap(), flags);
+    }
+}
