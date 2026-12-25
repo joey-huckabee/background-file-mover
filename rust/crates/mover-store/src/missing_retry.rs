@@ -9,6 +9,7 @@ use super::*;
 /// Persist an expired deadline as a block and report whether the job may
 /// authorize a **new** claim now: not blocked, no cancellation requested.
 pub(super) fn admissible(tx: &Connection, job_id: i64, now: i64) -> Result<bool> {
+    custody::require_normal_effects(tx, job_id)?;
     tx.execute(
         "UPDATE missing SET blocked=1 WHERE job_id=?1 AND deadline<=?2",
         params![job_id, now],
@@ -27,15 +28,16 @@ pub(super) const DISCOVERY_PAGE_JOBS: i64 = 32;
 
 // Schema 20 preserves reservation facts under (job_id, file_index). Probe the
 // canonical first file through that key, retaining root/path equality checks.
-// Startup proves the ledger is all-files-or-empty. Quarantine must later skip
-// candidates by marker, never by deleting these reservation facts.
+// Startup proves the ledger is all-files-or-empty. Quarantine skips candidates
+// by marker, never by deleting these reservation facts.
 pub(super) const DISCOVERY_CANDIDATE: &str = "SELECT EXISTS(SELECT 1 FROM jobs j \
      JOIN files f ON f.job_id=j.job_id AND f.file_index=0 \
      JOIN reservations r ON r.source_root_id=j.source_root_id \
       AND r.source_relative_path=CASE WHEN j.source_relative_directory='' \
           THEN f.relative_path ELSE j.source_relative_directory||'/'||f.relative_path END \
       AND r.job_id=j.job_id AND r.file_index=f.file_index \
-     WHERE j.job_id=?1) AND \
+     WHERE j.job_id=?1 AND NOT EXISTS(SELECT 1 FROM job_quarantines q \
+       WHERE q.job_id=j.job_id)) AND \
      (EXISTS(SELECT 1 FROM missing WHERE job_id=?1) OR \
       EXISTS(SELECT 1 FROM claims WHERE job_id=?1) OR \
       EXISTS(SELECT 1 FROM allocation_intents WHERE job_id=?1 AND phase!=2))";
@@ -171,6 +173,7 @@ impl Store {
             let tx = db
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            custody::require_normal_effects(&tx, job_id)?;
             // Sampled inside the transaction, immediately before the check.
             let now = clock();
             if now < 0 {
