@@ -133,7 +133,11 @@ impl Store {
                 return Ok(0);
             }
             let pending: Vec<i64> = tx
-                .prepare("SELECT job_id FROM cancellations WHERE state='Pending' ORDER BY job_id")?
+                .prepare(
+                    "SELECT c.job_id FROM cancellations c WHERE c.state='Pending' \
+                     AND NOT EXISTS(SELECT 1 FROM job_quarantines q WHERE q.job_id=c.job_id) \
+                     ORDER BY c.job_id",
+                )?
                 .query_map([], |r| r.get(0))?
                 .collect::<std::result::Result<_, _>>()?;
             let mut changed = 0;

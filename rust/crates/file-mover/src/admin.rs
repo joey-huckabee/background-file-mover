@@ -1960,34 +1960,12 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod custody_handlers;
+
+#[cfg(test)]
 mod tests {
     #[test]
-    fn multi_clear_and_retry_continue_past_quarantine_without_changing_q() {
-        for action in ["cleared", "accepted"] {
-            let mut changed = [false; 3];
-            let (mut processed, mut skipped) = (0, 0);
-            for (index, entry) in changed.iter_mut().enumerate() {
-                let response = if index == 1 {
-                    crate::quarantined_response(Some(2))
-                } else {
-                    crate::observed(serde_json::json!({"outcome":action}))
-                };
-                let response = super::batch_action_response(response, true);
-                assert_eq!(response.status, 200);
-                if response.details.as_ref().unwrap()["outcome"] == "skipped" {
-                    skipped += 1;
-                } else {
-                    *entry = true;
-                    processed += 1;
-                }
-            }
-            assert_eq!(changed, [true, false, true]);
-            assert_eq!((processed, skipped), (2, 1));
-            assert_eq!(
-                super::clear_counts(processed, 3),
-                serde_json::json!({"cleared_count":2,"skipped_count":1})
-            );
-        }
+    fn batch_normalization_preserves_single_conflicts_and_transient_errors() {
         let single = super::batch_action_response(crate::quarantined_response(Some(2)), false);
         assert_eq!(
             (single.status, single.error, single.retryable),

@@ -375,3 +375,16 @@ checks. Unchanged-fact and unrelated-job discovery controls supplement existing
 O1/P1 tests. Startup/diagnostic/accounting/source-fence and real Retry/Clear
 handler coverage remain before persisted-record activation. No trace, RC or FR
 status changes; both full-review runtime fixes remain queued after Slice 3.
+
+
+## R17: Slice 3 cancellation settlement/action handler controls (2026-12-25)
+
+The [settlement/handler chunk](CUSTODY-SETTLEMENT-HANDLERS.md) follows merged #174.
+Pending cancellation settlement excludes Fenced/Resolved markers before normal
+callbacks/materialization, preserving Q while ordinary jobs settle. Retained
+source discard has a distinct quarantine diagnostic. Actual Retry/Clear async
+handlers are tested with real session/proof checks and a stub operator channel,
+replacing the copied batch-loop test. This is not persisted-marker restart or
+listener/store qualification. Startup/diagnostic/accounting/source-fence and
+accepted-format coverage remain before activation. No startup per-job marker
+lookup, trace status, RC closure or FR gate change is introduced.

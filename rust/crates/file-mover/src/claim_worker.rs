@@ -1,7 +1,7 @@
 //! Claim orchestration stays in parent; observation/allocation/rename in children.
 use mover_core::{ClaimIntent, ObjectIdentity};
 use mover_fs::{ClaimError, LocalClaimLock};
-use mover_store::{Accepted, Store};
+use mover_store::{Accepted, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
@@ -868,6 +868,13 @@ pub(crate) fn validate_existing(
     }
     Ok(())
 }
+fn discard_store_reason(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::Quarantined => "job_quarantined",
+        _ => "store_error",
+    }
+}
+
 /// Delete one retained source copy through the supervised worker. Ok when no
 /// retained copy remains; Err carries the worker's bounded diagnostic.
 pub(crate) fn discard(
@@ -881,7 +888,7 @@ pub(crate) fn discard(
     let (intent, done) = match store.retained_deletion_claim(job_id, index) {
         Ok(Some(c)) => c,
         Ok(None) => return Err("blocked: missing claim".into()),
-        Err(_) => return Err("store_error".into()),
+        Err(error) => return Err(discard_store_reason(&error).into()),
     };
     if !done || !guard.matches_path(&intent.root_path) {
         return Err("blocked: retained copy not in this source scope".into());
@@ -916,6 +923,17 @@ pub(crate) fn validate_handoff(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discard_quarantine_reason_is_distinct_from_a_storage_failure() {
+        assert_eq!(
+            super::discard_store_reason(&super::StoreError::Quarantined),
+            "job_quarantined"
+        );
+        assert_eq!(
+            super::discard_store_reason(&super::StoreError::CorruptState),
+            "store_error"
+        );
+    }
     #[test]
     fn cancelled_timer_claim_is_silent_but_capacity_and_uncertainty_still_fail() {
         use mover_store::StoreError;

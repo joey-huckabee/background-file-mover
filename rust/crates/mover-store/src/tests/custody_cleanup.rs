@@ -198,3 +198,98 @@ fn quarantine_skips_superseded_cleanup_and_refuses_stale_result_writes() {
         assert!(s.retained_copy_released(q.job_id, 0).is_ok());
     }
 }
+
+#[test]
+fn quarantine_preserves_pending_cancellation_for_both_delivery_outcomes() {
+    for resolved in [false, true] {
+        for committed in [false, true] {
+            let f = Fixture::new();
+            let s = Store::open(f.db()).unwrap();
+            let q = history_job(&s, "quarantined-settlement", if committed { 4 } else { 2 });
+            if committed {
+                // The real cancel API skips committed jobs. Seed its valid
+                // Pending-before-commit race, as the existing settlement test does.
+                s.call(move |db| {
+                    db.connection.execute(
+                        "INSERT INTO cancellations VALUES(?1,'Pending','test',200,NULL)",
+                        [q.job_id],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            } else {
+                assert_eq!(
+                    s.admin_cancel(q.job_id, "test", 200).unwrap(),
+                    CancelOutcome::Accepted
+                );
+            }
+            let other = history_job(&s, "ordinary-settlement", 2);
+            assert_eq!(
+                s.admin_cancel(other.job_id, "test", 200).unwrap(),
+                CancelOutcome::Accepted
+            );
+            marker(&s, q.job_id, resolved);
+            let before = snapshot(&s);
+            let id = q.job_id;
+            // Prove exclusion precedes callbacks/materialization, not merely UPDATE.
+            assert_eq!(
+                s.settle_cancellations(201, || true, |_| panic!("claim active"))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                s.settle_cancellations(
+                    201,
+                    || false,
+                    move |job| {
+                        assert_ne!(job, id, "quarantine reached normal settlement");
+                        true
+                    }
+                )
+                .unwrap(),
+                0
+            );
+            assert_eq!(before, snapshot(&s));
+            assert_eq!(
+                s.settle_cancellations(
+                    201,
+                    || false,
+                    move |job| {
+                        assert_ne!(job, id, "quarantine reached normal settlement");
+                        false
+                    }
+                )
+                .unwrap(),
+                1
+            );
+            let mut expected = before;
+            let after = snapshot(&s);
+            // Only the ordinary job's cancellation may change.
+            let rows = expected.get_mut("cancellations").unwrap();
+            let position = rows
+                .iter()
+                .position(|r| r[0] == rusqlite::types::Value::Integer(other.job_id))
+                .unwrap();
+            assert_eq!(
+                s.status(other.job_id)
+                    .unwrap()
+                    .unwrap()
+                    .cancellation
+                    .unwrap()
+                    .state,
+                CancelState::Cancelled
+            );
+            rows[position][1] = rusqlite::types::Value::Text("Cancelled".into());
+            rows[position][4] = rusqlite::types::Value::Integer(201);
+            assert_eq!(expected, after);
+            let cancellation = s.status(id).unwrap().unwrap().cancellation.unwrap();
+            assert_eq!(cancellation.state, CancelState::Pending);
+            assert_eq!(cancellation.stopped_at, None);
+            drop(s);
+            assert!(matches!(
+                Store::open(f.db()),
+                Err(StoreError::UnsupportedSchema)
+            ));
+        }
+    }
+}
