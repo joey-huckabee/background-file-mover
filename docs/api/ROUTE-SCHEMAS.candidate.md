@@ -168,3 +168,14 @@ existing `{"error":"job_quarantined"}` envelope; operator responses include
 resume, deletion or custody release follows. Producer `recording_blocked` and
 established 202 replay semantics are unchanged. This vocabulary decision does
 not activate quarantine records or qualify any release gate.
+
+
+**User decision 2026-12-24 — multi-job Clear and Retry:** a quarantined
+occurrence is skipped and the remaining jobs are processed. Retry includes it
+in `skipped_count`; multi-job admin clear returns `cleared_count` and
+`skipped_count` (every selected occurrence not cleared, including quarantine).
+Single-job actions still return 409 `job_quarantined`, not retryable; ordinary
+single-clear success retains its existing envelope. Authentication failures and
+other errors still stop the batch; this is not a storage-error retry policy.
+Quarantine refusals change no job/audit facts, and skipped occurrences do not
+renew session activity. This does not activate custody records or close a gate.

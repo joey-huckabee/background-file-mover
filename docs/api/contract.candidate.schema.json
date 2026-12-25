@@ -414,6 +414,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "skipped_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "description": "Multi-job admin clear only: selected occurrences not cleared, including quarantine."
+        },
         "cleared_count": {
           "type": "integer",
           "minimum": 0,

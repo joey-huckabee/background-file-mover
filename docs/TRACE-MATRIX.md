@@ -330,3 +330,14 @@ pending-code note above, quarantined admin actions return HTTP **409** with
 behavior is unchanged. This code is in the public admin/operator vocabulary and
 route registry. Preserve the job; do not automatically retry or infer new effect
 permission. Guard/table activation, trace statuses and release gates are unchanged.
+
+
+## R17: Multi-job quarantine skipping decision (2026-12-24)
+
+#170 merged on main (`6d720e3a`). The user approved multi-job admin Clear/Retry
+skipping quarantine and processing remaining occurrences, with skipped counts;
+single-job conflicts remain unchanged. Layered store/response controls cover
+[A,Q,B], unchanged Q facts and preserved non-quarantine errors. The logging-off
+proc-task ENOENT observation race is fixed without loosening other errors or
+readiness assertions. See CUSTODY-ACTOR-GUARDS.md and TEST-FLAKE-ANALYSIS.md.
+Custody activation and all trace/RC/FR status remain unchanged.

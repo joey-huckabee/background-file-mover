@@ -753,3 +753,20 @@ symptom, not an attribution or proof that the earlier latency concern is closed.
 The assertion and bound are unchanged. Diagnosis/fixes remain queued for the
 separate full-review flake work; no runtime source-space/delivery change is made
 by the migration close-checkpoint follow-up.
+
+
+## 2026-12-24 logging-off proc task observation race
+
+The coordinator identified a CI race in
+`logging_off_preserves_exact_readiness_and_stderr_without_logger_resources`:
+a thread can exit after `/proc/PID/task` enumeration and before reading its
+`comm`, producing ENOENT. No CI run/job ID was supplied. The test now skips
+NotFound for an enumerated task/comm as "thread gone"; other enumeration/read
+errors still fail. The logger/notify thread absence assertions, exact readiness
+and stderr checks are unchanged. This is a test observation fix, not a service
+shutdown or logger behavior change.
+
+Coordinator's #170 merge report also records native suites clean, including
+qualification API 195/195 and production API 194/194 twice. The UUID HTTP
+lost-reply test passed 3/3 alone and was classified as load-sensitive; its timing
+assertions remain intact and no mechanism is attributed by the batch follow-up.

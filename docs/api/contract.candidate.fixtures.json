@@ -2364,6 +2364,15 @@
         "source_paths_released": false,
         "retryable": true
       }
+    },
+    {
+      "id": "multi-clear-quarantine-skip",
+      "schema": "HistoryCleared",
+      "valid": true,
+      "value": {
+        "cleared_count": 2,
+        "skipped_count": 1
+      }
     }
   ]
 }

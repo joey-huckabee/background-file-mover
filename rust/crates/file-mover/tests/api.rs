@@ -3227,13 +3227,27 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
         for task in
             std::fs::read_dir(format!("/proc/{}/task", f.child.as_ref().unwrap().id())).unwrap()
         {
-            let comm = std::fs::read_to_string(task.unwrap().path().join("comm")).unwrap();
+            let task = match task {
+                Ok(task) => task,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => panic!("read task entry: {e}"),
+            };
+            let comm = match std::fs::read_to_string(task.path().join("comm")) {
+                Ok(comm) => comm,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => panic!("read task comm: {e}"),
+            };
             assert!(!comm.starts_with("mover-log-"), "OFF started {comm}");
             assert!(
                 !comm.starts_with("mover-notify"),
                 "unset NOTIFY_SOCKET started {comm}"
             );
         }
+        let exited = f.child.as_mut().unwrap().try_wait().unwrap();
+        assert!(
+            exited.is_none(),
+            "OFF service exited during task inspection: {exited:?}"
+        );
         let mut stdout = f.child.as_mut().unwrap().stdout.take().unwrap();
         let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
         f.stop();

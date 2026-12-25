@@ -970,6 +970,26 @@ async fn search(
     )
 }
 
+// Only multi-job Clear/Retry aggregate this permanent refusal as a skip.
+// Single-job actions and every other error preserve their normal response.
+fn batch_action_response(response: crate::Response, multi: bool) -> crate::Response {
+    if multi
+        && response.status == 409
+        && response.error == Some("job_quarantined")
+        && !response.retryable
+    {
+        return crate::observed(serde_json::json!({"outcome":"skipped"}));
+    }
+    response
+}
+fn clear_counts(cleared: u16, requested: u16) -> serde_json::Value {
+    if requested > 1 {
+        serde_json::json!({"cleared_count":cleared,"skipped_count":requested-cleared})
+    } else {
+        serde_json::json!({"cleared_count":cleared})
+    }
+}
+
 fn from_operator(response: crate::Response) -> Reply {
     match response.status {
         200 => Reply::json(200, response.details.unwrap_or(serde_json::Value::Null)),
@@ -1171,6 +1191,7 @@ async fn retry(
         if response.status == 401 {
             return Reply::unauthenticated();
         }
+        let response = batch_action_response(response, context.job_ids.len() > 1);
         match response.details.as_ref().filter(|_| response.status == 200) {
             Some(d) => match d["outcome"].as_str() {
                 Some("accepted") => {
@@ -1487,6 +1508,7 @@ async fn clear_history(
     else {
         return Reply::error(400, "invalid_confirmation");
     };
+    let requested = ids.len() as u16;
     let mut cleared = 0_u16;
     for job_id in ids {
         if job_id > high_water {
@@ -1507,6 +1529,7 @@ async fn clear_history(
             if response.status == 401 {
                 return Reply::unauthenticated();
             }
+            let response = batch_action_response(response, requested > 1);
             let Some(d) = response.details.as_ref().filter(|_| response.status == 200) else {
                 return from_operator(response);
             };
@@ -1529,7 +1552,7 @@ async fn clear_history(
             break;
         }
     }
-    Reply::json(200, serde_json::json!({"cleared_count": cleared}))
+    Reply::json(200, clear_counts(cleared, requested))
 }
 
 /// Delete retained data (contract group 22/51; DeleteAccepted). Off unless
@@ -1938,6 +1961,49 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn multi_clear_and_retry_continue_past_quarantine_without_changing_q() {
+        for action in ["cleared", "accepted"] {
+            let mut changed = [false; 3];
+            let (mut processed, mut skipped) = (0, 0);
+            for (index, entry) in changed.iter_mut().enumerate() {
+                let response = if index == 1 {
+                    crate::quarantined_response(Some(2))
+                } else {
+                    crate::observed(serde_json::json!({"outcome":action}))
+                };
+                let response = super::batch_action_response(response, true);
+                assert_eq!(response.status, 200);
+                if response.details.as_ref().unwrap()["outcome"] == "skipped" {
+                    skipped += 1;
+                } else {
+                    *entry = true;
+                    processed += 1;
+                }
+            }
+            assert_eq!(changed, [true, false, true]);
+            assert_eq!((processed, skipped), (2, 1));
+            assert_eq!(
+                super::clear_counts(processed, 3),
+                serde_json::json!({"cleared_count":2,"skipped_count":1})
+            );
+        }
+        let single = super::batch_action_response(crate::quarantined_response(Some(2)), false);
+        assert_eq!(
+            (single.status, single.error, single.retryable),
+            (409, Some("job_quarantined"), false)
+        );
+        let transient = super::batch_action_response(
+            crate::error(503, "storage_unavailable", true, Some(2)),
+            true,
+        );
+        assert_eq!(transient.status, 503);
+        assert_eq!(
+            super::clear_counts(1, 1),
+            serde_json::json!({"cleared_count":1})
+        );
+    }
+
     #[test]
     fn quarantine_conflict_survives_the_admin_response_bridge() {
         let response = crate::quarantined_response(Some(7));
