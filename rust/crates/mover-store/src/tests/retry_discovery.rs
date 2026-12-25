@@ -308,7 +308,10 @@ fn queued_scope(s: &Store) -> Timed<(String, i64)> {
                 )?;
                 Ok((instance, high))
             })();
-            tx.send((Instant::now(), answer)).unwrap();
+            let complete: Completion = Box::new(move || {
+                tx.send((Instant::now(), answer)).unwrap();
+            });
+            Some(complete)
         })))
         .unwrap();
     rx
@@ -319,7 +322,10 @@ fn queued_accept(s: &Store, label: &str) -> Timed<Accepted> {
     s.commands
         .send(Command::Run(Box::new(move |db| {
             let answer = db.accept(&submission, &context);
-            tx.send((Instant::now(), answer)).unwrap();
+            let complete: Completion = Box::new(move || {
+                tx.send((Instant::now(), answer)).unwrap();
+            });
+            Some(complete)
         })))
         .unwrap();
     rx
@@ -419,7 +425,10 @@ fn retry_discovery_ten_thousand_settled_jobs_benchmark() {
                         reached.send(()).unwrap();
                         go.recv_timeout(Duration::from_secs(30)).unwrap();
                         let answer = legacy_in(db);
-                        done.send((Instant::now(), answer)).unwrap();
+                        let complete: Completion = Box::new(move || {
+                            done.send((Instant::now(), answer)).unwrap();
+                        });
+                        Some(complete)
                     })))
                     .unwrap();
                 None

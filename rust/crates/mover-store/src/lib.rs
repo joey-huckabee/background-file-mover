@@ -347,7 +347,10 @@ pub struct Store {
 /// Called on the store worker thread after any operation that changed rows.
 /// It must be quick and must not call back into the store.
 type ChangeListener = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
-type Operation = Box<dyn FnOnce(&mut Database) + Send>;
+// A completed operation can defer its typed reply without exposing it to the
+// caller until the owner has delivered the change notification.
+type Completion = Box<dyn FnOnce() + Send>;
+type Operation = Box<dyn FnOnce(&mut Database) -> Option<Completion> + Send>;
 enum Command {
     Run(Operation),
     Stop,
@@ -506,6 +509,8 @@ impl Store {
     }
     /// Register the change listener (replaces any previous one). A change means
     /// "state may have changed": a rolled-back write can also trigger it.
+    /// Notification completes before the originating call returns its result.
+    /// The listener must be quick, nonblocking and never call back into Store.
     pub fn set_change_listener(&self, listener: impl Fn() + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(listener));
     }
@@ -547,7 +552,7 @@ impl Store {
                             #[cfg(test)]
                             OWNER_COMMANDS.with(|count| count.set(count.get() + 1));
                             let before = database.connection.total_changes();
-                            operation(&mut database);
+                            let completion = operation(&mut database);
                             if database.connection.total_changes() != before
                                 && let Some(notify) = worker_listener
                                     .lock()
@@ -555,6 +560,9 @@ impl Store {
                                     .as_ref()
                             {
                                 notify();
+                            }
+                            if let Some(complete) = completion {
+                                complete();
                             }
                         }
                         Command::Stop => break,
@@ -582,7 +590,11 @@ impl Store {
         let (reply, result) = mpsc::sync_channel(1);
         self.commands
             .send(Command::Run(Box::new(move |db| {
-                let _ = reply.send(operation(db));
+                let outcome = operation(db);
+                let complete: Completion = Box::new(move || {
+                    let _ = reply.send(outcome);
+                });
+                Some(complete)
             })))
             .map_err(|_| StoreError::WorkerStopped)?;
         result.recv().map_err(|_| StoreError::WorkerStopped)?
