@@ -341,3 +341,12 @@ single-job conflicts remain unchanged. Layered store/response controls cover
 proc-task ENOENT observation race is fixed without loosening other errors or
 readiness assertions. See CUSTODY-ACTOR-GUARDS.md and TEST-FLAKE-ANALYSIS.md.
 Custody activation and all trace/RC/FR status remain unchanged.
+
+## R17: Claim/claim-allocation guard chunk (2026-12-24)
+
+[Claim-side guards](CUSTODY-CLAIM-GUARDS.md) refuse normal claims, deadline
+mutations and every claim-allocation transition for Fenced/Resolved markers;
+discovery skips by marker while retaining reservations. The final-receipt and
+Retiring/NoCreate controls preserve all rows. This is partial actor coverage;
+startup/destination/cleanup/accounting/source-hold gates and typed persisted
+validation still precede activation. No trace status, RC or FR gate changes.
