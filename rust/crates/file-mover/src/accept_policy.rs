@@ -46,6 +46,7 @@ impl Warnings {
                 "listener_accept_retry",
                 None,
                 None,
+                Some(crate::logging::Detail::error(error)),
                 eprintln!(
                     "Listener accept retry: listener={listener} errno={:?}",
                     error.raw_os_error()
