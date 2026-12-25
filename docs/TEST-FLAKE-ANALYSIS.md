@@ -825,3 +825,11 @@ Supplemental worker checks: production and nfs-qualification workspace/all-test-
 target compilation and Clippy `-D warnings` passed with gate SQLite flags;
 rustfmt and diff checks passed. The exact service/worker crash cells were not
 executed in this worker environment; no native/SLES pass is claimed.
+
+
+#178 correction: waiting before coordinator death widened the crash cut and
+allowed the live coordinator to react to the killed worker. Qualification CI
+deterministically timed out at directory/prepared. Both cold-create and
+destination helpers now send worker SIGKILL, immediately kill/reap the parent,
+then wait for worker PID disappearance before taking fresh exclusion. This
+supersedes the earlier parent-alive ordering; assertions and deadlines remain.

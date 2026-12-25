@@ -45,11 +45,13 @@ fn kill_paused(f: &mut Fixture, resume: &Resume, point: &str) {
                 .unwrap()
                 .success()
         );
-        wait_worker_pid_gone(worker);
     }
     let mut child = isolation::OwnedChild::new(f.child.take().unwrap());
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
+    if worker != coordinator {
+        wait_worker_pid_gone(worker);
+    }
     std::fs::write(resume.0.join("go"), b"").unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     loop {

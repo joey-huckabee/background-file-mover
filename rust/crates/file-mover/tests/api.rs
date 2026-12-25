@@ -47,8 +47,8 @@ use std::{
 };
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-// A successful signal command is not an exit acknowledgement. Keep the owning
-// parent alive while it reaps its worker, before replacing worker exclusion.
+// A successful signal command is not an exit acknowledgement. Crash-cut callers
+// kill/reap the coordinator first, then observe worker exit before fresh exclusion.
 fn wait_worker_pid_gone(pid: u32) {
     let path = format!("/proc/{pid}");
     let deadline = Instant::now() + Duration::from_secs(30);
