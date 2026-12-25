@@ -377,6 +377,16 @@ handler coverage remain before persisted-record activation. No trace, RC or FR
 status changes; both full-review runtime fixes remain queued after Slice 3.
 
 
+## R17: Remaining admin response-mapper controls (2026-12-25)
+
+The [remaining mapper follow-up](CUSTODY-SETTLEMENT-HANDLERS.md#remaining-response-mapper-review-follow-up-2026-12-25)
+tests Quarantined and ordinary storage failures through the actual extracted
+resume, missing-reset and delete preview/start result mappers. Status,
+retryability and custody flags are pinned; receipt/no-work success controls
+protect unchanged payloads. Persisted-marker restart and remaining actor
+coverage still precede activation. No store/startup change or trace/RC/FR closure.
+
+
 ## R17: Slice 3 cancellation settlement/action handler controls (2026-12-25)
 
 The [settlement/handler chunk](CUSTODY-SETTLEMENT-HANDLERS.md) follows merged #174.

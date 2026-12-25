@@ -1,11 +1,15 @@
 //! Failure-only signal-stop diagnostics. No service policy or wait-bound change.
 use super::load_diagnostics::Diagnostics;
 use std::{
-    io::Read,
+    io::{Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+        unix::{
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            process::ExitStatusExt,
+        },
     },
+    path::{Component, Path},
     process::{Child, ExitStatus},
 };
 const TAIL: usize = 8192;
@@ -149,11 +153,67 @@ fn read_tail(reader: &mut impl Read) -> (Vec<u8>, &'static str) {
     }
     (tail, "read_cap_65536")
 }
+const RAW_MARKER: &str = ".raw-stop-stderr-captured";
+
+fn raw_tail(
+    root: &Path,
+    directory: Option<&std::ffi::OsStr>,
+    ci: bool,
+    pid: u32,
+    bytes: &[u8],
+) -> std::io::Result<bool> {
+    let Some(directory) = directory.filter(|_| !ci) else {
+        return Ok(false);
+    };
+    let directory = Path::new(directory);
+    let mut parts = directory.components();
+    if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+        return Err(std::io::Error::other(
+            "private capture directory must be one relative name",
+        ));
+    }
+    let owner = std::fs::symlink_metadata(root)?;
+    if !owner.is_dir() || owner.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("private fixture root required"));
+    }
+    let path = root.join(directory);
+    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e),
+    }
+    let metadata = std::fs::symlink_metadata(&path)?;
+    if !metadata.is_dir() || metadata.uid() != owner.uid() || metadata.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("private capture directory refused"));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path.join(format!("stop-{pid}.stderr")))?;
+    file.write_all(&bytes[bytes.len().saturating_sub(TAIL)..])?;
+    file.sync_all()?;
+    std::fs::File::open(&path)?.sync_all()?;
+    let marker = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(RAW_MARKER))?;
+    marker.sync_all()?;
+    std::fs::File::open(root)?.sync_all()?;
+    Ok(true)
+}
+
+pub(super) fn preserve_raw_fixture(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(RAW_MARKER)).is_ok_and(|m| m.is_file())
+}
+
 pub(super) fn failure(
     child: &mut Child,
     requested: &str,
     status: ExitStatus,
     diagnostics: Option<&Diagnostics>,
+    root: Option<&Path>,
 ) -> String {
     let (bytes, source) = if let Some(diagnostics) = diagnostics {
         diagnostics.finish();
@@ -177,10 +237,19 @@ pub(super) fn failure(
     } else {
         (Vec::new(), "stderr_already_consumed")
     };
+    let raw = root.map_or("disabled", |root| {
+        let directory = std::env::var_os("FILE_MOVER_TEST_RAW_STDERR_DIR");
+        let ci = std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
+        match raw_tail(root, directory.as_deref(), ci, child.id(), &bytes) {
+            Ok(true) => "written_private_fixture_preserved",
+            Ok(false) => "disabled",
+            Err(_) => "refused_or_failed",
+        }
+    });
     format!(
         "signal stop failed: pid={} requested={requested} status={status} code={:?} \
          signal={:?} core_dumped={} service_alive=false stderr_source={source} \
-         stderr_tail_sanitized={}",
+         raw_stderr_capture={raw} stderr_tail_sanitized={}",
         child.id(),
         status.code(),
         status.signal(),
@@ -229,10 +298,37 @@ fn signal_stop_report_includes_observed_code_and_sanitized_pipe_tail() {
         .spawn()
         .unwrap();
     let status = child.wait().unwrap();
-    let report = failure(&mut child, "-TERM", status, None);
+    let report = failure(&mut child, "-TERM", status, None, None);
     assert!(report.contains("requested=-TERM"));
     assert!(report.contains("code=Some(1)") && report.contains("signal=None"));
     assert!(report.contains("stderr_source=eof"));
     assert!(report.contains("delivery_retry_persist_failed"));
     assert!(!report.contains("CANARY") && !report.contains("credential"));
+}
+
+#[test]
+fn raw_stop_tail_is_private_opt_in_bounded_and_refuses_unsafe_paths() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("raw-stop-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!raw_tail(&root, None, false, 1, b"CANARY").unwrap());
+    assert!(!raw_tail(&root, Some("private".as_ref()), true, 1, b"CANARY").unwrap());
+    for dir in ["..", "/tmp", "a/b"] {
+        assert!(raw_tail(&root, Some(dir.as_ref()), false, 1, b"CANARY").is_err());
+    }
+    std::os::unix::fs::symlink("/tmp", root.join("linked")).unwrap();
+    assert!(raw_tail(&root, Some("linked".as_ref()), false, 1, b"CANARY").is_err());
+    let mut bytes = vec![b'x'; TAIL * 2];
+    bytes.extend_from_slice(b"CANARY");
+    assert!(raw_tail(&root, Some("private".as_ref()), false, 1, &bytes).unwrap());
+    let file = root.join("private/stop-1.stderr");
+    assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(saved, bytes[bytes.len() - TAIL..]);
+    assert!(preserve_raw_fixture(&root));
+    assert!(!excerpt(&saved).contains("CANARY"));
+    assert!(raw_tail(&root, Some("private".as_ref()), false, 1, b"replacement").is_err());
+    assert_eq!(std::fs::read(file).unwrap(), saved);
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -70,6 +70,28 @@ The requested-stop/delivery-failure and temporary-accept/daemon-exit findings
 remain separate full-review fixes after Slice 3. The existing release-blocking
 stop-attribution requirement is unchanged. No trace, RC or FR gate closes.
 
+## Remaining response-mapper review follow-up (2026-12-25)
+
+The next small follow-up extracts result mappers for resume, missing-reset,
+delete preview and delete start. Direct controls pin each Quarantined result to
+409 `job_quarantined`, not retryable, with no custody release; an ordinary
+storage error remains retryable 503. Successful resume/reset receipts and
+no-work deletion responses retain their payloads. Store calls, parsing, startup,
+persistence and public vocabulary are unchanged. This closes a mapping-test gap,
+not persisted-marker restart qualification or record activation.
+
+Coordinator reports #176 approved, awaiting its final CI job: custody units 4/4,
+TLS passed, qualification API 196/196 and production API 195/195. No native run
+IDs were supplied. Those results are #176 evidence, not this follow-up's native
+gates. Remaining actor/typed-record and persisted-marker restart work stays open;
+no foundation bypass or startup per-history-job marker lookup is introduced.
+
+Supplemental worker verification: both-mode workspace/all-test-target compile
+and Clippy `-D warnings` passed with gate SQLite flags; both new controls passed
+2/2 in each emulated build. Rustfmt and trace checks passed. Store/schema code
+is unchanged, so the store suite was not repeated. Native suites/SLES and
+independent review remain required; no new Rust line exceeds 100 columns.
+
 ## Worker verification (2026-12-25, supplemental)
 
 Production and nfs-qualification workspace/all-test-target compilation and
