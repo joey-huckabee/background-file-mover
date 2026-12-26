@@ -733,3 +733,18 @@ fn stop_thread_snapshot_is_bounded_sanitized_and_ignores_vanished_tasks() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(snapshot_tasks(&root), "stop_threads unavailable=gone");
 }
+
+#[test]
+fn real_slow_stop_formatters_are_accepted_by_the_replay_parser() {
+    let threads = thread_snapshot(std::process::id());
+    let pressure = io_pressure();
+    let line = format!(
+        "file-mover-test: slow_stop threshold_s=5 pid={} \
+        elapsed_ms=5000 {threads} io_pressure=[{pressure}]",
+        std::process::id()
+    );
+    assert!(
+        crate::isolation::slow_stop::valid(&line),
+        "formatter/parser drift"
+    );
+}

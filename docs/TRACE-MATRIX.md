@@ -511,3 +511,13 @@ changes; R04-5a actor/accounting work remains separate.
 closed slow_stop grammar. Passing normal/isolated controls expose warnings even
 without --nocapture; malformed/secret-bearing records refuse replay. TLS fixture
 policy is unchanged. No trace status or activation change.
+
+## R17: dormant cross-job claim-object/name guards (2026-12-26)
+
+Source-root identity-scoped indexed object/private-name checks protect allocation
+prepare and claim insertion/attach. SourceObjectFenced maps to permanent 409
+recording_blocked. Synthetic Fenced/Resolved controls do not activate persisted
+records. See CUSTODY-OBJECT-FENCES.md. Item 1 source accounting and NFS holds,
+typed validation and accepted-marker restart remain open; activation OFF.
+The real slow-stop formatter/parser drift control is included. No trace status
+or release gate closes.

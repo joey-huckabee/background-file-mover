@@ -100,3 +100,33 @@ impl Store {
         self.call(move |db| marker(&db.connection, job))
     }
 }
+
+// Stable root authority, not mutable size/mtime or a source pathname prefix.
+pub(super) fn claim_scope(root: &ObjectIdentity) -> String {
+    format!("claim-root-v1:{}:{}", root.device, root.inode)
+}
+pub(super) fn require_claim_object(
+    c: &Connection,
+    root: &ObjectIdentity,
+    source: &ObjectIdentity,
+    private: &str,
+) -> Result<()> {
+    let scope = claim_scope(root);
+    let blocked: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM quarantine_claim_fences \
+         WHERE source_scope=?1 AND kind=0 AND device=?2 AND inode=?3) OR \
+         EXISTS(SELECT 1 FROM quarantine_claim_fences \
+         WHERE source_scope=?1 AND kind=1 AND private_name=?4)",
+        params![
+            scope,
+            source.device.to_string(),
+            source.inode.to_string(),
+            private
+        ],
+        |r| r.get(0),
+    )?;
+    if blocked {
+        return Err(StoreError::SourceObjectFenced);
+    }
+    Ok(())
+}

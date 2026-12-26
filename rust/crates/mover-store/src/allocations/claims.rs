@@ -211,6 +211,12 @@ impl Store {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             custody::require_normal_effects(&tx, obs.job_id)?;
             authority(&tx, &auth, &obs)?;
+            custody::require_claim_object(
+                &tx,
+                &obs.root,
+                obs.source.as_ref().ok_or(StoreError::InvalidContext)?,
+                &obs.relative_path,
+            )?;
             if read(&tx, obs.job_id, obs.file_index as usize)?.is_some() {
                 // Existing metadata never grants permission to redispatch mkdir,
                 // even when the descriptor matches or the row is Attached.

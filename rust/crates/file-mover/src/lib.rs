@@ -1218,7 +1218,8 @@ fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
         mover_fs::ClaimError::Store(
             StoreError::AllocationRecoveryRequired
             | StoreError::Quarantined
-            | StoreError::SourcePermitMissing,
+            | StoreError::SourcePermitMissing
+            | StoreError::SourceObjectFenced,
         ) => error(409, "recording_blocked", false, Some(id)),
         mover_fs::ClaimError::Store(_) => error(503, "storage_unavailable", true, Some(id)),
         _ => error(409, "recording_blocked", false, Some(id)),
@@ -3418,6 +3419,17 @@ mod history_tests {
         assert!(!r.source_paths_released);
     }
 
+    #[test]
+    fn source_object_fence_is_a_permanent_claim_refusal() {
+        let r = super::claim_error(
+            mover_fs::ClaimError::Store(mover_store::StoreError::SourceObjectFenced),
+            8,
+        );
+        assert_eq!(r.status, 409);
+        assert_eq!(r.error, Some("recording_blocked"));
+        assert!(!r.retryable);
+        assert!(!r.source_paths_released);
+    }
     #[test]
     fn missing_source_permit_is_a_permanent_claim_refusal() {
         let response = super::claim_error(

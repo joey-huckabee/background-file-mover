@@ -957,3 +957,41 @@ fn missing_active_permit_propagates_from_attach_and_rolls_back_every_fact() {
         assert!(store.claim_intent(1, 0).unwrap().is_none());
     }
 }
+
+#[test]
+fn cross_job_object_fence_refuses_before_allocation_prepare() {
+    let (_f, store, auth, obs) = setup();
+    let other = Submission::new(
+        "g",
+        "other-fence",
+        "/mnt/recordings/current",
+        vec![FileSpec::new("other", None).unwrap()],
+    )
+    .unwrap();
+    let old = store.accept(&other, &context()).unwrap();
+    super::custody_facts::marker(&store, old.job_id, false);
+    let scope = custody::claim_scope(&obs.root);
+    store
+        .call(move |db| {
+            db.connection.execute(
+                "INSERT INTO quarantine_claim_fences VALUES \
+            (?1,?2,'object',0,'1','13',NULL,'opaque-test')",
+                params![old.job_id, scope],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let before = store
+        .call(|db| Ok(retained_table_rows(&db.connection)))
+        .unwrap();
+    assert!(matches!(
+        store.prepare_claim_allocation(auth, obs, false, || 0, checkpoint),
+        Err(StoreError::SourceObjectFenced)
+    ));
+    assert_eq!(
+        store
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap(),
+        before
+    );
+}

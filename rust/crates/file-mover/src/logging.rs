@@ -186,6 +186,7 @@ impl Detail {
                 mover_store::StoreError::AllocationRecoveryRequired => {
                     ("store_allocation_recovery_required", None)
                 }
+                mover_store::StoreError::SourceObjectFenced => ("store_source_object_fenced", None),
                 mover_store::StoreError::SourceReserved => ("store_source_reserved", None),
                 mover_store::StoreError::SourcePermitMissing => {
                     ("store_source_permit_missing", None)

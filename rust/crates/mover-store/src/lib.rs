@@ -82,6 +82,7 @@ pub enum StoreError {
     Quarantined,
     SourceReserved,
     SourcePermitMissing,
+    SourceObjectFenced,
     SourceRootChanged,
     SourceEnrollmentRequired,
     DestinationEnrollmentRequired,
@@ -2200,6 +2201,12 @@ fn begin_claim_in(
     }
     let job = load(tx, intent.job_id)?.ok_or(StoreError::InvalidContext)?;
     validate_claim(&job, intent)?;
+    custody::require_claim_object(
+        tx,
+        &intent.root,
+        &intent.source,
+        &format!(".file-mover/{}", intent.private_name),
+    )?;
     if let Some(clock) = admission
         && load_claim(tx, intent.job_id, intent.file_index)?.is_none()
     {
