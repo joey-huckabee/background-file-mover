@@ -12,6 +12,108 @@ use std::{
     path::{Component, Path},
     process::{Child, ExitStatus},
 };
+/// User-approved test thresholds, independent of the daemon's shutdown budget.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StopWait {
+    Wait,
+    Slow,
+    Hang,
+}
+#[derive(Default)]
+pub(super) struct StopDeadlines {
+    warned: bool,
+}
+impl StopDeadlines {
+    pub(super) fn observe(&mut self, elapsed: std::time::Duration) -> StopWait {
+        if elapsed >= std::time::Duration::from_secs(30) {
+            return StopWait::Hang;
+        }
+        if !self.warned && elapsed >= std::time::Duration::from_secs(5) {
+            self.warned = true;
+            return StopWait::Slow;
+        }
+        StopWait::Wait
+    }
+}
+fn pressure_numbers(text: &str) -> Option<String> {
+    let mut result = Vec::new();
+    for line in text.lines() {
+        let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+        let [kind, a, b, c, d] = fields.as_slice() else {
+            return None;
+        };
+        if !["some", "full"].contains(kind) || result.iter().any(|(key, _)| key == kind) {
+            return None;
+        }
+        let mut values = Vec::new();
+        for (field, key) in [a, b, c, d]
+            .into_iter()
+            .zip(["avg10", "avg60", "avg300", "total"])
+        {
+            let value = field.strip_prefix(&format!("{key}="))?;
+            if value.is_empty() || value.len() > 20 {
+                return None;
+            }
+            if key == "total" {
+                value.parse::<u64>().ok()?;
+            } else {
+                if !value.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    return None;
+                }
+                let number = value.parse::<f64>().ok()?;
+                if !number.is_finite() {
+                    return None;
+                }
+            }
+            values.push(format!("{kind}_{key}={value}"));
+        }
+        result.push((*kind, values.join(" ")));
+    }
+    if result.len() != 2 {
+        return None;
+    }
+    Some(
+        result
+            .into_iter()
+            .map(|(_, values)| values)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+pub(super) fn io_pressure() -> String {
+    small_proc(Path::new("/proc/pressure/io"), 4096)
+        .ok()
+        .and_then(|text| pressure_numbers(&text))
+        .unwrap_or_else(|| "unavailable".into())
+}
+#[test]
+fn stop_thresholds_warn_once_at_five_and_fail_only_at_thirty() {
+    use std::time::Duration;
+    let mut deadlines = StopDeadlines::default();
+    for (ms, expected) in [
+        (4999, StopWait::Wait),
+        (5000, StopWait::Slow),
+        (6000, StopWait::Wait),
+        (29999, StopWait::Wait),
+        (30000, StopWait::Hang),
+    ] {
+        assert_eq!(deadlines.observe(Duration::from_millis(ms)), expected);
+    }
+}
+#[test]
+fn pressure_sample_accepts_only_fixed_numeric_fields() {
+    let sample = "some avg10=1.23 avg60=0.00 avg300=0.10 total=123\n\
+                  full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+    assert!(pressure_numbers(sample).unwrap().contains("some_total=123"));
+    for bad in [
+        sample.replace("1.23", "CANARY"),
+        sample.replace("1.23", "NaN"),
+        sample.replace("total=123", "path=/secret"),
+        sample.replace("full", "some"),
+    ] {
+        assert!(pressure_numbers(&bad).is_none());
+    }
+}
 const TAIL: usize = 8192;
 const READS: usize = 16;
 // Fixed source vocabulary only: never print arbitrary error strings, paths,

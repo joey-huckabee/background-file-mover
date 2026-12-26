@@ -1050,3 +1050,20 @@ read controls **7/7** and stop-diagnostic controls **6/6** in each build mode;
 production/qualification workspace all-test-target compile and Clippy passed.
 Fmt, diff and both trace checks passed. Ignored measurements are not passes;
 this is supplemental evidence, not the native API/TLS/SLES qualification pack.
+
+## 2026-12-26: #190 SIGTERM timeout explained; approved stop thresholds
+
+Coordinator attribution from one sample: **SIGTERM timeout explained: a host
+disk-write stall under parallel load (mover-sqlite in D at jbd2_log_wait_commit,
+delivery join waiting) outlasted the test's 5 s deadline; the daemon's own 60 s
+budget was not exceeded; one sample.** The worker does not infer that every hang
+shares this cause. The exit-1-on-SIGINT form is still unattributed and
+release-blocking; no release criterion is waived.
+
+User decision 2026-12-26 replaces the five-second fatal harness deadline with a
+five-second sample/warning and thirty-second sample/SIGKILL/failure, for all API
+Fixture stops in both modes. Numeric-only I/O pressure accompanies both samples
+when available. No six-second optional sample, tmpfs relocation or reduced test
+threads. The fixture's sixty-second daemon budget and failure on nonzero exit
+are unchanged. This supersedes earlier promises not to relax the test deadline;
+see STOP-LATENCY-DIAGNOSTICS.md. Activation stays OFF.

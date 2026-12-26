@@ -491,3 +491,11 @@ not admission SourceReserved; producer claim refusal is permanent 409
 recording_blocked with its own log code. Timer claim errors still only log.
 Whole retained-row and both receipt/attach rollback controls pin unchanged state.
 No activation, trace status or release-gate change.
+
+## R17: user-approved two-level fixture stops (2026-12-26)
+
+Every API Fixture stop warns/samples at five seconds and fails/kills at thirty;
+thread and numeric-only PSI evidence accompany both thresholds. See
+STOP-LATENCY-DIAGNOSTICS.md. #190's single-sample SIGTERM attribution is recorded;
+exit-1-on-SIGINT remains unattributed and release-blocking. No trace status,
+daemon budget, concurrency or activation change.

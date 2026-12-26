@@ -2817,7 +2817,8 @@ impl Fixture {
             "signal sender failed: pid={} requested={requested} status={sent}",
             child.id()
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let stop_started = Instant::now();
+        let mut deadlines = stop_diagnostics::StopDeadlines::default();
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 assert!(
@@ -2833,8 +2834,20 @@ impl Fixture {
                 );
                 break;
             }
-            if Instant::now() >= deadline {
+            let stop_wait = deadlines.observe(stop_started.elapsed());
+            if stop_wait == stop_diagnostics::StopWait::Slow {
                 let threads = stop_diagnostics::thread_snapshot(child.id());
+                let pressure = stop_diagnostics::io_pressure();
+                eprintln!(
+                    "file-mover-test: slow_stop threshold_s=5 pid={} \
+                    elapsed_ms={} {threads} io_pressure=[{pressure}]",
+                    child.id(),
+                    stop_started.elapsed().as_millis()
+                );
+            }
+            if stop_wait == stop_diagnostics::StopWait::Hang {
+                let threads = stop_diagnostics::thread_snapshot(child.id());
+                let pressure = stop_diagnostics::io_pressure();
                 if let Err(error) = child.kill() {
                     // A child may exit during the bounded snapshot. Reap that
                     // exit too; do not lose evidence to a kill(ESRCH) unwrap.
@@ -2846,7 +2859,7 @@ impl Fixture {
                 }
                 let status = child.wait().unwrap();
                 panic!(
-                    "graceful shutdown timeout: {threads}; {}",
+                    "graceful shutdown timeout: hang_deadline_s=30 {threads}; io_pressure=[{pressure}]; {}",
                     stop_diagnostics::failure(
                         &mut child,
                         requested,
