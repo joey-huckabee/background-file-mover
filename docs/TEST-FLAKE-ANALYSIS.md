@@ -1050,3 +1050,29 @@ read controls **7/7** and stop-diagnostic controls **6/6** in each build mode;
 production/qualification workspace all-test-target compile and Clippy passed.
 Fmt, diff and both trace checks passed. Ignored measurements are not passes;
 this is supplemental evidence, not the native API/TLS/SLES qualification pack.
+
+## 2026-12-26: nested parallel destination commitment (suspected host load)
+
+Coordinator qualification stress on main 41d4241, four test threads with raw
+capture: run 1 failed
+`destination_allocations::destination_allocations_cover_nested_parallel_files_and_restart_replay`
+at api.rs:4475 (`wait_manifest`, background commitment timeout, 15 seconds).
+Run 2 passed 202/202. Evidence is coordinator-local:
+`bfm-logs/evidence/main41d4241-nested-alloc.log`; the worker did not inspect it.
+This resembles the earlier background-multi-file helper timeout, but host load
+is suspected, not confirmed; no product cause is attributed.
+
+The helper now reports the last observed HTTP/state/condition plus a failure-only
+status probe and COMMITTED.json existence. The probe allows only known labels,
+reads at most 64 KiB, uses 250 ms connect/read/write socket timeouts, and prints
+only I/O error kinds on failure. Per-I/O timeouts are not a hard total probe
+bound. It never prints bodies, paths or credentials. No extra HTTP traffic is
+added to successful polls; a probe result after the deadline cannot pass the
+test. Both the 15-second commitment deadline and five-second stop deadline are
+unchanged. A longer nested-fixture deadline remains only a possible later choice.
+
+Worker checks: two safe-summary/socket-probe controls passed per build; the
+qualification nested allocation/restart scenario passed once. Production and
+qualification workspace/all-test-target compile and Clippy, fmt/diff and both
+trace checks passed. These supplemental runs do not attribute or reproduce the
+original full-suite failure, and are not SLES/full-suite qualification evidence.
