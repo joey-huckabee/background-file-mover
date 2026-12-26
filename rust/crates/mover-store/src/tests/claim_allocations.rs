@@ -910,3 +910,50 @@ fn quarantined_allocation_fence_preserves_original_problem_and_failure() {
         );
     }
 }
+
+#[test]
+fn missing_active_permit_propagates_from_attach_and_rolls_back_every_fact() {
+    for fused in [false, true] {
+        let (_f, store, auth, obs) = setup();
+        let p = prepared(&store, auth, obs);
+        let expected = if fused {
+            p.clone()
+        } else {
+            receipted(&store, &p)
+        };
+        store
+            .call(|db| {
+                db.connection
+                    .execute("DELETE FROM active_source_reservations WHERE job_id=1", [])?;
+                Ok(())
+            })
+            .unwrap();
+        let before = store
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap();
+        let result = if fused {
+            store
+                .receipt_and_attach_claim_allocation(
+                    &p,
+                    allocation_receipt(&p),
+                    false,
+                    || 0,
+                    checkpoint,
+                )
+                .map(|_| ())
+        } else {
+            store
+                .attach_claim_allocation(&expected, false, || 0, checkpoint)
+                .map(|_| ())
+        };
+        assert!(matches!(result, Err(StoreError::SourcePermitMissing)));
+        assert_eq!(
+            store
+                .call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap(),
+            before
+        );
+        assert_eq!(store.claim_allocation(1, 0).unwrap(), Some(expected));
+        assert!(store.claim_intent(1, 0).unwrap().is_none());
+    }
+}

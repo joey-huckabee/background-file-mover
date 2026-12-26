@@ -81,6 +81,7 @@ pub enum StoreError {
     AllocationRecoveryRequired,
     Quarantined,
     SourceReserved,
+    SourcePermitMissing,
     SourceRootChanged,
     SourceEnrollmentRequired,
     DestinationEnrollmentRequired,
@@ -2219,6 +2220,23 @@ fn begin_claim_in(
             return Err(StoreError::CorruptState);
         }
     } else {
+        // Preserved reservation facts are not an active source permit. A stale
+        // worker must not begin a new source effect after its permit is released.
+        let permitted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM active_source_reservations \
+             WHERE job_id=?1 AND file_index=?2 AND source_root_id=?3 \
+             AND source_relative_path=?4)",
+            params![
+                intent.job_id,
+                intent.file_index as i64,
+                job.context.source_root_id,
+                intent.source_name
+            ],
+            |r| r.get(0),
+        )?;
+        if !permitted {
+            return Err(StoreError::SourcePermitMissing);
+        }
         if let Some((_, bytes)) = limits {
             check_retained_bytes(tx, intent.source.size, bytes, false, 0)?;
         }

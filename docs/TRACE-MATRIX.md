@@ -476,3 +476,18 @@ caps and timeout controls remain unchanged. Snapshot failures name their error;
 malformed proc stat fields increment the diagnostic error count. The reported
 store-lib deadline explanation remains suspected, not attributed. No trace
 status, activation or release criterion changes.
+
+## R17: R04-5a fresh-claim active permits (2026-12-26)
+
+Fresh claim-intent insertion checks its exact active source permit inside the
+existing immediate writer transaction. Preserved reservation facts cannot stand
+in for a released permit. Exact completed-claim replay remains valid without
+released permits. See CUSTODY-CLAIM-PERMITS.md. This closes only that writer
+prerequisite of item 1; accounting/object fences, typed records and accepted-marker
+restart remain incomplete. Activation OFF; no trace status or release gate closes.
+
+R04-5a permit review correction: missing own permit uses SourcePermitMissing,
+not admission SourceReserved; producer claim refusal is permanent 409
+recording_blocked with its own log code. Timer claim errors still only log.
+Whole retained-row and both receipt/attach rollback controls pin unchanged state.
+No activation, trace status or release-gate change.
