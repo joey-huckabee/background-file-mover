@@ -1,3 +1,5 @@
+#[path = "slow_stop.rs"]
+pub mod slow_stop;
 // Compiled only by test targets. Never weaken production epoch/guard checks.
 use std::{fs, io::{Read, Seek, SeekFrom}, ops::{Deref, DerefMut}, os::unix::{fs::{OpenOptionsExt, MetadataExt}, process::CommandExt}, process::{Child, Command, Stdio}, sync::atomic::{AtomicU64, Ordering}};
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -52,6 +54,11 @@ pub fn run(test: &str) -> bool {
             let mut tail = Vec::new();
             log.take(131072).read_to_end(&mut tail).unwrap();
             let text = String::from_utf8_lossy(&tail);
+            for line in text.lines()
+                .filter(|line| line.starts_with("file-mover-test: slow_stop "))
+            {
+                slow_stop::emit(line);
+            }
             let summaries: Vec<_> = text.lines().filter(|line| line.starts_with("test result:")).collect();
             let executed = summaries.len() == 1
                 && summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;");

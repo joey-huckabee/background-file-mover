@@ -1,9 +1,18 @@
 # Stop-latency diagnostics
 
-This increment adds evidence, not a shutdown-policy fix. The harness's signal
-stop deadline remains **5 seconds**, and the fixture's configured shutdown
-budget is unchanged. Neither the exit-1 form nor the SIGTERM-timeout form of the
-stop failure is attributed by this change; the release block remains open.
+**User decision 2026-12-26:** every API Fixture signal stop now uses a
+**5-second slow-stop threshold** and a **30-second hang deadline**, below the
+daemon's unchanged 60-second fixture budget. At five seconds collect thread and
+numeric I/O pressure evidence and emit one warning; keep waiting without failure.
+At thirty seconds take fresh evidence, SIGKILL and fail. No tmpfs state relocation
+or reduction in test concurrency is introduced. Activation remains OFF.
+
+The #190 SIGTERM timeout is explained by the coordinator's single sample: a host
+disk-write stall under parallel load (`mover-sqlite` in D at
+`jbd2_log_wait_commit`, delivery join waiting) outlasted the test's five-second
+deadline; the daemon's own 60-second budget was not exceeded. This is one sample,
+not a measured distribution or proof about every stop failure. The distinct
+**exit-1-on-SIGINT form remains unattributed and release-blocking**.
 
 ## Daemon receipts
 
@@ -56,7 +65,7 @@ proof; the strict sanitizer rejects malformed receipt lines.
 
 ## Deadline thread sample
 
-At the existing five-second deadline, before SIGKILL, the harness samples only
+At the five-second warning and thirty-second failure boundaries, the harness samples
 `/proc/PID/task/TID/comm`, the state field of `stat`, and `wchan`. It never reads
 cmdline, environ, stacks, memory, descriptors or payloads. The sample appears
 directly in the timeout panic even when private raw-stderr capture is disabled.
@@ -76,8 +85,8 @@ records; arbitrary body/path/credential words remain redacted. Its last-32-line
 window retains up to 4096 ASCII bytes of the newest evidence. Existing private
 raw capture stays opt-in, private and disabled in CI as before.
 
-Sampling is failure-only overhead **after** deadline expiry, not an additional
-grace/retry window. The harness still fails if the child exits during collection;
+Sampling at five seconds does not fail or kill the child. At thirty seconds the
+harness still fails if the child exits during collection;
 kill(ESRCH) is reaped so that race does not discard the exit diagnostics.
 
 ## Controls and coordinator commands
@@ -101,9 +110,9 @@ cargo test -p file-mover --test api logging_off_preserves_exact_readiness
 
 Repeat with `--features nfs-qualification` for the corresponding artifacts.
 Full native/SLES runs remain required. The normal-stop stage sequence is compiled
-here; its real-daemon execution remains coordinator work. No test deadline,
-service budget, release criterion, dependency, schema, trace status or gate is
-relaxed.
+here; its original real-daemon execution remained coordinator work. The later
+user-approved harness deadline change is documented below; service budgets,
+release criteria, dependencies, schema, trace statuses and gates are unchanged.
 
 ## Worker verification (2026-12-25, supplemental)
 
@@ -139,3 +148,43 @@ compile and Clippy passed; diagnostic controls 6/6 per build; production real-da
 OFF-output/stage-order control 1/1; fmt and both trace checks passed. The first OFF
 invocation lacked FILE_MOVER_TEST_EXECUTABLE and failed in fixture setup; the
 corrected invocation passed. These are supplemental, not full native/SLES suites.
+
+
+## Approved two-level harness policy (2026-12-26)
+
+The fixed warning starts `file-mover-test: slow_stop threshold_s=5`, with numeric
+PID/elapsed fields and sanitized thread records. `/proc/pressure/io`, when
+available, is capped to 4096 input bytes and accepts only `some`/`full` records
+with numeric avg10/avg60/avg300/total fields. Missing, unreadable or malformed
+pressure data is reported as unavailable; no raw proc text is printed. Thread
+sampling retains its existing bounds and privacy rules. The optional six-second
+sample is not added. One central Fixture::stop_with_signal path applies the same
+policy in production and qualification tests and for SIGINT and SIGTERM.
+
+This user decision supersedes prior historical notes in this document promising
+no deadline relaxation: five seconds is now diagnostic, thirty seconds is fatal.
+Daemon shutdown budgets and success/exit-status assertions remain unchanged.
+
+Worker checks for two-level stops: diagnostic controls **8/8 per build**,
+qualification real-daemon OFF-output control **1/1**, production/qualification
+workspace all-test-target compile and Clippy, fmt/diff and both trace checks
+passed. Threshold controls use simulated elapsed durations; no physical 30-second
+hang or disk-stall reproduction is claimed. Full native/SLES stress remains
+coordinator evidence.
+
+
+Warnings use non-panicking direct stderr writes, bypassing libtest capture.
+Successful isolation parents re-emit only lines accepted by the same closed
+slow_stop parser; no other successful child output is replayed. Child-log tail
+bounds still apply, so lost/truncated logs are not proof that no slow stop occurred.
+The TLS listener test fixture's ten-second --stop deadline is outside this API
+fixture approval and remains unchanged; it is a known candidate for the same
+policy under a separate decision.
+
+Review-correction checks: passing simulated-threshold normal/isolated controls
+**2/2 per build**, with exactly two validated warning lines present in redirected
+results without --nocapture; diagnostic controls **8/8 per build**. The control
+advances the test clock to five seconds rather than waiting or lowering runtime
+thresholds. Both-mode workspace/all-test-target compile and Clippy, fmt and trace
+checks passed. Full SLES runs remain coordinator evidence. No optional profile
+warning counter was added.

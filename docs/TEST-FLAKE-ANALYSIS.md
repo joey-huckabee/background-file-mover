@@ -1051,6 +1051,23 @@ production/qualification workspace all-test-target compile and Clippy passed.
 Fmt, diff and both trace checks passed. Ignored measurements are not passes;
 this is supplemental evidence, not the native API/TLS/SLES qualification pack.
 
+## 2026-12-26: #190 SIGTERM timeout explained; approved stop thresholds
+
+Coordinator attribution from one sample: **SIGTERM timeout explained: a host
+disk-write stall under parallel load (mover-sqlite in D at jbd2_log_wait_commit,
+delivery join waiting) outlasted the test's 5 s deadline; the daemon's own 60 s
+budget was not exceeded; one sample.** The worker does not infer that every hang
+shares this cause. The exit-1-on-SIGINT form is still unattributed and
+release-blocking; no release criterion is waived.
+
+User decision 2026-12-26 replaces the five-second fatal harness deadline with a
+five-second sample/warning and thirty-second sample/SIGKILL/failure, for all API
+Fixture stops in both modes. Numeric-only I/O pressure accompanies both samples
+when available. No six-second optional sample, tmpfs relocation or reduced test
+threads. The fixture's sixty-second daemon budget and failure on nonzero exit
+are unchanged. This supersedes earlier promises not to relax the test deadline;
+see STOP-LATENCY-DIAGNOSTICS.md. Activation stays OFF.
+
 ## 2026-12-26: nested parallel destination commitment (suspected host load)
 
 Coordinator qualification stress on main 41d4241, four test threads with raw
@@ -1064,15 +1081,25 @@ is suspected, not confirmed; no product cause is attributed.
 
 The helper now reports the last observed HTTP/state/condition plus a failure-only
 status probe and COMMITTED.json existence. The probe allows only known labels,
-reads at most 64 KiB, uses 250 ms connect/read/write socket timeouts, and prints
+reads at most 64 KiB, uses 250 ms connect/write and 2 s read socket timeouts, and prints
 only I/O error kinds on failure. Per-I/O timeouts are not a hard total probe
 bound. It never prints bodies, paths or credentials. No extra HTTP traffic is
 added to successful polls; a probe result after the deadline cannot pass the
-test. Both the 15-second commitment deadline and five-second stop deadline are
-unchanged. A longer nested-fixture deadline remains only a possible later choice.
+test. The 15-second commitment deadline is unchanged. Per the user decision below,
+the API stop policy warns at five seconds and fails at thirty seconds. A longer nested-fixture deadline remains only a possible later choice.
 
 Worker checks: two safe-summary/socket-probe controls passed per build; the
 qualification nested allocation/restart scenario passed once. Production and
 qualification workspace/all-test-target compile and Clippy, fmt/diff and both
 trace checks passed. These supplemental runs do not attribute or reproduce the
 original full-suite failure, and are not SLES/full-suite qualification evidence.
+
+
+#192 warning visibility review correction: direct stderr writes bypass libtest
+capture; successful isolation parents replay only strictly validated slow_stop
+records from their bounded child log. The shared closed parser validates fixed
+prefix/keys, numeric fields, thread/kernel vocabulary and PSI values before both
+initial emission and replay. Simulated-threshold passing controls in normal and
+isolated modes make the warning visible without --nocapture. The manifest probe
+read timeout is now two seconds (connect/write remain 250 ms); no deadline or
+activation change is introduced by this correction.

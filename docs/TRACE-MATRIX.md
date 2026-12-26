@@ -492,9 +492,22 @@ recording_blocked with its own log code. Timer claim errors still only log.
 Whole retained-row and both receipt/attach rollback controls pin unchanged state.
 No activation, trace status or release-gate change.
 
+## R17: user-approved two-level fixture stops (2026-12-26)
+
+Every API Fixture stop warns/samples at five seconds and fails/kills at thirty;
+thread and numeric-only PSI evidence accompany both thresholds. See
+STOP-LATENCY-DIAGNOSTICS.md. #190's single-sample SIGTERM attribution is recorded;
+exit-1-on-SIGINT remains unattributed and release-blocking. No trace status,
+daemon budget, concurrency or activation change.
+
 ## R17: manifest-wait failure evidence (2026-12-26)
 
 Test-only timeout evidence reports safe last-status labels, a capped failure-only
 probe and manifest existence. Main 41d4241's nested parallel timeout is recorded
 as suspected host load, not attributed. No deadline, trace status or activation
 changes; R04-5a actor/accounting work remains separate.
+
+#192 review: direct non-panicking writes and successful isolation replay share a
+closed slow_stop grammar. Passing normal/isolated controls expose warnings even
+without --nocapture; malformed/secret-bearing records refuse replay. TLS fixture
+policy is unchanged. No trace status or activation change.

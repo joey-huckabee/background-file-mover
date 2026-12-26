@@ -152,7 +152,7 @@ fn signal_stop_after_delivery_result_does_not_persist_failure_or_problem() {
             let _ = std::fs::write(pause.join("go"), b"");
             stopped
         });
-        f.stop_with_signal(signal); // Original strict exit-0 / five-second assertion.
+        f.stop_with_signal(signal); // exit 0; 5 s warning, 30 s hang.
         assert!(
             monitor.join().unwrap(),
             "stop not observed before releasing delivery"
@@ -2817,7 +2817,8 @@ impl Fixture {
             "signal sender failed: pid={} requested={requested} status={sent}",
             child.id()
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let stop_started = Instant::now();
+        let mut deadlines = stop_diagnostics::StopDeadlines::default();
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 assert!(
@@ -2833,8 +2834,20 @@ impl Fixture {
                 );
                 break;
             }
-            if Instant::now() >= deadline {
+            let stop_wait = deadlines.observe(stop_started.elapsed());
+            if stop_wait == stop_diagnostics::StopWait::Slow {
                 let threads = stop_diagnostics::thread_snapshot(child.id());
+                let pressure = stop_diagnostics::io_pressure();
+                isolation::slow_stop::emit(&format!(
+                    "file-mover-test: slow_stop threshold_s=5 pid={} \
+                    elapsed_ms={} {threads} io_pressure=[{pressure}]",
+                    child.id(),
+                    stop_started.elapsed().as_millis()
+                ));
+            }
+            if stop_wait == stop_diagnostics::StopWait::Hang {
+                let threads = stop_diagnostics::thread_snapshot(child.id());
+                let pressure = stop_diagnostics::io_pressure();
                 if let Err(error) = child.kill() {
                     // A child may exit during the bounded snapshot. Reap that
                     // exit too; do not lose evidence to a kill(ESRCH) unwrap.
@@ -2846,7 +2859,7 @@ impl Fixture {
                 }
                 let status = child.wait().unwrap();
                 panic!(
-                    "graceful shutdown timeout: {threads}; {}",
+                    "graceful shutdown timeout: hang_deadline_s=30 {threads}; io_pressure=[{pressure}]; {}",
                     stop_diagnostics::failure(
                         &mut child,
                         requested,
@@ -4490,7 +4503,7 @@ fn manifest_status_summary(code: u16, job: &Value) -> String {
 fn manifest_timeout_probe(address: SocketAddr, id: &str) -> String {
     let probe = || -> std::io::Result<String> {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(250))?;
-        stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_millis(250)))?;
         stream
             .write_all(format!("GET /api/v2/jobs/{id} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes())?;
@@ -9621,3 +9634,36 @@ fn systemd_failed_startup_never_emits_ready() {
 }
 
 mod systemd_watchdog;
+
+#[test]
+fn slow_stop_visibility_normal() {
+    let mut deadlines = stop_diagnostics::StopDeadlines::default();
+    // Simulated five seconds: no production threshold or wall-clock wait change.
+    assert_eq!(
+        deadlines.observe(Duration::from_secs(5)),
+        stop_diagnostics::StopWait::Slow
+    );
+    let line = "file-mover-test: slow_stop threshold_s=5 pid=1 elapsed_ms=5000 \
+        stop_threads=[] truncated=false vanished=0 errors=0 capture_ms=0 io_pressure=[unavailable]";
+    assert!(isolation::slow_stop::valid(line));
+    assert!(!isolation::slow_stop::valid(
+        &line.replace("unavailable]", "CANARY]")
+    ));
+    let populated = line.replace(
+        "stop_threads=[]",
+        "stop_threads=[stop_thread tid=7 \
+        comm=[redacted] state=D wchan=jbd2_log_wait_commit]",
+    );
+    assert!(isolation::slow_stop::valid(&populated));
+    assert!(!isolation::slow_stop::valid(
+        &populated.replace("state=D", "state=CANARY")
+    ));
+    isolation::slow_stop::emit(line);
+}
+#[test]
+fn slow_stop_visibility_isolated() {
+    if isolation::run("slow_stop_visibility_isolated") {
+        return;
+    }
+    slow_stop_visibility_normal();
+}
