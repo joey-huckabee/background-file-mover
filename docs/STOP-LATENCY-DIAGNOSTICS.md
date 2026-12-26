@@ -171,3 +171,20 @@ workspace all-test-target compile and Clippy, fmt/diff and both trace checks
 passed. Threshold controls use simulated elapsed durations; no physical 30-second
 hang or disk-stall reproduction is claimed. Full native/SLES stress remains
 coordinator evidence.
+
+
+Warnings use non-panicking direct stderr writes, bypassing libtest capture.
+Successful isolation parents re-emit only lines accepted by the same closed
+slow_stop parser; no other successful child output is replayed. Child-log tail
+bounds still apply, so lost/truncated logs are not proof that no slow stop occurred.
+The TLS listener test fixture's ten-second --stop deadline is outside this API
+fixture approval and remains unchanged; it is a known candidate for the same
+policy under a separate decision.
+
+Review-correction checks: passing simulated-threshold normal/isolated controls
+**2/2 per build**, with exactly two validated warning lines present in redirected
+results without --nocapture; diagnostic controls **8/8 per build**. The control
+advances the test clock to five seconds rather than waiting or lowering runtime
+thresholds. Both-mode workspace/all-test-target compile and Clippy, fmt and trace
+checks passed. Full SLES runs remain coordinator evidence. No optional profile
+warning counter was added.

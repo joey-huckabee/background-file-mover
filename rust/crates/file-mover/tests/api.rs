@@ -152,7 +152,7 @@ fn signal_stop_after_delivery_result_does_not_persist_failure_or_problem() {
             let _ = std::fs::write(pause.join("go"), b"");
             stopped
         });
-        f.stop_with_signal(signal); // Original strict exit-0 / five-second assertion.
+        f.stop_with_signal(signal); // exit 0; 5 s warning, 30 s hang.
         assert!(
             monitor.join().unwrap(),
             "stop not observed before releasing delivery"
@@ -2838,12 +2838,12 @@ impl Fixture {
             if stop_wait == stop_diagnostics::StopWait::Slow {
                 let threads = stop_diagnostics::thread_snapshot(child.id());
                 let pressure = stop_diagnostics::io_pressure();
-                eprintln!(
+                isolation::slow_stop::emit(&format!(
                     "file-mover-test: slow_stop threshold_s=5 pid={} \
                     elapsed_ms={} {threads} io_pressure=[{pressure}]",
                     child.id(),
                     stop_started.elapsed().as_millis()
-                );
+                ));
             }
             if stop_wait == stop_diagnostics::StopWait::Hang {
                 let threads = stop_diagnostics::thread_snapshot(child.id());
@@ -4472,23 +4472,134 @@ fn operator_status_rejects_invalid_routes_and_reports_review_without_reset() {
     assert_eq!(s["source_paths_released"], false);
     assert_eq!(s["details"]["missing"][0]["blocked"], true);
 }
+fn manifest_status_summary(code: u16, job: &Value) -> String {
+    fn label(value: &Value) -> &str {
+        match value.as_str() {
+            Some(
+                value @ ("Accepted"
+                | "Claimed"
+                | "Claiming"
+                | "Ready"
+                | "Transferring"
+                | "Committed"
+                | "Cancelled"
+                | "CancellationPending"
+                | "CleanupPending"
+                | "ReviewRequired"
+                | "AwaitingClaims"
+                | "Retrying"),
+            ) => value,
+            _ => "unavailable",
+        }
+    }
+    format!(
+        "http={code} state={} condition={}",
+        label(&job["state"]),
+        label(&job["details"]["condition"])
+    )
+}
+// Failure-only probe: no new requests on the successful polling path. Never
+// echo the response body or turn a late completion into a passing assertion.
+fn manifest_timeout_probe(address: SocketAddr, id: &str) -> String {
+    let probe = || -> std::io::Result<String> {
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(250))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_millis(250)))?;
+        stream
+            .write_all(format!("GET /api/v2/jobs/{id} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes())?;
+        let mut bytes = Vec::new();
+        stream.take(65537).read_to_end(&mut bytes)?;
+        if bytes.len() > 65536 {
+            return Ok("probe=response_cap".into());
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            return Ok("probe=invalid_response".into());
+        };
+        let Some(code) = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<u16>().ok())
+        else {
+            return Ok("probe=invalid_status".into());
+        };
+        let job = serde_json::from_str(body).unwrap_or(Value::Null);
+        Ok(manifest_status_summary(code, &job))
+    };
+    probe().unwrap_or_else(|error| format!("probe_io={:?}", error.kind()))
+}
+#[test]
+fn manifest_timeout_summary_never_echoes_payload_or_unknown_labels() {
+    let summary = manifest_status_summary(
+        200,
+        &json!({"state":"Accepted", "details":{"condition":"AwaitingClaims","secret":"CANARY"}}),
+    );
+    assert_eq!(summary, "http=200 state=Accepted condition=AwaitingClaims");
+    assert_eq!(
+        manifest_status_summary(
+            503,
+            &json!({"state":"CANARY", "details":{"condition":"/private/path"}})
+        ),
+        "http=503 state=unavailable condition=unavailable"
+    );
+}
+#[test]
+fn manifest_timeout_probe_preserves_status_without_echoing_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert!(request.len() < 1024);
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        stream
+            .write_all(
+                b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\n\r\n\
+            {\"state\":\"CANARY\",\"details\":{\"condition\":\"/private/path\"}}",
+            )
+            .unwrap();
+    });
+    let diagnostic = manifest_timeout_probe(address, "1");
+    server.join().unwrap();
+    assert_eq!(
+        diagnostic,
+        "http=503 state=unavailable condition=unavailable"
+    );
+}
 fn wait_manifest(f: &Fixture, id: &str) -> Value {
     let path = f.destination(id, "COMMITTED.json");
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last_status = "not_observed".to_owned();
     loop {
         if let Ok(bytes) = std::fs::read(&path) {
             // Consumer visibility can precede the coordinator's applied receipt.
             // Tests that stop/reopen the service must wait for both boundaries.
             let manifest = serde_json::from_slice(&bytes).unwrap();
             let (code, job) = status(f, id);
+            last_status = manifest_status_summary(code, &job);
             if code == 200 && job["state"] == "Committed" {
                 return manifest;
             }
         }
-        assert!(Instant::now() < deadline, "background commitment timeout");
+        if Instant::now() >= deadline {
+            let committed_exists = path.try_exists().map_err(|error| error.kind());
+            let at_timeout = manifest_timeout_probe(f.address, id);
+            panic!(
+                "background commitment timeout: last_status=[{last_status}] \
+                at_timeout=[{at_timeout}] committed_json_exists={committed_exists:?}"
+            );
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
 #[test]
 fn background_multi_file_delivery_commits_after_202_without_more_requests() {
     let mut f = Fixture::new(300);
@@ -9523,3 +9634,36 @@ fn systemd_failed_startup_never_emits_ready() {
 }
 
 mod systemd_watchdog;
+
+#[test]
+fn slow_stop_visibility_normal() {
+    let mut deadlines = stop_diagnostics::StopDeadlines::default();
+    // Simulated five seconds: no production threshold or wall-clock wait change.
+    assert_eq!(
+        deadlines.observe(Duration::from_secs(5)),
+        stop_diagnostics::StopWait::Slow
+    );
+    let line = "file-mover-test: slow_stop threshold_s=5 pid=1 elapsed_ms=5000 \
+        stop_threads=[] truncated=false vanished=0 errors=0 capture_ms=0 io_pressure=[unavailable]";
+    assert!(isolation::slow_stop::valid(line));
+    assert!(!isolation::slow_stop::valid(
+        &line.replace("unavailable]", "CANARY]")
+    ));
+    let populated = line.replace(
+        "stop_threads=[]",
+        "stop_threads=[stop_thread tid=7 \
+        comm=[redacted] state=D wchan=jbd2_log_wait_commit]",
+    );
+    assert!(isolation::slow_stop::valid(&populated));
+    assert!(!isolation::slow_stop::valid(
+        &populated.replace("state=D", "state=CANARY")
+    ));
+    isolation::slow_stop::emit(line);
+}
+#[test]
+fn slow_stop_visibility_isolated() {
+    if isolation::run("slow_stop_visibility_isolated") {
+        return;
+    }
+    slow_stop_visibility_normal();
+}
