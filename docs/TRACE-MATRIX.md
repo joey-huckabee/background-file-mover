@@ -521,3 +521,11 @@ records. See CUSTODY-OBJECT-FENCES.md. Item 1 source accounting and NFS holds,
 typed validation and accepted-marker restart remain open; activation OFF.
 The real slow-stop formatter/parser drift control is included. No trace status
 or release gate closes.
+
+## R17: retry-allocation deadline rendezvous (2026-12-26)
+
+Test-only ordering arms the retry pause before creating the missing fact, and
+waits across its recorded deadline inside Allocate. Existing twenty-second
+rendezvous and custody assertions remain; status evidence is added on failure.
+See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
+activation changes. R04-5a B/C remain separate chunks.

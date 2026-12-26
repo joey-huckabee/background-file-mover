@@ -9107,15 +9107,13 @@ fn retry_admission_reads_the_clock_after_a_slow_allocation() {
     if !cfg!(feature = "nfs-qualification") {
         return;
     }
-    let mut f = Fixture::new(4);
+    let mut f = Fixture::new(30);
     f.stop();
     provision_destination(&f);
     f.set_config("missing_file_settle_seconds", json!(1));
-    f.start();
-    let input = f.input("retry-slow-allocate", json!(["slow"]));
-    assert_eq!(f.post(&input).1["error"], "source_file_missing");
-    f.stop();
-    // The retry's Allocate pauses; the deadline passes while it waits.
+    // Arm before creating the missing fact: stop/start must not consume its
+    // retry window. Thirty seconds exceeds the unchanged 20 s rendezvous bound.
+    // Expiry is still tested during Allocate, not bypassed or clock-overridden.
     let rendezvous = f.root.join("allocate-pause");
     std::fs::create_dir(&rendezvous).unwrap();
     std::fs::set_permissions(&rendezvous, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -9124,13 +9122,53 @@ fn retry_admission_reads_the_clock_after_a_slow_allocation() {
         .env("FILE_MOVER_QUALIFICATION_PAUSE", "claim_allocate")
         .env("FILE_MOVER_QUALIFICATION_RENDEZVOUS", &rendezvous);
     f.start_command(command);
+    let input = f.input("retry-slow-allocate", json!(["slow"]));
+    assert_eq!(f.post(&input).1["error"], "source_file_missing");
+    let (_, initial) = status(&f, "1");
+    let missing_deadline = initial["details"]["missing"][0]["deadline"]
+        .as_i64()
+        .unwrap();
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("go"), b"");
+        }
+    }
+    let _release = Release(rendezvous.clone());
     f.write("slow", b"slow");
     let until = Instant::now() + Duration::from_secs(20);
     while !rendezvous.join("ready").exists() {
-        assert!(Instant::now() < until, "retry did not reach Allocate");
+        if Instant::now() >= until {
+            let (code, job) = status(&f, "1");
+            panic!(
+                "retry did not reach Allocate: {} deadline={} blocked={:?}",
+                manifest_status_summary(code, &job),
+                missing_deadline,
+                job["details"]["missing"][0]["blocked"].as_bool()
+            );
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    std::thread::sleep(Duration::from_secs(5)); // The 4 s window ends.
+    let unix_now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    };
+    assert!(
+        unix_now() < missing_deadline,
+        "Allocate reached after retry window expired"
+    );
+    // Keep the child paused across the actual persisted boundary. A stale
+    // pre-allocation timestamp would incorrectly admit this claim on release.
+    let expiry_wait = Instant::now() + Duration::from_secs(35);
+    while unix_now() <= missing_deadline {
+        assert!(
+            Instant::now() < expiry_wait,
+            "wall clock did not reach retry deadline"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     std::fs::write(rendezvous.join("go"), b"").unwrap();
     // Admission reads the clock when the intent would be recorded: refused,
     // nothing recorded, the empty allocation released, the block persisted.
