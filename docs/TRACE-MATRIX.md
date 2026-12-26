@@ -468,3 +468,11 @@ Partial proc visibility retains each readable field and marks unreadable fields
 unavailable. A final exit-stage receipt follows runtime/notifier/lab-signal
 teardown. The unread stderr-pipe candidate is documented without attribution.
 No trace status, deadline, release gate or record activation changes.
+
+## R17: read-test budget and stop-snapshot diagnostics (2026-12-25)
+
+Non-timing read correctness tests use a generous test-only budget; production
+caps and timeout controls remain unchanged. Snapshot failures name their error;
+malformed proc stat fields increment the diagnostic error count. The reported
+store-lib deadline explanation remains suspected, not attributed. No trace
+status, activation or release criterion changes.

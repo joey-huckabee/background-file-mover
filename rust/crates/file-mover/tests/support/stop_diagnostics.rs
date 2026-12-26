@@ -298,10 +298,14 @@ fn snapshot_tasks_with_budget(root: &Path, budget: std::time::Duration) -> Strin
             let comm = field("comm", 64)?;
             let stat = field("stat", 4096)?;
             let wchan = field("wchan", 256)?;
-            let state = stat
-                .as_deref()
-                .and_then(task_state)
-                .unwrap_or("unavailable");
+            let state = match stat.as_deref().map(task_state) {
+                Some(Some(state)) => state,
+                Some(None) => {
+                    errors += 1;
+                    "unavailable"
+                }
+                None => "unavailable",
+            };
             Ok(thread_line(
                 tid,
                 comm.as_deref()
@@ -693,9 +697,12 @@ fn stop_thread_snapshot_is_bounded_sanitized_and_ignores_vanished_tasks() {
     // An unreadable proc field must not hide the other fields of the task.
     std::fs::remove_file(root.join("4/wchan")).unwrap();
     std::fs::create_dir(root.join("4/wchan")).unwrap();
+    std::fs::write(root.join("5/stat"), "invalid CANARY").unwrap();
     // Fixture-I/O scheduling must not make the vocabulary/cap assertions flaky.
     let snapshot = snapshot_tasks_with_budget(&root, std::time::Duration::MAX);
     assert!(snapshot.contains("tid=4 comm=mover-sqlite state=D wchan=unavailable"));
+    assert!(snapshot.contains("tid=5 comm=mover-sqlite state=unavailable"));
+    assert!(snapshot.contains("errors=2 "));
     assert!(snapshot.contains("comm=mover-sqlite state=D wchan=jbd2_log_wait_commit"));
     assert!(snapshot.contains("tid=3 comm=[redacted] state=D wchan=[redacted]"));
     assert!(snapshot.contains("truncated=true") && snapshot.contains("vanished=1"));

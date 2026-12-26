@@ -1018,3 +1018,35 @@ The release-blocking stop failure remains open until explained.
 per-thread deadline sample before SIGKILL and fixed signal/stage receipts. The
 five-second harness deadline stays unchanged. These are attribution tools, not
 a shutdown fix, acceptance evidence, or permission to extend the deadline.
+
+## 2026-12-25: read snapshot correctness test deadline (suspected)
+
+The coordinator reported one failure in 236 store-lib tests at
+`read::tests::snapshot_does_not_mix_commits_and_the_next_transaction_is_fresh`
+(`reader.query(...).unwrap()`, read.rs:519); alone it passed 20/20. The returned
+error was not retained. #188 does not modify mover-store. No query error is
+attributed from these observations alone.
+
+Code inspection: `Budget::check` returns `WorkerStopped` on deadline expiry;
+`Reader::query` checks again after the test's `after_snapshot` hook, which waits
+for a synchronous writer `accept` commit. The old shared test budget was one
+second. Load-delayed commit/scheduling is a plausible cause, not confirmed;
+SQLite/I/O failures cannot be excluded without the error. No monitor interrupts
+this particular query. Snapshot consistency is the assertion, not latency.
+
+The shared non-timing read-test helper now uses a test-only 60-second budget,
+including read-only/identity, cursor, cancellation and post-interruption reuse
+checks. The long-SQL interrupt test retains the production constructor and its
+one-second cap. A deterministic expired-budget control pins `WorkerStopped`,
+reader health and the production cap. Snapshot failure panics explicitly include
+the returned error. No production read deadline, retry or assertion is relaxed.
+
+The same test-only change counts readable-but-unparseable proc stat records as
+errors while retaining their other fields and `state=unavailable`. Its control
+pins the combined unreadable-field/malformed-stat error count and redaction.
+
+Worker checks for this test-only change: store-lib **237 passed, 6 ignored**;
+read controls **7/7** and stop-diagnostic controls **6/6** in each build mode;
+production/qualification workspace all-test-target compile and Clippy passed.
+Fmt, diff and both trace checks passed. Ignored measurements are not passes;
+this is supplemental evidence, not the native API/TLS/SLES qualification pack.
