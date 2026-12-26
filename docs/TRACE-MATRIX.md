@@ -491,3 +491,10 @@ not admission SourceReserved; producer claim refusal is permanent 409
 recording_blocked with its own log code. Timer claim errors still only log.
 Whole retained-row and both receipt/attach rollback controls pin unchanged state.
 No activation, trace status or release-gate change.
+
+## R17: manifest-wait failure evidence (2026-12-26)
+
+Test-only timeout evidence reports safe last-status labels, a capped failure-only
+probe and manifest existence. Main 41d4241's nested parallel timeout is recorded
+as suspected host load, not attributed. No deadline, trace status or activation
+changes; R04-5a actor/accounting work remains separate.
