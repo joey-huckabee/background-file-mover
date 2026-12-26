@@ -1103,3 +1103,37 @@ initial emission and replay. Simulated-threshold passing controls in normal and
 isolated modes make the warning visible without --nocapture. The manifest probe
 read timeout is now two seconds (connect/write remain 250 ms); no deadline or
 activation change is introduced by this correction.
+
+## 2026-12-26: retry Allocate rendezvous races its own missing deadline
+
+Coordinator: retry_admission_reads_the_clock_after_a_slow_allocation timed out
+at rendezvous/ready (20 seconds), 1/5 isolated runs on #193 and 1/10 on main
+047af0d, single-threaded. Logs are coordinator-local
+`bfm-logs/evidence/pr193-retry-admission.log` and
+`bfm-logs/evidence/main047af0d-retry-admission.log`; worker did not inspect them.
+This is not classified as parallel host load.
+
+Code ordering explains a race: the old fixture created a four-second missing
+window, stopped/restarted the daemon, wrote the file only after startup, then
+needed timer discovery and one-second settling before reaching Allocate. The
+periodic retry interval is two seconds after a discovery pass ends. Those phases
+can consume the window before the intended pause; admissible() then persists a
+block, so ready will never appear. The PAUSE selector is inherited by the retry
+child and the hook runs before directory creation; no hook change is needed.
+
+The fixture now arms the hook before creating the missing fact, after READY,
+and uses a thirty-second retry window, longer than the unchanged twenty-second
+rendezvous bound. It requires Allocate to arrive before the stored deadline,
+keeps the child paused until the actual recorded deadline passes, then releases
+and retains the original blocked/no-intent/no-allocation/source-preservation
+assertions. A stale pre-allocation timestamp would still wrongly admit, so the
+clock-read assertion is preserved. No runtime clock override or state edit is
+used. Deadline waits are bounded; the go file is released on unwind. Rendezvous
+failure prints safe status/state/condition, deadline and blocked fields. Normal
+execution now takes about thirty seconds rather than sleeping a fixed five.
+
+Worker checks for A: focused qualification scenario **1/1**, 34.29 seconds;
+production/qualification workspace all-test-target compile and Clippy passed;
+fmt, diff and both trace checks passed. This single run is not a recurrence-rate
+claim or a full native/SLES pack. Production's feature-disabled early return is
+not counted as coverage of this qualification-only scenario.
