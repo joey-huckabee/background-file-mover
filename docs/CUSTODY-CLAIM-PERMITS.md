@@ -9,7 +9,7 @@ claim now independently requires an exact active_source_reservations row for its
 job, file, source-root ID and canonical source-relative name, inside the existing
 immediate writer transaction, before inserting the claim intent. Preserved
 reservation facts alone are insufficient authority after a future quarantine
-releases its active permit. Failure returns SourceReserved, preserving the claim
+releases its active permit. Failure returns SourcePermitMissing, preserving the claim
 and reservation ledgers. This does not authorize any source filesystem effect.
 
 Existing exact claim-intent replay remains unchanged: completed handoffs release
@@ -41,3 +41,26 @@ Worker verification: store-lib **239 passed, 6 ignored**; workspace/all-test-tar
 compile and Clippy `-D warnings` passed in production and qualification modes.
 Fmt, diff and both trace checks passed. Ignored measurements are not passed;
 no native API/TLS/SLES or sustained-load result is claimed here.
+
+
+## Review correction: permanent missing-permit refusal
+
+SourcePermitMissing is distinct from admission's SourceReserved (another job's
+active path conflict). Its log code is store_source_permit_missing; producer
+claim_error maps it to HTTP 409 recording_blocked, retryable=false, with the job
+ID and source_paths_released=false. A unit control pins that response. Timer
+retry's claim error branch only logs the diagnostic; it neither requests daemon
+failure nor converts the error to admission success. Future timer opportunities
+remain governed by existing retry scheduling; this PR adds no permanent timer
+state or retry policy.
+
+Refusal controls compare retained_table_rows before/after. Both separate and
+fused receipt/attach routes propagate SourcePermitMissing and roll back their
+entire transaction; it is not a Cancelled/AdmissionFull savepoint outcome. Fused
+receipt writes therefore do not leak a committed receipt on this error. Positive
+previously committed receipts remain unchanged. Record activation stays OFF.
+
+Review rework worker checks: store-lib **240 passed, 6 ignored**; missing-permit
+HTTP control **1/1**; production/qualification workspace all-test-target compile
+and Clippy passed. Fmt, diff and both trace checks passed. Native reruns remain
+coordinator work; no stop-flake attribution or activation change is claimed.

@@ -81,6 +81,7 @@ pub enum StoreError {
     AllocationRecoveryRequired,
     Quarantined,
     SourceReserved,
+    SourcePermitMissing,
     SourceRootChanged,
     SourceEnrollmentRequired,
     DestinationEnrollmentRequired,
@@ -2234,7 +2235,7 @@ fn begin_claim_in(
             |r| r.get(0),
         )?;
         if !permitted {
-            return Err(StoreError::SourceReserved);
+            return Err(StoreError::SourcePermitMissing);
         }
         if let Some((_, bytes)) = limits {
             check_retained_bytes(tx, intent.source.size, bytes, false, 0)?;

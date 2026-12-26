@@ -1216,7 +1216,9 @@ fn claim_error(failure: mover_fs::ClaimError, id: i64) -> Response {
             error(409, "recording_cancelled", false, Some(id))
         }
         mover_fs::ClaimError::Store(
-            StoreError::AllocationRecoveryRequired | StoreError::Quarantined,
+            StoreError::AllocationRecoveryRequired
+            | StoreError::Quarantined
+            | StoreError::SourcePermitMissing,
         ) => error(409, "recording_blocked", false, Some(id)),
         mover_fs::ClaimError::Store(_) => error(503, "storage_unavailable", true, Some(id)),
         _ => error(409, "recording_blocked", false, Some(id)),
@@ -3414,6 +3416,19 @@ mod history_tests {
         assert_eq!(r.error, Some("job_quarantined"));
         assert!(!r.retryable);
         assert!(!r.source_paths_released);
+    }
+
+    #[test]
+    fn missing_source_permit_is_a_permanent_claim_refusal() {
+        let response = super::claim_error(
+            mover_fs::ClaimError::Store(mover_store::StoreError::SourcePermitMissing),
+            7,
+        );
+        assert_eq!(response.status, 409);
+        assert_eq!(response.error, Some("recording_blocked"));
+        assert_eq!(response.job_id.as_deref(), Some("7"));
+        assert!(!response.retryable);
+        assert!(!response.source_paths_released);
     }
 
     #[test]

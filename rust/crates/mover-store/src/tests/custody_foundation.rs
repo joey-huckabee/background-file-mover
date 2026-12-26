@@ -251,10 +251,18 @@ fn fresh_claim_requires_its_exact_active_permit_without_changing_preserved_facts
             Ok(())
         })
         .unwrap();
+        let before = s
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap();
         assert!(matches!(
             s.begin_claim(&intent),
-            Err(StoreError::SourceReserved)
+            Err(StoreError::SourcePermitMissing)
         ));
+        assert_eq!(
+            s.call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap(),
+            before
+        );
         s.call(|db| {
             let claims: i64 = db
                 .connection

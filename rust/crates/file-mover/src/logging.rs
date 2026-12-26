@@ -187,6 +187,9 @@ impl Detail {
                     ("store_allocation_recovery_required", None)
                 }
                 mover_store::StoreError::SourceReserved => ("store_source_reserved", None),
+                mover_store::StoreError::SourcePermitMissing => {
+                    ("store_source_permit_missing", None)
+                }
                 mover_store::StoreError::SourceRootChanged => ("store_source_root_changed", None),
                 mover_store::StoreError::SourceEnrollmentRequired => {
                     ("store_source_enrollment_required", None)

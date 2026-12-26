@@ -485,3 +485,9 @@ in for a released permit. Exact completed-claim replay remains valid without
 released permits. See CUSTODY-CLAIM-PERMITS.md. This closes only that writer
 prerequisite of item 1; accounting/object fences, typed records and accepted-marker
 restart remain incomplete. Activation OFF; no trace status or release gate closes.
+
+R04-5a permit review correction: missing own permit uses SourcePermitMissing,
+not admission SourceReserved; producer claim refusal is permanent 409
+recording_blocked with its own log code. Timer claim errors still only log.
+Whole retained-row and both receipt/attach rollback controls pin unchanged state.
+No activation, trace status or release-gate change.
