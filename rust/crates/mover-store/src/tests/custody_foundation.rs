@@ -292,3 +292,72 @@ fn completed_claim_replay_needs_no_released_active_permit() {
     }
     s.begin_claim(&intent_for(&job, 0, 7)).unwrap();
 }
+
+#[test]
+fn cross_job_claim_fences_block_objects_and_names_but_not_local_path_reuse() {
+    for resolved in [false, true] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        let old = s
+            .accept(&input("g", "old-object", "data"), &context())
+            .unwrap();
+        super::custody_facts::marker(&s, old.job_id, resolved);
+        s.call(|db| {
+            db.connection
+                .execute("DELETE FROM active_source_reservations", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let new = s
+            .accept(&input("g", "new-object", "data"), &context())
+            .unwrap();
+        let intent = intent_for(&new, 0, 7);
+        let scope = custody::claim_scope(&intent.root);
+        let private = format!(".file-mover/{}", intent.private_name);
+        s.call(move |db| {
+            db.connection.execute(
+                "INSERT INTO quarantine_claim_fences VALUES \
+                (1,?1,'object',0,'1','2',NULL,'opaque-test')",
+                [&scope],
+            )?;
+            db.connection.execute(
+                "INSERT INTO quarantine_claim_fences VALUES \
+                (1,?1,'private',1,NULL,NULL,?2,'opaque-test')",
+                params![scope, private],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let before = s
+            .call(|db| Ok(retained_table_rows(&db.connection)))
+            .unwrap();
+        assert!(matches!(
+            s.begin_claim(&intent),
+            Err(StoreError::SourceObjectFenced)
+        ));
+        let mut different = intent.clone();
+        different.source.inode = 999;
+        assert!(matches!(
+            s.begin_claim(&different),
+            Err(StoreError::SourceObjectFenced)
+        ));
+        assert_eq!(
+            s.call(|db| Ok(retained_table_rows(&db.connection)))
+                .unwrap(),
+            before
+        );
+        // Leave only the uncertain old identity: a different object at the same
+        // source pathname is permitted; original fact rows remain untouched.
+        s.call(|db| {
+            db.connection
+                .execute("DELETE FROM quarantine_claim_fences WHERE kind=1", [])?;
+            Ok(())
+        })
+        .unwrap();
+        s.begin_claim(&different).unwrap();
+        assert_eq!(
+            s.claim_intent(new.job_id, 0).unwrap(),
+            Some((different, false))
+        );
+    }
+}
