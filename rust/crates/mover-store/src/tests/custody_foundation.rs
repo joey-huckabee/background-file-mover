@@ -232,3 +232,55 @@ fn custody_migration_refuses_corrupt_predecessor_without_new_tables() {
         0
     );
 }
+
+#[test]
+fn fresh_claim_requires_its_exact_active_permit_without_changing_preserved_facts() {
+    for damage in [
+        "DELETE FROM active_source_reservations WHERE job_id=1 AND file_index=0",
+        "UPDATE active_source_reservations SET source_relative_path='other/data' \
+         WHERE job_id=1 AND file_index=0",
+    ] {
+        let f = Fixture::new();
+        let s = Store::open(f.db()).unwrap();
+        let job = s.accept(&input("g", "permit", "data"), &context()).unwrap();
+        let intent = intent_for(&job, 0, 7);
+        // Simulate release/damage through the owner only; no accepted markers
+        // or runtime command is activated by this synthetic fixture.
+        s.call(move |db| {
+            db.connection.execute_batch(damage)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(
+            s.begin_claim(&intent),
+            Err(StoreError::SourceReserved)
+        ));
+        s.call(|db| {
+            let claims: i64 = db
+                .connection
+                .query_row("SELECT count(*) FROM claims", [], |r| r.get(0))?;
+            let facts: i64 =
+                db.connection
+                    .query_row("SELECT count(*) FROM reservations", [], |r| r.get(0))?;
+            assert_eq!(claims, 0);
+            assert_eq!(facts, 2);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn completed_claim_replay_needs_no_released_active_permit() {
+    let f = Fixture::new();
+    let s = Store::open(f.db()).unwrap();
+    let job = s
+        .accept(&input("g", "completed-permit", "data"), &context())
+        .unwrap();
+    for index in 0..job.recording.submission().files().len() {
+        let intent = intent_for(&job, index, if index == 0 { 7 } else { u64::MAX });
+        s.begin_claim(&intent).unwrap();
+        s.finish_claim(&intent).unwrap();
+    }
+    s.begin_claim(&intent_for(&job, 0, 7)).unwrap();
+}
