@@ -5,6 +5,9 @@ Public certificate metadata is the only stdout JSON. Signing material stays in
 an automatically removed private temporary directory. Exported PKCS8 keys and
 its tar are private. Existing output names, including symlinks, always refuse.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from datetime import datetime, timezone
 import hashlib

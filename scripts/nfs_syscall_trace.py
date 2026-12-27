@@ -1,4 +1,7 @@
 """Bounded external fixture tracer; no service code or package dependency."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import ctypes,json,os,signal,struct,sys,time,traceback
 pid=int(sys.argv[1]);libc=ctypes.CDLL(None,use_errno=True)
 libc.ptrace.restype=ctypes.c_long

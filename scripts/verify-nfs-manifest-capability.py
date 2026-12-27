@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independently audit actual manifest discovery/withholding and SLES provenance."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import evidence_component
 import argparse
 import base64

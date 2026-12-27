@@ -2,6 +2,9 @@
 """Package an exact SLES-gated production release executable, without downloads."""
 from __future__ import annotations
 
+from gate_python_mode import require_assertions
+require_assertions()
+
 import argparse
 import gzip
 import hashlib

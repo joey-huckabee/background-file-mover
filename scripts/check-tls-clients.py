@@ -6,6 +6,9 @@ internal container network, two disposable containers, credentials and fixtures.
 The report never contains private keys or TLS session output. Existing reports
 refuse. Both retained debug/release profiles must pass; cleanup is mandatory.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

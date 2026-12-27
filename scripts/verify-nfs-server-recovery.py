@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independently audit native server-recovery capability, never mover recovery."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

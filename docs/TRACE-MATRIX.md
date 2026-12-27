@@ -567,3 +567,10 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: refuse optimized Python gate execution (2026-12-27)
+
+Shared explicit precondition protects 53 gate/verification entry scripts before
+imports/arguments/effects, including rmtree guards and copied standalone helpers.
+Portable Python 240/240; see PYTHON-GATE-MODE.md. No assertions are relaxed, no
+VM suite is run, and activation/release/trace statuses remain unchanged.

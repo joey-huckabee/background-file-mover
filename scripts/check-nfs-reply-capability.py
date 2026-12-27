@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Prove reply-loss fixture capability without executing any Rust binary."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from datetime import datetime, timezone
 import argparse
 import hashlib

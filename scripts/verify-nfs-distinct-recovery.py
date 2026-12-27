@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit retained actual mover/server-recovery proofs, exact builds and cleanup."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

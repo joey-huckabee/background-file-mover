@@ -1,4 +1,7 @@
 """Finite private-manager lifecycle matrices with exact gated SLES artifacts."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from datetime import datetime, timezone
 import hashlib

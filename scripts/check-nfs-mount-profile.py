@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Qualify NFS mount observations and optional supervised workers in owned SLES containers."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from datetime import datetime, timezone
 import base64
 import argparse

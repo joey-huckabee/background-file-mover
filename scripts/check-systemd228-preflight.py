@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Bounded private-container 228 preflight; never a lifecycle pass declaration."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from datetime import datetime, timezone
 import hashlib

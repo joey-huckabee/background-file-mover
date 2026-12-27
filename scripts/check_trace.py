@@ -4,6 +4,9 @@
 is mapped twice. `scripts/...` references (CI tests in other languages) are
 checked for existence only. Prints a summary. It checks references only; whether a test
 really demonstrates its row is a review question."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import pathlib
 import re
 import sys

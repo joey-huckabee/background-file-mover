@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Check recorded L2 decision assignments and approved backlog; never change requirements or dispositions."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from collections import Counter
 from pathlib import Path
 import re

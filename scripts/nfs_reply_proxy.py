@@ -1,4 +1,7 @@
 """Private disposable TCP observer; hold matched successful REMOVE or LINK replies."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import base64
 import zlib
 import hashlib

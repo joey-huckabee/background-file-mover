@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Summarize qualification DELIVERY_PHASE rows; never qualification by itself."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import collections
 import json

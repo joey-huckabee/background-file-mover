@@ -6,6 +6,9 @@ No build, pull, installation, host account change or operational state access.
 Only the created, network-disabled container is changed/removed. PASSED covers
 these finite local cases, never TLS, real NFS, systemd, or shipping lifecycle.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

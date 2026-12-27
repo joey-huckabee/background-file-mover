@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Read both Podman inventories after an owned lab and retain cleanup evidence."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from datetime import datetime, timezone
 import json

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Prove owned NFSD/container recovery capability; not a NAS/VM reboot test."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import base64
 import argparse
 from datetime import datetime, timezone

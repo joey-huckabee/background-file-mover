@@ -2,6 +2,9 @@
 """Build Rust with cargo-libc, audit every executable, and test in pinned SLES."""
 from __future__ import annotations
 
+from gate_python_mode import require_assertions
+require_assertions()
+
 from datetime import datetime, timezone
 import hashlib
 import argparse
@@ -307,6 +310,9 @@ def main() -> int:
         # Fresh disposable credentials never enter the source archive/binary/bundle.
         fixture_helper = ROOT / "scripts/tls_proof_fixture.py"
         report["tls_fixture_helper_sha256"] = hashlib.sha256(fixture_helper.read_bytes()).hexdigest()
+        mode_guard = ROOT / "scripts/gate_python_mode.py"
+        report["python_mode_guard_sha256"] = hashlib.sha256(mode_guard.read_bytes()).hexdigest()
+        run(["podman", "cp", str(mode_guard), f"{builder}:/tmp/gate_python_mode.py"])
         run(["podman", "cp", str(fixture_helper), f"{builder}:/tmp/tls_proof_fixture.py"])
         fixture_inventory = json.loads(run(execute + ["python3", "/tmp/tls_proof_fixture.py",
             "--output", "/tmp/tls-proof-der", "--archive", "/tmp/tls-proof.tar"], results / "tls-fixture.log"))
