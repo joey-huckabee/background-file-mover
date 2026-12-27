@@ -27,3 +27,9 @@ Worker checks: qualification startup routing scenario 1/1 (both injected errors,
 Clippy, fmt/diff and both trace checks passed. Production's feature-disabled
 return is not counted as scenario coverage. Full suites/SLES remain coordinator
 work; no accepted-marker startup or NAS qualification is claimed.
+
+Follow-up: fence reasons are distinct fixed strings: current claim attach
+admission refused for Ok(false) (capacity/cancellation/deadline admission),
+current claim attach source object fenced, and current claim attach source
+permit missing. This changes diagnostic context only, not the per-job/fatal
+routing, preservation rules or activation status.

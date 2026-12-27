@@ -635,8 +635,18 @@ fn reconcile_job(
         let outcome = recovered_claim_attach(store, &records);
         match outcome {
             Ok(true) => (),
-            Ok(false) | Err(StoreError::SourceObjectFenced | StoreError::SourcePermitMissing) => {
+            Ok(false) => {
                 return fence(store, &records, "current claim attach admission refused");
+            }
+            Err(StoreError::SourceObjectFenced) => {
+                return fence(store, &records, "current claim attach source object fenced");
+            }
+            Err(StoreError::SourcePermitMissing) => {
+                return fence(
+                    store,
+                    &records,
+                    "current claim attach source permit missing",
+                );
             }
             Err(error) => return Err(error.into()),
         }

@@ -567,3 +567,10 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: listener-reselection and attach diagnostic nits (2026-12-27)
+
+Old-port ownership by a live file-mover now refuses port reselection; successful
+reselection emits a fixed numeric attempt notice. Startup attach reasons separate
+ordinary admission from object-fence and missing-permit refusals. No trace,
+release or activation status changes.

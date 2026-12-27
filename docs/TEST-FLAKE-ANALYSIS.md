@@ -1213,3 +1213,26 @@ accept-policy controls 3/3. Production/qualification workspace all-test-target
 compile and Clippy, fmt/diff and both trace checks passed. Generated disposable
 credentials were used locally; these are supplemental, not SLES gate reports or
 attribution of the historical stop failure. Activation stays OFF.
+
+## 2026-12-27: do not reselect over a surviving mover listener
+
+Before a permitted EADDRINUSE retry, inspect the old port's LISTEN socket inodes
+in the current network namespace and compare descriptors of live processes named
+file-mover (including truncated file-mover-* build names). If any owns that old
+listener, refuse rather than masking a surviving-service bug. Unknown/read-denied
+ownership also refuses; vanished proc entries (ENOENT/ESRCH) are ignored. No process
+is signalled by this inspection and no unrelated path/socket data is printed.
+After an allowed reselection, direct non-panicking stderr writes emit exactly
+`file-mover-test: port_reselected attempts=N`, with no address or payload.
+
+Controls cover an unrelated held port with successful reselection and an actual
+file-mover process owning its listener before shutdown. A disposable executable
+copy gives that control the real comm name even when the gate artifact is named
+debug/release. Existing fixed-port/diagnosed-fixture restrictions and retry bounds
+remain unchanged. Activation stays OFF.
+
+Nits worker checks: two port controls (including real live-mover collision refusal)
+and the existing stop-report auxiliary control passed, plus the startup-refusal
+scenario covering both reason strings. Both-mode workspace/all-test-target compile
+and Clippy, fmt/diff and trace checks passed. Full native/SLES reruns remain
+coordinator evidence; no historical stop/collision attribution is claimed.
