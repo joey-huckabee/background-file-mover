@@ -2353,3 +2353,41 @@ controller/exporter or manager evidence. Restarts are stop-then-start, and the
 existing Child::kill calls are cleanup, not crash-fault coverage.
 No adapter code or new tool/dependency is introduced by this design; the full-suite
 gap stays open and #146's subset observations are not relabelled.
+
+## Shared-kernel safeguards for every suite (2026-12-27)
+
+All manager suite containers, including non-notify and NFS matrices, bind
+/proc/sys read-only. The private 228 preflight applies the same mount to every
+created container, including its boot probe. The NFS network replacement now
+updates the network argument by value; it cannot overwrite the read-only mount.
+The 252 and both 228 image definitions mask systemd-sysctl.service and
+systemd-modules-load.service, matching the existing modern image masks. Both
+entry points verify the masks in the selected image before a manager boot;
+stale unmasked images refuse and must be rebuilt. These are fixture-only masks,
+not host unit changes. No VM suite was executed by the worker for this change.
+
+The report records kernel_settings.before/after and verified_unchanged. Fixed
+read-only VM transport queries capture the same boot ID and raw bytes for 18
+settings: core_pattern, core_pipe_limit, core_uses_pid, printk, sysrq, panic,
+panic_on_oops, randomize_va_space, suid_dumpable, protected_hardlinks,
+protected_symlinks, overcommit_memory, swappiness, max_map_count, dirty_ratio,
+dirty_background_ratio, ip_forward and somaxconn. See
+[scripts/systemd_kernel_settings.py](../scripts/systemd_kernel_settings.py).
+Capture precedes any manager boot; the final comparison follows teardown, even
+when a case fails. Missing/unreadable/malformed values, changed boot ID or any
+changed setting fail closed. The harness never writes/restores a sysctl, including
+after a mismatch. Concurrent external changes can fail this invariant; a mismatch
+does not by itself attribute the writer. Raw bytes are retained as hexadecimal.
+
+The preflight now exposes --vm-read auto|wsl|ssh and --vm-systemd-pid (default 1),
+using the same fixed read-only transport as the matrix. No arbitrary shell or
+sysctl-write query is added to that transport. Driver hashes include the shared
+snapshot policy. Rust gate inputs are unchanged; new image IDs/manager runs need
+coordinator evidence. The portable systemd Python tests passed 106/106, including
+five new mocked/source controls; this is not a VM/SLES/manager qualification run.
+
+This is defense against ordinary fixture boot helpers, not a sandbox claim:
+privileged manager containers and a shared WSL2 kernel remain the lab model.
+Snapshots cover the named settings, not every possible kernel knob. Host/NAS
+operation and activation remain unauthorized/OFF; release and coverage gaps stay
+open. No sysctl change is an accepted test prerequisite or cleanup action.

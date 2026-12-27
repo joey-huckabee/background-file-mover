@@ -10,6 +10,7 @@ import tarfile
 import time
 import traceback
 import uuid
+from systemd_kernel_settings import READ_ONLY_PROC_SYS, MASK_CHECK, snapshot as kernel_snapshot, compare as compare_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'scripts/rust-platform.json').read_text(encoding='utf-8'))
@@ -19,6 +20,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('gate', type=Path)
     parser.add_argument('--qualification-gate', type=Path, required=True)
+    parser.add_argument('--vm-read', choices=['auto','wsl','ssh'], default='auto')
+    parser.add_argument('--vm-systemd-pid', type=int, default=1)
     parser.add_argument('--connection', default='podman-machine-default-root')
     args = parser.parse_args()
     gates = [args.gate.resolve(), args.qualification_gate.resolve()]
@@ -64,19 +67,30 @@ def main():
         return run(['exec', client, '/bin/sh', '-eu', '-c', script], check)
 
     def create(arguments):
+        if READ_ONLY_PROC_SYS not in arguments:
+            arguments = [READ_ONLY_PROC_SYS, *arguments]
         client = run(['create', *arguments]).stdout.strip()
         containers.append(client)
         run(['start', client])
         return client
 
+    def vm_read(arguments):
+        from systemd_core import vm_read_command
+        command = vm_read_command(arguments, args.vm_read, systemd_pid=args.vm_systemd_pid)
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace', timeout=30)
+
     try:
-        drivers = ['check-systemd228-preflight.py', 'systemd/Containerfile.228',
+        record['kernel_settings'] = {'before': kernel_snapshot(vm_read), 'verified_unchanged': False}
+        drivers = ['check-systemd228-preflight.py', 'systemd_kernel_settings.py', 'systemd_core.py', 'systemd/Containerfile.228',
                    'systemd/file-mover-228.service.in', 'systemd/file-mover.service.in']
         record['driver_sha256'] = {name: hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
                                   for name in drivers}
         image = 'localhost/background-file-mover-systemd228'
         record['image'] = json.loads(run(['image', 'inspect', image]).stdout)[0]
         client = create(['--network=none', '--cap-drop=all', '--cap-add=SYS_CHROOT', '--cgroupns=private', image, '/bin/sleep', 'infinity'])
+        execute(client, MASK_CHECK)
+        record['kernel_boot_helpers_masked'] = True
         record['manager_version'] = execute(client, '/usr/lib/systemd/systemd --version').stdout
         assert record['manager_version'].startswith('systemd 228\n')
         record['manager_os'] = execute(client, 'cat /etc/os-release').stdout
@@ -134,7 +148,7 @@ def main():
             else:
                 assert 'Unit.StartLimitIntervalSec' in unsupported, unsupported
             record['unit_checks'].append(dict(kind=kind, text=text, unsupported_directives=unsupported, **reply(result)))
-        record['boot_arguments'] = ['--systemd=always', '--cgroupns=private', '--privileged', '--network=none']
+        record['boot_arguments'] = [READ_ONLY_PROC_SYS, '--systemd=always', '--cgroupns=private', '--privileged', '--network=none']
         boot = create([*record['boot_arguments'], image])
         record['boot_container'] = boot
         probes = []
@@ -168,6 +182,13 @@ def main():
                     record['cleanup_errors'].append(result.stderr)
             except Exception as error:
                 record['cleanup_errors'].append(str(error))
+        if 'kernel_settings' in record:
+            try:
+                record['kernel_settings']['after'] = kernel_snapshot(vm_read)
+                compare_kernel(record['kernel_settings']['before'], record['kernel_settings']['after'])
+                record['kernel_settings']['verified_unchanged'] = True
+            except Exception as error:
+                record['cleanup_errors'].append('kernel settings verification failed: ' + str(error))
         if record['cleanup_errors']:
             record['status'] = 'FAILED'
         (output / 'report.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
