@@ -530,6 +530,15 @@ rendezvous and custody assertions remain; status evidence is added on failure.
 See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
 activation changes. R04-5a B/C remain separate chunks.
 
+## R17: R04-5a birth-time claim identity (2026-12-27)
+
+The 2026-12-26 inode-reuse decision adds optional statx birth time to versioned
+claim identities and nullable object-fence metadata in pre-freeze schema 20.
+Known differing timestamps disambiguate reuse; unavailable evidence falls back
+to dev/inode fencing. Private-name fences remain. Lab-NAS BTIME qualification is
+added to R04-5b; accounting/typed validation/restart and activation remain open.
+No trace status, release gate or NFS proof closes.
+
 ## R17: reselectable API fixture port ownership (2026-12-27)
 
 Initial undiagnosed and explicit destination crash-cell starts may reselect on
@@ -552,3 +561,9 @@ Admin/producer into_std and clone results now use existing accept classification
 rate-limited warning and backoff. Qualification one-shot EMFILE controls prove
 later connections and operator health remain served; no stop-flake attribution
 or release/trace status closure is claimed. Activation remains OFF.
+
+#195 review correction: birth-time trust requires same-FD fstatfs allowlisting
+(ext4/xfs/btrfs/tmpfs), not merely STATX_BTIME support. NFS and unknown types
+remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
+and a separate decision. Four strict v1 NFS script checks remain unchanged.
+No status, qualification proof or activation change.

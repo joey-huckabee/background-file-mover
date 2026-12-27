@@ -42,6 +42,7 @@ fn source_ownership_preparation_survives_restart_and_activation_is_exact() {
             .is_err()
     );
     let object = ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode: 2,
         uid: 1000,
@@ -1102,6 +1103,7 @@ fn schema_two_refuses_unsupported_state() {
 
 fn intent_for(job: &Accepted, index: usize, size: u64) -> ClaimIntent {
     let identity = ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode: 2,
         uid: 1000,

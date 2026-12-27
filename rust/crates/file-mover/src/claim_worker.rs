@@ -366,7 +366,8 @@ pub(crate) fn same_observation(
     a: &mover_core::ObjectIdentity,
     b: &mover_core::ObjectIdentity,
 ) -> bool {
-    a.device == b.device
+    a.same_object_observation(b)
+        && a.device == b.device
         && a.inode == b.inode
         && a.uid == b.uid
         && a.size == b.size

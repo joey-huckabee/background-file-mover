@@ -18,6 +18,7 @@ fn setup() -> (
         .accept(&input("g", "journal", "data"), &context())
         .unwrap();
     let identity = |inode| ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode,
         uid: 1000,
@@ -974,7 +975,8 @@ fn cross_job_object_fence_refuses_before_allocation_prepare() {
     store
         .call(move |db| {
             db.connection.execute(
-                "INSERT INTO quarantine_claim_fences VALUES \
+                "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,private_name,record) VALUES \
             (?1,?2,'object',0,'1','13',NULL,'opaque-test')",
                 params![old.job_id, scope],
             )?;

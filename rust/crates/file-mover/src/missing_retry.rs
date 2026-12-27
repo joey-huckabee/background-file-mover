@@ -622,6 +622,7 @@ mod tests {
     #[test]
     fn settling_counts_from_the_reply_to_the_next_observation_start() {
         let id = |size| ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode: 2,
             uid: 3,

@@ -20,6 +20,7 @@ fn problem_start(store: &Store, id: i64) -> i64 {
 }
 fn object(inode: u64) -> ObjectIdentity {
     ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode,
         uid: 1000,

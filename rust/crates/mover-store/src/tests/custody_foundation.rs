@@ -178,7 +178,8 @@ fn custody_foundation_refuses_future_facts_or_consumed_sequence_before_writes() 
         "INSERT INTO custody_resolution_members VALUES(1,0,'allocation:1',1,'future')",
         "INSERT INTO job_quarantines VALUES(1,1,0,NULL,'future')",
         "INSERT INTO quarantine_work_cancellations VALUES(1,1,'future')",
-        "INSERT INTO quarantine_claim_fences VALUES(1,'scope','inode:1',0,'1','1',NULL,'future')",
+        "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,private_name,record) VALUES(1,'scope','inode:1',0,'1','1',NULL,'future')",
         "INSERT INTO source_path_releases \
          VALUES(1,1,'scope','current/data',0,'allocation:1',printf('%064d',1),'future')",
     ] {
@@ -316,12 +317,14 @@ fn cross_job_claim_fences_block_objects_and_names_but_not_local_path_reuse() {
         let private = format!(".file-mover/{}", intent.private_name);
         s.call(move |db| {
             db.connection.execute(
-                "INSERT INTO quarantine_claim_fences VALUES \
+                "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,private_name,record) VALUES \
                 (1,?1,'object',0,'1','2',NULL,'opaque-test')",
                 [&scope],
             )?;
             db.connection.execute(
-                "INSERT INTO quarantine_claim_fences VALUES \
+                "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,private_name,record) VALUES \
                 (1,?1,'private',1,NULL,NULL,?2,'opaque-test')",
                 params![scope, private],
             )?;
@@ -360,4 +363,60 @@ fn cross_job_claim_fences_block_objects_and_names_but_not_local_path_reuse() {
             Some((different, false))
         );
     }
+}
+
+#[test]
+fn birth_time_fence_distinguishes_reuse_and_falls_back_without_evidence() {
+    let f = Fixture::new();
+    let s = Store::open(f.db()).unwrap();
+    let job = s
+        .accept(&input("g", "birth-fence", "data"), &context())
+        .unwrap();
+    super::custody_facts::marker(&s, job.job_id, false);
+    let intent = intent_for(&job, 0, 7);
+    let scope = custody::claim_scope(&intent.root);
+    s.call(move |db| {
+        db.connection.execute(
+            "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,record,birth_time) \
+            VALUES(1,?1,'object',0,'1','2','opaque-test','100:123')",
+            [&scope],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    for (birth, blocked) in [
+        (Some((100, 123)), true),
+        (Some((101, 123)), false),
+        (None, true),
+    ] {
+        let mut source = intent.source.clone();
+        source.birth_time = birth;
+        let root = intent.root.clone();
+        let result = s.call(move |db| {
+            custody::require_claim_object(&db.connection, &root, &source, ".file-mover/different")
+        });
+        if blocked {
+            assert!(matches!(result, Err(StoreError::SourceObjectFenced)));
+        } else {
+            result.unwrap();
+        }
+    }
+    s.call(|db| {
+        db.connection
+            .execute("UPDATE quarantine_claim_fences SET birth_time=NULL", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let mut source = intent.source.clone();
+    source.birth_time = Some((101, 123));
+    assert!(matches!(
+        s.call(move |db| custody::require_claim_object(
+            &db.connection,
+            &intent.root,
+            &source,
+            ".file-mover/different"
+        )),
+        Err(StoreError::SourceObjectFenced)
+    ));
 }

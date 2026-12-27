@@ -9,7 +9,9 @@ pub(super) struct Relocated {
 fn exact(fd: &OwnedFd, expected: &ObjectIdentity, links: u64) -> Result<()> {
     let mut observation = expected.clone();
     observation.links = links;
-    if source_with_links(fd, links)? != observation {
+    let mut actual = source_with_links(fd, links)?;
+    actual.birth_time = claim_birth_time(fd);
+    if !actual.same_object_observation(&observation) {
         return Err(ClaimError::Blocked("relocation object changed"));
     }
     Ok(())

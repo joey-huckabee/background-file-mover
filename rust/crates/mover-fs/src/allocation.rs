@@ -586,6 +586,7 @@ mod tests {
     }
     fn record() -> AllocationRecord {
         let object = ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode: 2,
             uid: 1000,

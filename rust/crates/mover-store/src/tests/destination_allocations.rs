@@ -9,6 +9,7 @@ fn checkpoint(_: &'static str) -> std::io::Result<()> {
 }
 fn object(inode: u64) -> ObjectIdentity {
     ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode,
         uid: 1000,

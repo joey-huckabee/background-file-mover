@@ -738,3 +738,17 @@ of D05, not an implicit authority to rewrite a stored binding.
 
 These are **release D01–D05**, not similarly numbered trace decisions. Preserve
 R04-6 and R03/R05/R07 dependencies and the standing production/release gates.
+
+### R04-5b qualification addition: source birth time (2026-12-26 decision)
+
+1. On the exact lab mount/export/version/options, record whether statx reports
+   BTIME and whether the claim records v1 or v2. With the present filesystem
+   allowlist, **NFS must record v1/None even when BTIME is returned**.
+2. NFS birth-time trust requires proof that time_create cannot be changed by a
+   client or copy tool under the target protocol/server/mount policy. This is
+   out of scope now and requires a separate user decision; support alone is not
+   proof of immutability. Coordinator decision: do not trust NFS btime.
+3. Missing/untrusted evidence preserves the dev/inode-only fence. Prove fallback
+   blocks the same inode, with pathname reuse and all other custody checks
+   unchanged. No timestamp replaces absence/settlement proof or authorizes a
+   path release. No operational NFS enablement is claimed.

@@ -541,6 +541,7 @@ mod tests {
     }
     pub(super) fn record() -> AllocationRecord {
         let id = |inode| ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode,
             uid: 1000,

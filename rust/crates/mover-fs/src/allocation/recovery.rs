@@ -211,7 +211,11 @@ fn claim_source(record: &AllocationRecord) -> AllocationResult<()> {
                 .ok_or("claim source name missing")?,
             None,
         )?;
-        if Some(&observed.intent.source) != o.source.as_ref() {
+        if !o
+            .source
+            .as_ref()
+            .is_some_and(|expected| expected.same_object_observation(&observed.intent.source))
+        {
             return Err("original source changed during allocation recovery".into());
         }
     }
