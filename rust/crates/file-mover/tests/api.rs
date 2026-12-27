@@ -2638,12 +2638,58 @@ fn assert_producer_error(reply: &Value) {
         assert!(reply["recording_id"].is_null());
     }
 }
+// Match a listening socket inode to this exact child, never another fixture's
+// health response. Linux /proc is already required by the API custody fixtures.
+fn fixture_owns_listener(pid: u32, address: SocketAddr) -> bool {
+    let Ok(tcp) = std::fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
+        return false;
+    };
+    let listener = tcp.lines().skip(1).find_map(|line| {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 10 || fields[3] != "0A" {
+            return None;
+        }
+        let (ip, port) = fields[1].split_once(':')?;
+        (ip == "0100007F" && u16::from_str_radix(port, 16).ok() == Some(address.port()))
+            .then(|| format!("socket:[{}]", fields[9]))
+    });
+    let Some(listener) = listener else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read_link(entry.path())
+            .is_ok_and(|path| path.as_os_str() == std::ffi::OsStr::new(&listener))
+    })
+}
+#[test]
+fn fixture_port_collision_reselects_without_accepting_foreign_health() {
+    let mut f = Fixture::uninitialized(300);
+    let initialized = initialize_source(&f.root.join("config.json"));
+    assert!(initialized.status.success());
+    let foreign = TcpListener::bind(f.address).unwrap();
+    assert!(fixture_owns_listener(std::process::id(), f.address));
+    let old = f.address;
+    f.allow_port_retry = true;
+    f.start();
+    assert_ne!(f.address, old);
+    assert!(!fixture_owns_listener(f.child.as_ref().unwrap().id(), old));
+    assert!(fixture_owns_listener(
+        f.child.as_ref().unwrap().id(),
+        f.address
+    ));
+    assert_eq!(foreign.local_addr().unwrap(), old);
+    f.stop();
+}
 struct Fixture {
     root: PathBuf,
     address: SocketAddr,
     child: Option<Child>,
     destinations: RefCell<BTreeMap<String, String>>,
     diagnostics: Option<std::sync::Arc<load_diagnostics::Diagnostics>>,
+    allow_port_retry: bool,
 }
 impl Fixture {
     fn new(window: u32) -> Self {
@@ -2658,7 +2704,9 @@ impl Fixture {
             maximum_job.map(|maximum| load_diagnostics::Diagnostics::new(f.address, maximum));
         let initialized = initialize_source(&f.root.join("config.json"));
         assert!(initialized.status.success(), "{initialized:?}");
+        f.allow_port_retry = f.diagnostics.is_none();
         f.start();
+        f.allow_port_retry = false;
         f
     }
     fn uninitialized(window: u32) -> Self {
@@ -2700,6 +2748,7 @@ impl Fixture {
             child: None,
             destinations: RefCell::new(BTreeMap::new()),
             diagnostics: None,
+            allow_port_retry: false,
         }
     }
     fn start(&mut self) {
@@ -2744,56 +2793,87 @@ impl Fixture {
     }
     fn start_command(&mut self, mut command: Command) {
         self.retire_test_epoch();
-        let stderr = self
-            .diagnostics
-            .as_ref()
-            .map_or_else(Stdio::piped, |d| d.stderr());
-        self.child = Some(
-            command
-                .arg(self.root.join("config.json"))
-                .stdout(Stdio::null())
-                .stderr(stderr)
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Ok(mut stream) =
-                TcpStream::connect_timeout(&self.address, Duration::from_millis(100))
-            {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .unwrap();
-                stream
-                    .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                    .unwrap();
-                let mut response = String::new();
-                if stream.read_to_string(&mut response).is_ok()
-                    && response.starts_with("HTTP/1.1 200 ")
+        command.arg(self.root.join("config.json"));
+        let mut attempts = 0;
+        'spawn: loop {
+            attempts += 1;
+            let stderr = self
+                .diagnostics
+                .as_ref()
+                .map_or_else(Stdio::piped, |d| d.stderr());
+            self.child = Some(
+                command
+                    .stdout(Stdio::null())
+                    .stderr(stderr)
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if (!self.allow_port_retry
+                    || fixture_owns_listener(self.child.as_ref().unwrap().id(), self.address))
+                    && let Ok(mut stream) =
+                        TcpStream::connect_timeout(&self.address, Duration::from_millis(100))
                 {
-                    return;
-                }
-            }
-            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
-                let stderr = if let Some(diagnostics) = &self.diagnostics {
-                    diagnostics.finish();
-                    diagnostics.captured_text()
-                } else {
-                    let mut stderr = String::new();
-                    self.child
-                        .as_mut()
-                        .unwrap()
-                        .stderr
-                        .take()
-                        .unwrap()
-                        .read_to_string(&mut stderr)
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(1)))
                         .unwrap();
-                    stderr
-                };
-                panic!("startup {status}: {stderr}");
+                    stream
+                        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .unwrap();
+                    let mut response = String::new();
+                    if stream.read_to_string(&mut response).is_ok()
+                        && response.starts_with("HTTP/1.1 200 ")
+                    {
+                        return;
+                    }
+                }
+                if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                    let stderr = if let Some(diagnostics) = &self.diagnostics {
+                        diagnostics.finish();
+                        diagnostics.captured_text()
+                    } else {
+                        let mut stderr = String::new();
+                        self.child
+                            .as_mut()
+                            .unwrap()
+                            .stderr
+                            .take()
+                            .unwrap()
+                            .read_to_string(&mut stderr)
+                            .unwrap();
+                        stderr
+                    };
+                    if self.allow_port_retry
+                        && self.diagnostics.is_none()
+                        && attempts < 8
+                        && status.code() == Some(1)
+                        && stderr
+                            .lines()
+                            .any(|line| line == "file-mover: Address already in use (os error 98)")
+                    {
+                        let path = self.root.join("config.json");
+                        let mut config: Value =
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        // This narrow retry is for the plain loopback fixture only.
+                        if config.get("native_ingress").is_none_or(Value::is_null)
+                            && config.get("admin_ingress").is_none_or(Value::is_null)
+                        {
+                            self.child.take(); // Already reaped; no resource teardown or state edit.
+                            self.address = TcpListener::bind("127.0.0.1:0")
+                                .unwrap()
+                                .local_addr()
+                                .unwrap();
+                            config["bind"] = json!(self.address.to_string());
+                            std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+                            continue 'spawn;
+                        }
+                    }
+                    panic!("startup {status}: {stderr}");
+                }
+                assert!(Instant::now() < deadline, "startup timeout");
+                std::thread::sleep(Duration::from_millis(20));
             }
-            assert!(Instant::now() < deadline, "startup timeout");
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
     #[track_caller]

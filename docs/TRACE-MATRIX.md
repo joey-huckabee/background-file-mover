@@ -529,3 +529,11 @@ waits across its recorded deadline inside Allocate. Existing twenty-second
 rendezvous and custody assertions remain; status evidence is added on failure.
 See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
 activation changes. R04-5a B/C remain separate chunks.
+
+## R17: reselectable API fixture port ownership (2026-12-27)
+
+Initial undiagnosed and explicit destination crash-cell starts may reselect on
+an exact exited-child EADDRINUSE error, bounded to eight attempts. Own-PID socket
+inode checks prevent foreign health attribution. Other errors and fixed-port
+fixtures remain strict. See TEST-FLAKE-ANALYSIS.md. No trace status, production
+socket/stop policy or activation changes.
