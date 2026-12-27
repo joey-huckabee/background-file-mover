@@ -10,6 +10,7 @@ import tarfile
 import time
 import traceback
 import uuid
+from systemd_kernel_settings import READ_ONLY_PROC_SYS, MASK_CHECK, snapshot as kernel_snapshot, compare as compare_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'scripts/rust-platform.json').read_text())
@@ -501,8 +502,9 @@ def main():
 
     try:
         warm_up_connection(args.connection, record)
+        record['kernel_settings'] = {'before': kernel_snapshot(vm_read), 'verified_unchanged': False}
         record['driver_sha256'] = {name: hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
-                                  for name in ['check-systemd-boundaries.py', 'systemd_runtime.py', 'nfs_runtime.py',
+                                  for name in ['check-systemd-boundaries.py', 'systemd_kernel_settings.py', 'systemd_core.py', 'systemd_runtime.py', 'nfs_runtime.py',
                                                'nfs_binding.py', 'nfs_both.py', 'nfs_bootstrap_state.py',
                                                'systemd/Containerfile', 'systemd/file-mover.service.in']}
         if legacy:
@@ -525,6 +527,9 @@ def main():
         record['image'] = json.loads(raw(['image', 'inspect', image]).stdout)[0]
         # All executions use the immutable local image ID, never the mutable tag.
         image = record['image']['Id']
+        raw(['run', '--rm', '--systemd=false', '--network=none', '--cap-drop=all',
+             READ_ONLY_PROC_SYS, image, '/bin/sh', '-eu', '-c', MASK_CHECK])
+        record['kernel_boot_helpers_masked'] = True
         if args.manager == 'modern':
             pin = 'quay.io/fedora/fedora@sha256:b2c3801cd30486a10b95a6cc8e1de0d4b5f41d0bca5527569ddc76638551f838'
             assert record['image']['Config']['Labels']['file-mover.manager-base'] == pin
@@ -575,15 +580,14 @@ def main():
             if 'name=systemd' in before.stdout:
                 raise RuntimeError('Refusing existing legacy hierarchy before creating a fixture')
         record['container_arguments'] = ['--systemd=always', '--cgroupns=' + ('host' if legacy else 'private'), '--privileged', '--network=none']
-        if args.suite == 'notify':
-            # No new host sysctl boundary: prevent normal manager boot helpers
-            # from changing VM-global values (not namespaced, e.g. core_pattern).
-            record['container_arguments'].append('--mount=type=bind,source=/proc/sys,destination=/proc/sys,readonly')
+        # Every suite boots against the same read-only kernel boundary.
+        record['container_arguments'].append(READ_ONLY_PROC_SYS)
         if args.nfs:
             from systemd_nfs import Lab
             lab = Lab(raw, record)
             lab.create()
-            record['container_arguments'][-1] = '--network=' + lab.network
+            record['container_arguments'] = [('--network=' + lab.network) if a == '--network=none' else a
+                                             for a in record['container_arguments']]
         owner = uuid.uuid4().hex if legacy else None
         if legacy:
             record['cgroup_owner_nonce'] = owner
@@ -748,6 +752,13 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill(); process.wait(timeout=5)
             log.close()
+        if 'kernel_settings' in record:
+            try:
+                record['kernel_settings']['after'] = kernel_snapshot(vm_read)
+                compare_kernel(record['kernel_settings']['before'], record['kernel_settings']['after'])
+                record['kernel_settings']['verified_unchanged'] = True
+            except Exception as error:
+                record['cleanup_errors'].append('kernel settings verification failed: ' + str(error))
         if record['cleanup_errors']:
             record['status'] = 'FAILED'
         (output / 'report.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')

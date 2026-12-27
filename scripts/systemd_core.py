@@ -21,6 +21,7 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
     changes. SSH remains available for clients whose VM is not a WSL distro.
     """
     arguments = list(arguments)
+    from systemd_kernel_settings import SETTINGS
     fixed = (['od', '-An', '-v', '-tx1', '/proc/sys/kernel/core_pattern'],
              ['cat', '/proc/sys/kernel/random/boot_id'], ['uname', '-r'], ['date', '+%s'],
              ['systemctl', 'is-active', 'systemd-journald.service'],
@@ -58,7 +59,7 @@ def vm_read_command(arguments, transport='auto', platform=None, systemd_pid=None
         and re.fullmatch(r'--since=@[0-9]+', arguments[2]) and re.fullmatch(r'--until=@[0-9]+', arguments[3])
         and arguments[4:7] == ['--output=json', '--output-fields='+KERNEL_FIELDS, '_TRANSPORT=kernel']
         and re.fullmatch(r'_BOOT_ID=[0-9a-f]{32}', arguments[7]) and arguments[8] == '--grep='+KERNEL_GREP)
-    if arguments not in fixed and not (coredump or bounded_info or bounded_list or retirement_list or retirement_journal or public_records or proc_read or kernel_records or special):
+    if arguments not in fixed and arguments not in [["od", "-An", "-v", "-tx1", path] for path in SETTINGS] and not (coredump or bounded_info or bounded_list or retirement_list or retirement_journal or public_records or proc_read or kernel_records or special):
         raise ValueError('VM query is outside the fixed read-only lab commands')
     platform = os.name if platform is None else platform
     if transport == 'auto':

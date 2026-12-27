@@ -567,3 +567,10 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: shared-kernel harness safeguards (2026-12-27)
+
+Every manager suite and 228 preflight uses read-only /proc/sys and verified boot
+helper masks. Before/after boot/18-setting byte snapshots fail on unknown/change,
+without sysctl restoration. Portable systemd tests 106/106; no VM suite run.
+See SYSTEMD-LIFECYCLE-LAB.md. No trace, activation or release status closes.

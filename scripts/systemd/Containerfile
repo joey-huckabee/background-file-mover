@@ -5,5 +5,7 @@ ENV container=podman
 RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus util-linux procps && apt-get clean
 COPY --from=sles / /sles/
 RUN useradd -u 1000 -m mover && mkdir -p /sles/proc /sles/dev /sles/sys /sles/run /sles/tmp/local && chmod 1777 /sles/tmp && chown 1000:1000 /sles/tmp/local && chmod 700 /sles/tmp/local
+# Never run kernel-setting/module boot helpers in disposable manager fixtures.
+RUN mkdir -p /etc/systemd/system && ln -sf /dev/null /etc/systemd/system/systemd-sysctl.service && ln -sf /dev/null /etc/systemd/system/systemd-modules-load.service
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
