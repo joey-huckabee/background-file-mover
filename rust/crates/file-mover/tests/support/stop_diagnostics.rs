@@ -526,6 +526,7 @@ pub(super) fn failure(
     status: ExitStatus,
     diagnostics: Option<&Diagnostics>,
     root: Option<&Path>,
+    capture: Option<&super::stderr_capture::Capture>,
 ) -> String {
     let (bytes, source) = if let Some(diagnostics) = diagnostics {
         diagnostics.finish();
@@ -533,6 +534,9 @@ pub(super) fn failure(
             diagnostics.captured_text().into_bytes(),
             "bounded_diagnostic_capture",
         )
+    } else if let Some(capture) = capture {
+        capture.finish();
+        (capture.bytes(), "bounded_background_capture")
     } else if let Some(stderr) = child.stderr.take() {
         // Linux O_NONBLOCK on both supported x86_64/aarch64 ABIs. Reopen
         // our held pipe FD through /proc with independent file flags, using
@@ -549,6 +553,7 @@ pub(super) fn failure(
     } else {
         (Vec::new(), "stderr_already_consumed")
     };
+    let capture_summary = capture.map(|capture| capture.summary()).unwrap_or_default();
     let raw = root.map_or("disabled", |root| {
         let directory = std::env::var_os("FILE_MOVER_TEST_RAW_STDERR_DIR");
         let ci = std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
@@ -560,7 +565,7 @@ pub(super) fn failure(
     });
     format!(
         "signal stop failed: pid={} requested={requested} status={status} code={:?} \
-         signal={:?} core_dumped={} service_alive=false stderr_source={source} \
+         signal={:?} core_dumped={} service_alive=false stderr_source={source} {capture_summary} \
          raw_stderr_capture={raw} stderr_tail_sanitized={}",
         child.id(),
         status.code(),
@@ -610,7 +615,7 @@ fn signal_stop_report_includes_observed_code_and_sanitized_pipe_tail() {
         .spawn()
         .unwrap();
     let status = child.wait().unwrap();
-    let report = failure(&mut child, "-TERM", status, None, None);
+    let report = failure(&mut child, "-TERM", status, None, None, None);
     assert!(report.contains("requested=-TERM"));
     assert!(report.contains("code=Some(1)") && report.contains("signal=None"));
     assert!(report.contains("stderr_source=eof"));
@@ -747,4 +752,26 @@ fn real_slow_stop_formatters_are_accepted_by_the_replay_parser() {
         crate::isolation::slow_stop::valid(&line),
         "formatter/parser drift"
     );
+}
+
+#[test]
+fn failed_stop_uses_background_tail_with_metadata_and_no_private_echo() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            concat!(
+                "printf 'file-mover: service failure: delivery_retry_persist_failed; ",
+                "CANARY /private/credential' >&2; exit 1"
+            ),
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let capture = super::stderr_capture::Capture::start(child.stderr.take().unwrap()).unwrap();
+    let status = child.wait().unwrap();
+    let report = failure(&mut child, "-INT", status, None, None, Some(&capture));
+    assert!(report.contains("stderr_source=bounded_background_capture"));
+    assert!(report.contains("capture_eof=true capture_omitted=0 capture_error=none"));
+    assert!(report.contains("delivery_retry_persist_failed"));
+    assert!(!report.contains("CANARY") && !report.contains("credential"));
 }

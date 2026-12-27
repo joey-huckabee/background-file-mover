@@ -32,6 +32,8 @@ mod account_tests;
 mod load_diagnostics;
 #[path = "support/producer_clients.rs"]
 mod producer_clients;
+#[path = "support/stderr_capture.rs"]
+mod stderr_capture;
 #[path = "support/stop_diagnostics.rs"]
 mod stop_diagnostics;
 use std::{
@@ -302,10 +304,9 @@ fn effect_diagnostics_preserve_uncertain_allocations_manifest_review_and_recover
                     b"private recording contents"
                 );
             }
-            let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
             f.stop();
-            let mut log = String::new();
-            stderr.read_to_string(&mut log).unwrap();
+            let log =
+                String::from_utf8(f.stderr_capture.as_ref().unwrap().complete_bytes()).unwrap();
             let errno = 5;
             assert!(
                 log.contains(&format!("{fault} errno={errno};")),
@@ -419,10 +420,9 @@ fn payload_diagnostics_preserve_review_resume_and_production_ignores_faults() {
                     b"private recording contents"
                 );
             }
-            let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
             f.stop();
-            let mut log = String::new();
-            stderr.read_to_string(&mut log).unwrap();
+            let log =
+                String::from_utf8(f.stderr_capture.as_ref().unwrap().complete_bytes()).unwrap();
             let errno = if fault == "payload_copy_write" { 28 } else { 5 };
             assert!(log.contains(&format!("{fault} errno={errno};")), "{log}");
             assert!(log.contains("preserve source/state"), "{log}");
@@ -2691,6 +2691,7 @@ struct Fixture {
     destinations: RefCell<BTreeMap<String, String>>,
     diagnostics: Option<std::sync::Arc<load_diagnostics::Diagnostics>>,
     allow_port_retry: bool,
+    stderr_capture: Option<stderr_capture::Capture>,
 }
 impl Fixture {
     fn new(window: u32) -> Self {
@@ -2750,6 +2751,7 @@ impl Fixture {
             destinations: RefCell::new(BTreeMap::new()),
             diagnostics: None,
             allow_port_retry: false,
+            stderr_capture: None,
         }
     }
     fn start(&mut self) {
@@ -2792,6 +2794,15 @@ impl Fixture {
                 .unwrap();
         }
     }
+    fn attach_stderr_capture(&mut self) {
+        self.stderr_capture.take(); // Joins the previous invocation's reader.
+        if self.diagnostics.is_none() {
+            self.stderr_capture = Some(
+                stderr_capture::Capture::start(self.child.as_mut().unwrap().stderr.take().unwrap())
+                    .unwrap(),
+            );
+        }
+    }
     fn start_command(&mut self, mut command: Command) {
         self.retire_test_epoch();
         command.arg(self.root.join("config.json"));
@@ -2809,6 +2820,7 @@ impl Fixture {
                     .spawn()
                     .unwrap(),
             );
+            self.attach_stderr_capture();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if (!self.allow_port_retry
@@ -2834,16 +2846,9 @@ impl Fixture {
                         diagnostics.finish();
                         diagnostics.captured_text()
                     } else {
-                        let mut stderr = String::new();
-                        self.child
-                            .as_mut()
-                            .unwrap()
-                            .stderr
-                            .take()
-                            .unwrap()
-                            .read_to_string(&mut stderr)
-                            .unwrap();
-                        stderr
+                        let capture = self.stderr_capture.as_ref().unwrap();
+                        capture.finish();
+                        String::from_utf8_lossy(&capture.bytes()).into_owned()
                     };
                     if self.allow_port_retry
                         && self.diagnostics.is_none()
@@ -2902,6 +2907,9 @@ impl Fixture {
         let mut deadlines = stop_diagnostics::StopDeadlines::default();
         loop {
             if let Some(status) = child.try_wait().unwrap() {
+                if let Some(capture) = &self.stderr_capture {
+                    capture.finish();
+                }
                 assert!(
                     status.success(),
                     "{}",
@@ -2910,7 +2918,8 @@ impl Fixture {
                         requested,
                         status,
                         self.diagnostics.as_deref(),
-                        Some(&self.root)
+                        Some(&self.root),
+                        self.stderr_capture.as_ref()
                     )
                 );
                 break;
@@ -2939,6 +2948,9 @@ impl Fixture {
                     );
                 }
                 let status = child.wait().unwrap();
+                if let Some(capture) = &self.stderr_capture {
+                    capture.finish();
+                }
                 panic!(
                     "graceful shutdown timeout: hang_deadline_s=30 {threads}; io_pressure=[{pressure}]; {}",
                     stop_diagnostics::failure(
@@ -2946,7 +2958,8 @@ impl Fixture {
                         requested,
                         status,
                         self.diagnostics.as_deref(),
-                        Some(&self.root)
+                        Some(&self.root),
+                        self.stderr_capture.as_ref()
                     )
                 );
             }
@@ -3090,6 +3103,9 @@ impl Drop for Fixture {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if let Some(capture) = &self.stderr_capture {
+            capture.finish();
         }
         if let Some(diagnostics) = &self.diagnostics {
             diagnostics.finish();
@@ -3454,6 +3470,7 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
                 .spawn()
                 .unwrap(),
         );
+        f.attach_stderr_capture();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Ok(mut stream) =
@@ -3504,12 +3521,10 @@ fn logging_off_preserves_exact_readiness_and_stderr_without_logger_resources() {
             "OFF service exited during task inspection: {exited:?}"
         );
         let mut stdout = f.child.as_mut().unwrap().stdout.take().unwrap();
-        let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
         f.stop();
         let mut out = Vec::new();
-        let mut err = Vec::new();
         stdout.read_to_end(&mut out).unwrap();
-        stderr.read_to_end(&mut err).unwrap();
+        let err = f.stderr_capture.as_ref().unwrap().complete_bytes();
         assert_eq!(out, format!("Ready on {}\n", f.address).as_bytes());
         let mut expected = String::new();
         if cfg!(feature = "nfs-qualification") {
@@ -9631,13 +9646,7 @@ fn delivery_guard_error_stops_the_daemon_with_nonzero_exit() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let mut child = f.child.take().unwrap(); // Already reaped; no clean-stop assertion.
-    let mut stderr = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
+    let stderr = String::from_utf8(f.stderr_capture.as_ref().unwrap().complete_bytes()).unwrap();
     let _ = child.wait(); // Returns the status already reaped by try_wait.
     assert!(
         stderr.contains("service failure: instance_guard_invalid"),
@@ -9724,6 +9733,7 @@ fn systemd_failed_startup_never_emits_ready() {
             .spawn()
             .unwrap(),
     );
+    f.attach_stderr_capture();
     let until = Instant::now() + Duration::from_secs(15);
     loop {
         if f.child.as_mut().unwrap().try_wait().unwrap().is_some() {

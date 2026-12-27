@@ -188,3 +188,41 @@ advances the test clock to five seconds rather than waiting or lowering runtime
 thresholds. Both-mode workspace/all-test-target compile and Clippy, fmt and trace
 checks passed. Full SLES runs remain coordinator evidence. No optional profile
 warning counter was added.
+
+## API fixture stderr drain (2026-12-27)
+
+Ordinary API fixtures now start a parent-side background stderr reader immediately
+after spawning each daemon. It retains only the newest 64 KiB plus dropped-byte,
+EOF and fixed read/thread-error metadata. Diagnosed load fixtures retain their
+existing capture; no second reader competes for that pipe. The daemon's logging
+threads, settings and stdout behavior are unchanged.
+
+The reader uses an independently reopened nonblocking pipe description and
+bounded chunks. After daemon wait/reap, finish requests at most sixteen further
+4-KiB nonblocking reads, then joins; it does not wait indefinitely for an orphaned
+descendant's stderr EOF. Fixture unwind kills/reaps its own child before finishing
+the reader. Captures are invocation-specific and finished before restart or root
+cleanup. No product shutdown/stop deadline or ownership policy changes.
+
+Stop failure reports use the captured tail through the existing sanitizer and
+private, opt-in/non-CI raw-tail export. EOF, omitted bytes and fixed error metadata
+are included. Startup failures retain a bounded diagnostic tail. Tests needing
+whole-output privacy or exact OFF bytes require EOF, no omitted bytes and no
+capture error; a truncated capture cannot silently prove absence of a secret.
+The effect, payload and JSON privacy controls and the OFF-byte test use that
+stricter complete-output accessor. Raw private data is never streamed into normal logs.
+
+This mitigates the formerly unread-pipe candidate but does not attribute the
+historical exit-1-on-SIGINT form or lift its release block. It does not change
+5/30-second API stop thresholds, TLS fixture stop policy, activation or trace
+status. No tmpfs move or test-thread reduction is introduced.
+
+Worker checks (supplemental): production/qualification workspace all-test-target
+compile and Clippy, fmt and both trace checks passed. Drain controls **2/2 per
+build**, qualification stop diagnostics **10/10**, and focused OFF-output control
+**1/1** passed. The final qualification full API run was **213 passed, 1 failed,
+3 ignored** (290.26 s). The unchanged OFF-output assertion caught an extra
+`Deletion discovery failed: WorkerStopped` line during shutdown; it passed on a
+focused rerun. This is not a green full-suite claim or stop-failure attribution.
+The earlier full run (212 passed, 2 failed, 3 ignored) exposed two old direct-pipe
+consumers; those were adapted to complete capture before the final run.
