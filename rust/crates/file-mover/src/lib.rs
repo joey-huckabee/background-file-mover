@@ -2930,6 +2930,7 @@ async fn serve_inner(
     let c = Arc::new(c);
     let mut tasks = JoinSet::new();
     let mut accept_warnings = accept_policy::Warnings::default();
+    let mut tls_handoff = accept_policy::TlsHandoff::default();
     while !stop.load(Ordering::Relaxed) {
         watchdog::fault("watchdog_reactor");
         if let Some(progress) = &reactor_progress {
@@ -2991,8 +2992,16 @@ async fn serve_inner(
                 let ingress::Stream::Tcp(stream) = stream else {
                     continue;
                 };
-                let stream = stream.into_std()?;
-                let socket = Arc::new(stream.try_clone()?);
+                let prepared = tls_handoff.prepare(stream, "admin");
+                if let Err(error) = &prepared {
+                    accept_warnings.report(error, "admin_tls_handoff");
+                }
+                let Some((stream, socket)) =
+                    accept_policy::classify(prepared, stop.load(Ordering::Acquire))?
+                else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 let close = CloseTlsWire(socket.clone());
                 let budget = Arc::new(TlsBudget::new(
                     permit,
@@ -3111,8 +3120,16 @@ async fn serve_inner(
                     continue;
                 };
                 // Unregister the main reactor before transferring the socket.
-                let stream = stream.into_std()?;
-                let socket = Arc::new(stream.try_clone()?);
+                let prepared = tls_handoff.prepare(stream, "producer");
+                if let Err(error) = &prepared {
+                    accept_warnings.report(error, "producer_tls_handoff");
+                }
+                let Some((stream, socket)) =
+                    accept_policy::classify(prepared, stop.load(Ordering::Acquire))?
+                else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
                 let close = CloseTlsWire(socket.clone());
                 let budget = Arc::new(TlsBudget::new(
                     permit,

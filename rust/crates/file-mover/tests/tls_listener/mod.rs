@@ -131,9 +131,18 @@ impl Fixture {
     fn start(&mut self) {
         self.start_paused(None);
     }
+    fn start_handoff_fault(&mut self, fault: &str) {
+        self.start_options(None, Some(fault));
+    }
     fn start_paused(&mut self, pause: Option<(&str, &Path)>) {
+        self.start_options(pause, None);
+    }
+    fn start_options(&mut self, pause: Option<(&str, &Path)>, fault: Option<&str>) {
         let log = fs::File::create(self.root.join("service.log")).unwrap();
         let mut command = self.command();
+        if let Some(fault) = fault {
+            command.env("FILE_MOVER_QUALIFICATION_TLS_FD_FAULT", fault);
+        }
         if let Some((operation, path)) = pause {
             command
                 .env("FILE_MOVER_QUALIFICATION_PAUSE", operation)
@@ -1670,3 +1679,29 @@ fn fragmented_oversized_handshakes_and_slow_nonreading_peers_are_bounded() {
 
 #[path = "admin.rs"]
 mod admin;
+
+#[test]
+fn producer_descriptor_failure_drops_only_one_connection_and_keeps_serving() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for fault in ["producer_into_std", "producer_clone"] {
+        let mut f = Fixture::new(true);
+        f.initialize();
+        f.start_handoff_fault(fault);
+        let bytes = request("GET", "/healthz", "localhost", "", &[]);
+        assert!(
+            f.tls(Some("client"), &rustls::version::TLS13, &bytes)
+                .is_err()
+        );
+        assert!(f.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert_eq!(f.https("GET", "/api/v2/jobs", "", &Value::Null).0, 405);
+        assert_eq!(f.operator("/healthz").0, 200);
+        assert!(
+            fs::read_to_string(f.root.join("service.log"))
+                .unwrap()
+                .contains("listener=producer_tls_handoff errno=Some(24)")
+        );
+        f.stop();
+    }
+}

@@ -545,3 +545,10 @@ job as Ok(false) already does; SQL/corruption/fence-write failures stay fatal.
 See STARTUP-CLAIM-ATTACH-FENCES.md. Qualification startup routing controls preserve
 facts and require independent job progress. Legacy claim helper is documented as
 test-only. Activation, accepted-marker restart and trace statuses stay unchanged.
+
+## R17: TLS descriptor handoff error policy (2026-12-27)
+
+Admin/producer into_std and clone results now use existing accept classification,
+rate-limited warning and backoff. Qualification one-shot EMFILE controls prove
+later connections and operator health remain served; no stop-flake attribution
+or release/trace status closure is claimed. Activation remains OFF.
