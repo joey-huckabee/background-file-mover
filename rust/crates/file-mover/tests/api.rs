@@ -16,6 +16,9 @@ mod json_corpus;
 #[path = "support/config_preflight.rs"]
 mod config_preflight;
 
+#[path = "support/retained_cost.rs"]
+mod retained_cost;
+
 #[path = "support/startup_preflight.rs"]
 mod startup_preflight;
 
@@ -2792,7 +2795,10 @@ impl Fixture {
                 .unwrap();
         }
     }
-    fn start_command(&mut self, mut command: Command) {
+    fn start_command(&mut self, command: Command) {
+        self.start_command_with_budget(command, Duration::from_secs(10));
+    }
+    fn start_command_with_budget(&mut self, mut command: Command, startup: Duration) {
         self.retire_test_epoch();
         command.arg(self.root.join("config.json"));
         let mut attempts = 0;
@@ -2809,7 +2815,7 @@ impl Fixture {
                     .spawn()
                     .unwrap(),
             );
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + startup;
             loop {
                 if (!self.allow_port_retry
                     || fixture_owns_listener(self.child.as_ref().unwrap().id(), self.address))

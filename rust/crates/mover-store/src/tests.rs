@@ -5881,3 +5881,5 @@ mod destination_allocations;
 mod migration_wal;
 mod retry_discovery;
 mod writer_scheduling;
+
+mod retained_cost;

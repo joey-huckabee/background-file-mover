@@ -567,3 +567,9 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: retained-byte accounting measurement tier (2026-12-27)
+
+Added opt-in ignored owner-hold/probe-commit and real 256-file delivery benchmarks
+at three retention sizes; see RETAINED-BYTES-BENCHMARK.md for exact scope/commands.
+No product optimization, status closure, timing-bound or activation change.
