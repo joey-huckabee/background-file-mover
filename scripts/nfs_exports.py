@@ -1,13 +1,16 @@
 """Two owned tmpfs-backed exports on the fixture server; no NAS durability claim."""
 
+from nfs_export_scope import server_client
+
 
 def prepare(run, execute, server, client, ip, options, extra_mounts, report):
+    client_scope = server_client(run, server)
     exports = ("/exports/death-source", "/exports/death-destination")
     mounts = ("/tmp/nfs-source", "/tmp/nfs-destination")
     for export, mount, fsid in zip(exports, mounts, (53, 54)):
         run(["exec", server, "/bin/sh", "-eu", "-c",
              f"mkdir {export}; mount -t tmpfs -o size=128m,nr_inodes=4096,mode=1777 tmpfs {export}; "
-             f"exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid={fsid} '*:{export}'"])
+             f"exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid={fsid} '{client_scope}:{export}'"])
         execute("mkdir " + mount)
         run(["exec", client, "mount", "-i", "-t", "nfs4", "-o", options,
              ip + ":/" + export.rsplit("/", 1)[1], mount])

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+from nfs_export_scope import environment
 import json
 from pathlib import Path
 import subprocess
@@ -123,6 +124,8 @@ def main():
               "isolated_startup_required": args.isolated_startup,
               "gate": gate.name, "runtime": CONFIG["runtime"],
               "source_sha256": evidence["source_sha256"], "checks": {}, "cleanup_errors": []}
+    report["nfs_export_scope_sha256"] = hashlib.sha256(
+        (ROOT / 'scripts/nfs_export_scope.py').read_bytes()).hexdigest()
     report["coordinator_death_requested"] = args.coordinator_death
     report["coordinator_death_scope"] = None if args.sync_observe else args.death_scope or "claim-copy-verify"
     report["startup_only"] = args.startup_only
@@ -242,7 +245,7 @@ def main():
         run(["network", "create", "--internal", network])
         run(["volume", "create", volume])
         server = run(["create", "--privileged", "--network", network,
-                      "--volume", volume + ":/exports", SERVER]).stdout.strip()
+                      *environment(run, network, SERVER), "--volume", volume + ":/exports", SERVER]).stdout.strip()
         containers.append(server)
         run(["start", server])
         for _ in range(40):
@@ -336,7 +339,7 @@ def main():
                     destination_relay=destination_observer,source_relay=lambda address:sync_relays['source'])
                 report['sync_relays'] = {role:relay.evidence for role,relay in sync_relays.items()}
                 names=('check-nfs-boundaries.py','nfs_sync_workers.py','nfs_sync_support.py','nfs_syscall_trace.py',
-                    'nfs_rpc.py','nfs_reply_proxy.py','nfs_reply_relay.py','nfs_runtime.py','nfs_endpoints.py','nfs_binding.py','nfs_fixture_contract.py','nfs_bootstrap_state.py')
+                    'nfs_rpc.py','nfs_reply_proxy.py','nfs_reply_relay.py','nfs_runtime.py','nfs_endpoints.py','nfs_export_scope.py','nfs_binding.py','nfs_fixture_contract.py','nfs_bootstrap_state.py')
                 report['synchronization'] = dict(passed=False,cases=[],driver_sha256={name:hashlib.sha256((ROOT/'scripts'/name).read_bytes()).hexdigest() for name in names})
                 hashes=dict(report['artifacts']);hashes.update({'qualification-'+c['profile']:c['binary_sha256'] for c in report['baseline']['cases']})
                 completed=run_runtime(run,execute,spawn,restore,server,output,client,hashes,report['synchronization']['cases'],
@@ -348,7 +351,7 @@ def main():
                 from nfs_storage import qualify_enrollment_storage
                 report["enrollment_storage"] = {"passed": False, "cases": [],
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_storage.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_storage.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 qualify_enrollment_storage(run, execute, spawn, output, client, server, ip, options,
                                            extra_mounts, report["enrollment_storage"])
                 assert report["enrollment_storage"]["passed"]
@@ -358,7 +361,7 @@ def main():
                 from nfs_delivery_storage import qualify_delivery_storage
                 report["delivery_storage"] = {"passed": False, "cases": [],
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_delivery_storage.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_delivery_storage.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 qualify_delivery_storage(run, execute, spawn, output, client, server, ip, options,
                                          extra_mounts, report["delivery_storage"])
                 assert report["delivery_storage"]["passed"]
@@ -368,7 +371,7 @@ def main():
                 from nfs_source_storage import qualify_source_storage
                 report["source_storage"] = {"passed": False, "cases": [],
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_source_storage.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_source_storage.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 qualify_source_storage(run, execute, spawn, output, client, server, ip, options,
                                        extra_mounts, report["source_storage"])
                 assert report["source_storage"]["passed"]
@@ -387,7 +390,7 @@ def main():
                 report["ownership"] = {"probe_status": "FAILED", "production_authorized": False, "cases": []}
                 report["ownership"]["driver_sha256"] = {
                     name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                    for name in ("check-nfs-boundaries.py", "nfs_ownership.py", "nfs_binding.py", "nfs_fixture_contract.py", "nfs_custody.py", "nfs_enrollment.py")}
+                    for name in ("check-nfs-boundaries.py", "nfs_ownership.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py", "nfs_custody.py", "nfs_enrollment.py")}
                 run_ownership(run, execute, spawn, output, client, peer, server,
                               gate, evidence, qualification_gate, qualification, mounted_peers, report["ownership"], restore)
             if args.coordinator_death:
@@ -433,7 +436,7 @@ def main():
                 artifact_hashes.update({"qualification-" + c["profile"]: c["binary_sha256"] for c in report["baseline"]["cases"]})
                 report["coordinator_death"] = {"passed": False, "cases": [],
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_death.py", "nfs_bootstrap_state.py", "nfs_publication.py", "nfs_both.py", "nfs_exports.py", "nfs_endpoints.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_death.py", "nfs_bootstrap_state.py", "nfs_publication.py", "nfs_both.py", "nfs_exports.py", "nfs_endpoints.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 case_runner = None
                 if args.death_scope == "destination-startup":
                     from nfs_destination_startup import qualify
@@ -478,7 +481,7 @@ def main():
                 artifact_hashes.update({"qualification-" + c["profile"]: c["binary_sha256"] for c in report["baseline"]["cases"]})
                 report["shutdown"] = {"passed": False, "cases": [],
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_shutdown.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_shutdown.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 completed = run_runtime(run, execute, spawn, restore, server, output, client,
                                         artifact_hashes, report["shutdown"]["cases"], shutdown_only=True,
                                         delivery_concurrency=args.delivery_concurrency)
@@ -491,7 +494,7 @@ def main():
                 artifact_hashes.update({"qualification-" + c["profile"]: c["binary_sha256"] for c in report["baseline"]["cases"]})
                 report["parallel"] = {"passed": False, "cases": [], "delivery_concurrency": args.delivery_concurrency,
                     "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_parallel.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                      for name in ("check-nfs-boundaries.py", "nfs_runtime.py", "nfs_parallel.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
                 cases = report["parallel"]["cases"]
                 passed = True
                 if args.parallel_shutdown:
@@ -526,7 +529,7 @@ def main():
             run(["cp", str(path), client + ":/tmp/nfs-state-config.json"])
             report["local_ownership"] = {"passed": False, "cases": [],
                 "driver_sha256": {name: hashlib.sha256((ROOT / "scripts" / name).read_bytes()).hexdigest()
-                                  for name in ("check-nfs-boundaries.py", "nfs_baseline.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
+                                  for name in ("check-nfs-boundaries.py", "nfs_baseline.py", "nfs_export_scope.py", "nfs_binding.py", "nfs_fixture_contract.py")}}
             builds = [("production", evidence, "/tmp/")]
             if qualification:
                 builds.append(("nfs-qualification", qualification, "/tmp/qualification-"))

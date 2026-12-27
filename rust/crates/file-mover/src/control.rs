@@ -460,6 +460,12 @@ fn children() -> Vec<u32> {
     ids.dedup();
     ids
 }
+fn require_control_peer(uid: u32) -> Result<()> {
+    if uid != mover_fs::effective_uid() {
+        return Err("control peer refused".into());
+    }
+    Ok(())
+}
 pub(crate) struct Server {
     pub(crate) lifecycle: Arc<Lifecycle>,
     quit: Arc<AtomicBool>,
@@ -512,6 +518,8 @@ impl Server {
                     ) {
                         Ok(Some((mut stream, _))) => {
                             let result = (|| -> Result<()> {
+                                // The private socket mode is not a peer identity proof.
+                                require_control_peer(mover_fs::socket_peer_uid(&stream)?)?;
                                 stream.set_read_timeout(Some(Duration::from_millis(100)))?;
                                 stream.set_write_timeout(Some(Duration::from_millis(100)))?;
                                 let mut bytes = Vec::new();
@@ -741,6 +749,20 @@ pub async fn command(database: &str, stop: bool) -> Result<(Snapshot, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn control_socket_requires_the_service_peer_uid() {
+        let (peer, _) = std::os::unix::net::UnixStream::pair().unwrap();
+        let uid = mover_fs::socket_peer_uid(&peer).unwrap();
+        assert_eq!(uid, mover_fs::effective_uid());
+        super::require_control_peer(uid).unwrap();
+        let other = if uid == 0 { 1 } else { 0 };
+        assert_eq!(
+            super::require_control_peer(other)
+                .expect_err("foreign UID must be refused")
+                .to_string(),
+            "control peer refused"
+        );
+    }
     use super::*;
     #[test]
     fn controller_rejects_unbounded_deadlines_unknown_phases_and_foreign_process_shapes() {

@@ -13,6 +13,9 @@ import sys
 import tarfile
 import time
 import uuid
+from types import SimpleNamespace
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+from nfs_export_scope import environment
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = json.loads((ROOT / "images.json").read_text())
@@ -156,12 +159,17 @@ def main():
         print("Starting controlled kernel NFSv4 fixture...", flush=True)
         command(ROOTFUL + ["build", "--tag", "localhost/background-file-mover-e2-nfs", "--file", str(ROOT / "Nfs.Containerfile"), str(ROOT)], results / "nfs-image-build.txt")
         server_image = command(ROOTFUL + ["image", "inspect", "localhost/background-file-mover-e2-nfs", "--format", "{{.Id}}"]).strip()
+        report["nfs_export_scope_sha256"] = hashlib.sha256(
+            (ROOT.parents[1] / 'scripts/nfs_export_scope.py').read_bytes()).hexdigest()
         report["nfs_server_image"] = server_image
         network = "e2-nfs-" + label.lower()
         volume = "e2-nfs-data-" + label.lower()
         command(ROOTFUL + ["network", "create", "--internal", network])
         command(ROOTFUL + ["volume", "create", volume])
-        server = command(ROOTFUL + ["create", "--privileged", "--network", network, "--volume", f"{volume}:/exports", server_image]).strip()
+        export_env = environment(
+            lambda args: SimpleNamespace(stdout=command(ROOTFUL + args)), network, server_image)
+        server = command(ROOTFUL + ["create", "--privileged", "--network", network,
+                         *export_env, "--volume", f"{volume}:/exports", server_image]).strip()
         containers.append((ROOTFUL, server))
         command(ROOTFUL + ["start", server])
         ready = False

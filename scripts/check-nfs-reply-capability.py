@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import argparse
 import hashlib
+from nfs_export_scope import environment
 import json
 from pathlib import Path
 import subprocess
@@ -33,7 +34,7 @@ def main():
     network = 'bfm-' + label.lower()
     report = dict(status='FAILED', run_id=label, operation=args.operation, role=args.role, rust_executed=False, cleanup_errors=[],
                   config=config, driver_sha256={n: hashlib.sha256((root / 'scripts' / n).read_bytes()).hexdigest()
-                      for n in ('check-nfs-reply-capability.py', 'nfs_reply_relay.py', 'nfs_rpc.py',
+                      for n in ('check-nfs-reply-capability.py', 'nfs_export_scope.py', 'nfs_reply_relay.py', 'nfs_rpc.py',
                                 'nfs_reply_proxy.py', 'nfs_endpoints.py', 'test_nfs_rpc.py', 'nfs_relay_restart.py', *(['nfs_sync_capability.py', 'nfs_sync_support.py', 'nfs_syscall_trace.py', 'nfs_sync_probe.c'] if args.synchronization else []))})
 
     def run(args, check=True):
@@ -63,7 +64,7 @@ def main():
         volume = network + '-source'
         run(['volume', 'create', volume])
         volumes.append(volume)
-        server = run(['create', '--privileged', '--network', network, '--volume', volume + ':/exports', image]).stdout.strip()
+        server = run(['create', '--privileged', '--network', network, *environment(run, network, image), '--volume', volume + ':/exports', image]).stdout.strip()
         containers.append(server)
         servers.append(server)
         run(['start', server])

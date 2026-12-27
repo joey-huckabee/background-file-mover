@@ -1,4 +1,5 @@
 """Finite old-manager/hard-NFS cases; owned fixture only, no production enablement."""
+from nfs_export_scope import environment
 import json
 import time
 
@@ -22,7 +23,7 @@ class Lab:
         self.raw(['volume', 'create', self.volume])
         self.volume_created = True
         self.server = self.raw(['create', '--privileged', '--network', self.network,
-                                '--volume', self.volume + ':/exports', image]).stdout.strip()
+                                *environment(self.raw, self.network, image), '--volume', self.volume + ':/exports', image]).stdout.strip()
         self.record['nfs_resources'] = dict(network=self.network, volume=self.volume, server=self.server)
         self.raw(['start', self.server])
         for _ in range(40):

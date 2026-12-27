@@ -503,7 +503,7 @@ def main():
         warm_up_connection(args.connection, record)
         record['driver_sha256'] = {name: hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
                                   for name in ['check-systemd-boundaries.py', 'systemd_runtime.py', 'nfs_runtime.py',
-                                               'nfs_binding.py', 'nfs_both.py', 'nfs_bootstrap_state.py',
+                                               'nfs_export_scope.py', 'nfs_binding.py', 'nfs_both.py', 'nfs_bootstrap_state.py',
                                                'systemd/Containerfile', 'systemd/file-mover.service.in']}
         if legacy:
             for name in ['systemd/Containerfile.228', 'systemd/Containerfile.228-approved',
@@ -511,7 +511,7 @@ def main():
                          'systemd/enter-228.sh', 'systemd/cleanup-228.sh', 'systemd/file-mover-228.service.in']:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
         if args.nfs:
-            for name in ['systemd_nfs.py', 'nfs_exports.py']:
+            for name in ['nfs_export_scope.py', 'systemd_nfs.py', 'nfs_exports.py']:
                 record['driver_sha256'][name] = hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest()
             record['scope'] = 'Approved 228-equivalent bootstrap; four selected managed stop/death hard-NFS copy cases; distinct tmpfs-backed exports on one controlled server; local state; pinned SLES service userspace. No exact SLES RPM/kernel, independent NAS, RPC settlement, power loss, actual account policy or production NFS/deletion qualification.'
             if args.nfs_suite == 'restart':
