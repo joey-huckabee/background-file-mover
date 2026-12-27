@@ -1138,6 +1138,48 @@ fmt, diff and both trace checks passed. This single run is not a recurrence-rate
 claim or a full native/SLES pack. Production's feature-disabled early return is
 not counted as coverage of this qualification-only scenario.
 
+## 2026-12-27: API fixture port collision after a crash/restart
+
+Coordinator #194 qualification, four threads:
+`destination_allocations::destination_allocation_crash_cells_preserve_custody_and_fence_unattached_objects`
+failed at startup with exit 1 and Address already in use (os error 98).
+Local evidence: `bfm-logs/evidence/pr194-crash-cells.log`; worker did not inspect
+that file. No specific conflicting process is attributed from this report.
+
+Code inspection confirms the fixture obtains an ephemeral port by bind-0 and
+immediately drops that listener, leaving an unreserved gap before the daemon
+binds it (including restart). In the pinned Tokio 1.53.2 Unix listener, bind sets
+SO_REUSEADDR; ordinary TIME_WAIT alone therefore does not explain this failure.
+A listener is close-on-exec and crash helpers already wait for worker exclusion;
+there is no code evidence that a surviving worker held this listener. The
+confirmed test-harness race class is competing live binds, not proof of which
+process caused this occurrence.
+
+Port-reselection is now narrowly enabled for initial plain, undiagnosed fixtures
+before any caller can retain their address, and explicitly for the destination
+crash-cell matrix (which joins senders before restart and does not pin the port).
+Fixed-port/custom-command/diagnosed fixtures retain their original policy. After
+an exited/reaped child's exact address-in-use startup error, choose a new port,
+update only config bind/address, and retry, at most eight attempts. Other errors,
+startup timeouts and exhausted retries still fail. No state/custody files are
+removed, and no stop deadline, test threads or production socket setting changes.
+
+Before trusting health for reselectable starts, match the listener socket inode
+from /proc/PID/net/tcp to an fd of that exact daemon PID. This prevents another
+fixture's healthy response from being counted as ours while our daemon fails to
+bind. The deterministic control holds a foreign socket on the selected port,
+requires a new daemon-owned port, and verifies that the foreign port is not owned
+by that daemon. This uses Linux proc metadata already required by the fixtures;
+no unrelated socket/path data is printed. Activation stays OFF.
+
+Worker port checks: qualification held-port control 1/1 and nested parallel
+allocation/restart control 1/1; production/qualification workspace all-test-target
+compile and Clippy, fmt/diff and both trace checks passed. An initial regression
+control wrongly assumed PID+1 could not share the parent's descriptors (it can
+be a libtest TID); corrected to compare the actual daemon PID against the still
+held parent socket. No production assertion was relaxed. Full suites/SLES remain
+coordinator evidence; this is not attribution of the original conflicting PID.
+
 ## 2026-12-27: TLS descriptor handoff errors (candidate, not attribution)
 
 Full-source review identified two unclassified fallible descriptor operations

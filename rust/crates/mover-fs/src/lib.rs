@@ -744,7 +744,9 @@ pub fn validate_claim_scope(intent: &ClaimIntent) -> Result<()> {
     same_directory(&owned_directory(&root, false)?, &intent.root)
 }
 
-/// Synchronous local coordinator; no transaction spans filesystem operations.
+/// Legacy synchronous helper for tests only: bypasses the executable's
+/// pre-effect allocation/object-fence protocol. Never use as a runtime actor.
+/// No transaction spans filesystem operations.
 pub fn claim(store: &Store, job_id: i64, index: usize) -> Result<Accepted> {
     let job = store
         .get(job_id)?
