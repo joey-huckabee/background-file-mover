@@ -382,6 +382,23 @@ fn pending_job(store: &Store, job: i64) -> Result<Vec<AllocationRecord>> {
         }
     }
 }
+fn recovered_claim_attach(
+    store: &Store,
+    records: &[AllocationRecord],
+) -> mover_store::Result<bool> {
+    // Test-only routing control after real receipt inspection, before attach.
+    // The store's actual refusal/rollback controls live in mover-store tests.
+    #[cfg(feature = "nfs-qualification")]
+    match std::env::var("FILE_MOVER_QUALIFICATION_RECOVERED_CLAIM_REFUSAL")
+        .ok()
+        .as_deref()
+    {
+        Some("object") => return Err(StoreError::SourceObjectFenced),
+        Some("permit") => return Err(StoreError::SourcePermitMissing),
+        _ => (),
+    }
+    store.attach_recovered_claims(records, crate::now, mover_fs::allocation::checkpoint)
+}
 fn fence(store: &Store, records: &[AllocationRecord], reason: &'static str) -> Result<()> {
     for record in records {
         store.mark_allocation_fence(record, reason, crate::now())?;
@@ -615,8 +632,13 @@ fn reconcile_job(
                 )?;
             }
         }
-        if !store.attach_recovered_claims(&records, crate::now, mover_fs::allocation::checkpoint)? {
-            return fence(store, &records, "current claim attach admission refused");
+        let outcome = recovered_claim_attach(store, &records);
+        match outcome {
+            Ok(true) => (),
+            Ok(false) | Err(StoreError::SourceObjectFenced | StoreError::SourcePermitMissing) => {
+                return fence(store, &records, "current claim attach admission refused");
+            }
+            Err(error) => return Err(error.into()),
         }
     } else if let Err(error) =
         crate::delivery_worker::recover_allocations(store, &state, &records, source, target, stop)

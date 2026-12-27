@@ -547,6 +547,21 @@ inode checks prevent foreign health attribution. Other errors and fixed-port
 fixtures remain strict. See TEST-FLAKE-ANALYSIS.md. No trace status, production
 socket/stop policy or activation changes.
 
+## R17: per-job recovered claim attach refusals (2026-12-27)
+
+SourceObjectFenced/SourcePermitMissing at startup attach fence only the affected
+job as Ok(false) already does; SQL/corruption/fence-write failures stay fatal.
+See STARTUP-CLAIM-ATTACH-FENCES.md. Qualification startup routing controls preserve
+facts and require independent job progress. Legacy claim helper is documented as
+test-only. Activation, accepted-marker restart and trace statuses stay unchanged.
+
+## R17: TLS descriptor handoff error policy (2026-12-27)
+
+Admin/producer into_std and clone results now use existing accept classification,
+rate-limited warning and backoff. Qualification one-shot EMFILE controls prove
+later connections and operator health remain served; no stop-flake attribution
+or release/trace status closure is claimed. Activation remains OFF.
+
 #195 review correction: birth-time trust requires same-FD fstatfs allowlisting
 (ext4/xfs/btrfs/tmpfs), not merely STATX_BTIME support. NFS and unknown types
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof

@@ -56,6 +56,40 @@ impl Warnings {
     }
 }
 
+/// Keep ownership local until both fallible descriptor operations succeed.
+#[derive(Default)]
+pub(crate) struct TlsHandoff {
+    #[cfg(feature = "nfs-qualification")]
+    injected: bool,
+}
+impl TlsHandoff {
+    fn fault(&mut self, audience: &str, operation: &str) -> io::Result<()> {
+        #[cfg(feature = "nfs-qualification")]
+        if !self.injected
+            && std::env::var("FILE_MOVER_QUALIFICATION_TLS_FD_FAULT")
+                .ok()
+                .as_deref()
+                == Some(&format!("{audience}_{operation}"))
+        {
+            self.injected = true;
+            return Err(io::Error::from_raw_os_error(24));
+        }
+        let _ = (audience, operation);
+        Ok(())
+    }
+    pub(crate) fn prepare(
+        &mut self,
+        stream: tokio::net::TcpStream,
+        audience: &'static str,
+    ) -> io::Result<(std::net::TcpStream, std::sync::Arc<std::net::TcpStream>)> {
+        self.fault(audience, "into_std")?;
+        let stream = stream.into_std()?;
+        self.fault(audience, "clone")?;
+        let socket = std::sync::Arc::new(stream.try_clone()?);
+        Ok((stream, socket))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
