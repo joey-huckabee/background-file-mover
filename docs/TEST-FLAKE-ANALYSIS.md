@@ -1213,3 +1213,29 @@ accept-policy controls 3/3. Production/qualification workspace all-test-target
 compile and Clippy, fmt/diff and both trace checks passed. Generated disposable
 credentials were used locally; these are supplemental, not SLES gate reports or
 attribution of the historical stop failure. Activation stays OFF.
+
+## 2026-12-27: bound and drain ordinary API fixture stderr
+
+Previously an ordinary fixture left stderr piped and unread until shutdown.
+Enough output could fill the pipe and block daemon eprintln; that remained only
+a candidate, not attribution. A background reader now drains it while the daemon
+runs, retaining a 64-KiB tail and capture metadata. Stop reports still sanitize;
+private raw-tail capture remains opt-in and disabled in CI. Whole-output privacy
+and exact-byte assertions require complete, non-truncated capture.
+
+Controls exercise output beyond pipe capacity without blocking the child,
+bounded newest-tail retention, finish with a held descendant writer, and a failed
+stop's sanitized background-tail report. See STOP-LATENCY-DIAGNOSTICS.md. This is
+a test-harness change; historical exit-1-on-SIGINT attribution remains open and
+release-blocking. Production logging/ownership and activation remain unchanged.
+
+Worker qualification full API evidence for the drain change: **213 passed,
+1 failed, 3 ignored**, four test threads, 290.26 s. The failure was
+`logging_off_preserves_exact_readiness_and_stderr_without_logger_resources`:
+complete captured stderr contained an additional `Deletion discovery failed:
+WorkerStopped` line at shutdown. The capture was complete, not truncated; the
+reader does not produce daemon messages. A focused rerun passed **1/1**. The
+shutdown/discovery ordering is not attributed here, the exact assertion remains,
+and this is not a green full-suite or release claim. The earlier 212/2/3 run
+was superseded after adapting two tests that still tried to take the consumed
+ChildStderr handle (guard-error and JSON privacy controls).

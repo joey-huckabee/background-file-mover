@@ -213,10 +213,8 @@ fn adversarial_json_corpus_refuses_producer_inputs_without_echo_or_custody_effec
         assert_eq!(namespace(&f), names, "{name}: allocation appeared");
         assert!(!f.root.join("destination").exists(), "{name}");
     }
-    let mut stderr = f.child.as_mut().unwrap().stderr.take().unwrap();
     f.stop();
-    let mut log = String::new();
-    stderr.read_to_string(&mut log).unwrap();
+    let log = String::from_utf8(f.stderr_capture.as_ref().unwrap().complete_bytes()).unwrap();
     assert!(!log.contains(PRIVATE));
     let after = fs::metadata(&source).unwrap();
     assert_eq!(

@@ -567,3 +567,10 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: bounded API fixture stderr draining (2026-12-27)
+
+Ordinary fixtures continuously drain stderr into a bounded parent-side tail.
+Stop evidence preserves sanitization/private export and reports capture metadata;
+exact/privacy controls require complete output. See STOP-LATENCY-DIAGNOSTICS.md.
+No historical stop attribution, deadline, trace or activation status change.
