@@ -537,3 +537,11 @@ an exact exited-child EADDRINUSE error, bounded to eight attempts. Own-PID socke
 inode checks prevent foreign health attribution. Other errors and fixed-port
 fixtures remain strict. See TEST-FLAKE-ANALYSIS.md. No trace status, production
 socket/stop policy or activation changes.
+
+## R17: per-job recovered claim attach refusals (2026-12-27)
+
+SourceObjectFenced/SourcePermitMissing at startup attach fence only the affected
+job as Ok(false) already does; SQL/corruption/fence-write failures stay fatal.
+See STARTUP-CLAIM-ATTACH-FENCES.md. Qualification startup routing controls preserve
+facts and require independent job progress. Legacy claim helper is documented as
+test-only. Activation, accepted-marker restart and trace statuses stay unchanged.

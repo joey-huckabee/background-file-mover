@@ -419,3 +419,42 @@ fn retiring_claim_metadata_does_not_require_the_original_source_to_still_exist()
         }
     }
 }
+
+#[test]
+fn startup_claim_attach_refusals_fence_only_the_affected_job() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    if isolation::run(
+        "allocation_recovery::startup_claim_attach_refusals_fence_only_the_affected_job",
+    ) {
+        return;
+    }
+    for refusal in ["object", "permit"] {
+        let mut f = Fixture::new(300);
+        provision_destination(&f);
+        assert_eq!(f.post(&f.input("pending-attach", json!(["data"]))).0, 409);
+        f.stop();
+        f.write("data", b"preserved original");
+        let record = pending(&f, "receipted");
+        let mut command = Command::new(std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap());
+        command.env("FILE_MOVER_QUALIFICATION_RECOVERED_CLAIM_REFUSAL", refusal);
+        f.start_command(command);
+        let (code, job) = status(&f, "1");
+        assert_eq!(code, 200);
+        assert_eq!(job["details"]["condition"], "ReviewRequired");
+        assert_eq!(job["source_paths_released"], false);
+        f.write("other", b"unrelated job");
+        let (code, accepted) = f.post(&f.input("unrelated-attach", json!(["other"])));
+        assert_eq!(code, 202);
+        wait_manifest(&f, accepted["job_id"].as_str().unwrap());
+        f.stop();
+        let s = mover_store::Store::open(f.root.join("state/jobs.sqlite")).unwrap();
+        assert_eq!(s.claim_allocation(1, 0).unwrap(), Some(record));
+        assert!(s.claim_intent(1, 0).unwrap().is_none());
+        assert_eq!(
+            std::fs::read(f.root.join("source/current/data")).unwrap(),
+            b"preserved original"
+        );
+    }
+}
