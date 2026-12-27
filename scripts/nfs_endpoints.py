@@ -1,5 +1,6 @@
 """Independently stop two owned NFS servers; no physical NAS/power-loss claim."""
 import hashlib
+from nfs_export_scope import environment, server_client
 import json
 import time
 
@@ -14,7 +15,7 @@ class Endpoints:
         run(["volume", "create", volume])
         volumes.append(volume)
         destination = run(["create", "--privileged", "--network", network,
-                           "--volume", volume + ":/exports", image]).stdout.strip()
+                           *environment(run, network, image), "--volume", volume + ":/exports", image]).stdout.strip()
         containers.append(destination)
         run(["start", destination])
         for _ in range(40):
@@ -35,10 +36,11 @@ class Endpoints:
         report["servers"] = {}
         for role, address, fsid in (("source", source_mount_ip, 55), ("destination", destination_mount_ip, 56)):
             target, mount = self.servers[role], self.mounts[role]
+            client_scope = server_client(run, target)
             export = "/exports/death-" + role
             run(["exec", target, "/bin/sh", "-eu", "-c",
                  f"mkdir {export}; mount -t tmpfs -o size=128m,nr_inodes=4096,mode=1777 tmpfs {export}; "
-                 f"exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid={fsid} '*:{export}'"])
+                 f"exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid={fsid} '{client_scope}:{export}'"])
             execute("mkdir " + mount)
             mount_options = options.replace("addr=" + ip + ",", "addr=" + address + ",")
             run(["exec", client, "mount", "-i", "-t", "nfs4", "-o", mount_options,

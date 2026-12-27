@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import ipaddress
+from nfs_export_scope import environment
 import json
 from pathlib import Path
 import subprocess
@@ -76,7 +77,7 @@ def main():
     report = dict(status='FAILED',run_id=label,config=config,rust_executed=False,
                   production_nfs_enabled=False,source_deletion_enabled=False,
                   cases=[],cleanup_errors=[],sources={})
-    for name in ('check-nfs-server-recovery.py','nfs_recovery_server.sh','nfs_recovery_probe.c',
+    for name in ('check-nfs-server-recovery.py','nfs_export_scope.py','nfs_recovery_server.sh','nfs_recovery_probe.c',
                  'nfs_reply_relay.py','nfs_reply_proxy.py','nfs_rpc.py','test_nfs_rpc.py',
                  'nfs_sync_support.py','nfs_syscall_trace.py',
                  *(('nfs_server_mover.py','nfs_runtime.py','nfs_binding.py','nfs_fixture_contract.py','nfs_mount_profile.py','check-rust-sles.py') if args.mover else ())):
@@ -200,7 +201,7 @@ def main():
         report['server_cgroup_setting']='default'
         report['server_termination_profile']='nfsd-quiesce-then-sigkill-wait-start' if args.mover else 'abrupt-sigkill-wait-start'
         server=run(['create',
-                    '--privileged','--network',network,'--ip',server_address,'--volume',volume+':/exports',*server_binds,
+                    '--privileged','--network',network,*environment(run,network,'localhost/background-file-mover-e2-nfs'),'--ip',server_address,'--volume',volume+':/exports',*server_binds,
                     '--entrypoint','/bin/sh','localhost/background-file-mover-e2-nfs','/tmp/nfs_recovery_server.sh']).stdout.strip()
         containers.append(server)
         report['server_host_config']=json.loads(run(['inspect',server]).stdout)[0]['HostConfig']

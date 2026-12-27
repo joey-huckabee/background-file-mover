@@ -567,3 +567,10 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: control peer and disposable export scope nits (2026-12-27)
+
+Private lifecycle requests now require the service peer UID; disposable NFS
+exports are scoped to the inspected internal lab subnet, with stale images
+refused. See LOCAL-CONTROL-LAB-EXPORT-HARDENING.md. Listener panic wording is
+corrected without product recovery changes. No status closure or activation.

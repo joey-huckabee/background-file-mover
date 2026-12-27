@@ -4,6 +4,7 @@ Only the fixture-owned filler is removed. Never change state, policy or claimed
 sources to restore admission. Reuse exact artifacts from the mandatory SLES gate.
 """
 from nfs_fixture_contract import RECORDING_ID, SECOND_RECORDING_ID, THIRD_RECORDING_ID, manifest_size, producer_request, validate_v2
+from nfs_export_scope import server_client
 import hashlib
 import json
 import time
@@ -12,6 +13,7 @@ from nfs_binding import binding_for, provision
 
 def qualify_source_storage(run, execute, spawn, output, client, server, ip, options,
                            extra_mounts, report):
+    client_scope = server_client(run, server)
     mount, export = "/tmp/source-space", "/exports/source-space"
 
     def server_command(command, check=True):
@@ -21,7 +23,7 @@ def qualify_source_storage(run, execute, spawn, output, client, server, ip, opti
         return execute(command, "1000:1000", target=client, check=check)
 
     server_command(f"mkdir {export}; mount -t tmpfs -o size=32m,nr_inodes=512,mode=1777 tmpfs {export}; "
-                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=38 '*:{export}'")
+                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=38 '{client_scope}:{export}'")
     execute("mkdir "+mount, target=client)
     run(["exec", client, "mount", "-i", "-t", "nfs4", "-o", options, ip+":/source-space", mount])
     extra_mounts.append((client, mount))

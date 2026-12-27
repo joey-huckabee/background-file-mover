@@ -23,7 +23,11 @@ waits for listener completion. Callbacks already run on the sole owner and must
 be quick, nonblocking and never call Store. The application's callback signals
 the live-update channel; it does not gain transfer or filesystem authority.
 A slow callback already delayed subsequent owner commands; it now also delays
-that call's result. No timing bound is raised to hide this dependency.
+that call's result. No timing bound is raised to hide this dependency. A callback
+panic is not caught: it terminates the owner and drops the deferred reply, so
+that caller receives `StoreError::WorkerStopped`, not a successful result.
+The ordering guarantee assumes a callback that returns normally; this does not
+add panic recovery or justify a callback with blocking/panicking behavior.
 
 Each blocking call gains one boxed reply continuation. There is no extra owner
 command, SQL statement, SQLite commit, channel, thread or dependency. Queue

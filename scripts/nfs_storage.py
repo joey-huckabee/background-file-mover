@@ -4,6 +4,7 @@ Never fill the host filesystem. No production fault selector or manual receipt
 repair is used. Retain original state and distinguish no creation from uncertain
 creation. This tests NFS error handling, not block-device/power-loss durability.
 """
+from nfs_export_scope import server_client
 import hashlib
 import json
 import sqlite3
@@ -14,6 +15,7 @@ from nfs_binding import binding_for, provision
 def qualify_enrollment_storage(run, execute, spawn, output, client, server, ip, options,
                                extra_mounts, report):
     mount = "/tmp/enrollment-space"
+    client_scope = server_client(run, server)
     export = "/exports/enrollment-space"
 
     def server_command(command, check=True):
@@ -23,7 +25,7 @@ def qualify_enrollment_storage(run, execute, spawn, output, client, server, ip, 
         return execute(command, "1000:1000", check=check, target=client)
 
     server_command(f"mkdir {export}; mount -t tmpfs -o size=4m,nr_inodes=128,mode=1777 tmpfs {export}; "
-                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=29 '*:{export}'")
+                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=29 '{client_scope}:{export}'")
     execute("mkdir "+mount, target=client)
     run(["exec", client, "mount", "-i", "-t", "nfs4", "-o", options, ip+":/enrollment-space", mount])
     extra_mounts.append((client, mount))

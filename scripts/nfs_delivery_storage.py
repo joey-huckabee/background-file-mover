@@ -4,6 +4,7 @@ Only fixed filler files in a 32 MiB tmpfs are removed. Never repair staging,
 change SQLite or delete claimed sources. Uses the exact SLES-gated executable.
 """
 from nfs_fixture_contract import RECORDING_ID, manifest_size, producer_request, validate_v2
+from nfs_export_scope import server_client
 import hashlib
 import json
 import time
@@ -12,6 +13,7 @@ from nfs_binding import binding_for, provision
 
 def qualify_delivery_storage(run, execute, spawn, output, client, server, ip, options,
                              extra_mounts, report):
+    client_scope = server_client(run, server)
     mount, export = "/tmp/delivery-space", "/exports/delivery-space"
     size = 2*1048576+17
     digest = hashlib.sha256(b"A"*(2*1048576)+b"0123456789abcdefg").hexdigest()
@@ -24,7 +26,7 @@ def qualify_delivery_storage(run, execute, spawn, output, client, server, ip, op
         return execute(command, "1000:1000", target=client, check=check)
 
     server_command(f"mkdir {export}; mount -t tmpfs -o size=32m,nr_inodes=512,mode=1777 tmpfs {export}; "
-                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=30 '*:{export}'")
+                   f"mkdir {export}/fill; exportfs -i -o rw,sync,no_subtree_check,no_root_squash,fsid=30 '{client_scope}:{export}'")
     execute("mkdir "+mount, target=client)
     run(["exec", client, "mount", "-i", "-t", "nfs4", "-o", options, ip+":/delivery-space", mount])
     extra_mounts.append((client, mount))
