@@ -287,6 +287,7 @@ impl Event {
 }
 #[derive(Default)]
 struct Counters {
+    ready_pending: AtomicBool,
     dropped: AtomicU64,
     errors: AtomicU64,
     pending: AtomicU64,
@@ -301,6 +302,10 @@ struct Sink {
     counters: Arc<Counters>,
 }
 impl Sink {
+    fn send_ready(&self) {
+        self.counters.pending.fetch_add(1, Ordering::Relaxed);
+        self.counters.ready_pending.store(true, Ordering::Release);
+    }
     fn send(&self, event: Event) {
         self.counters.pending.fetch_add(1, Ordering::Relaxed);
         if self.sender.try_send(event).is_err() {
@@ -312,6 +317,7 @@ impl Sink {
 struct Dispatch {
     level: Level,
     active: AtomicBool,
+    ready_sent: AtomicBool,
     stderr: Sink,
     file: Sink,
     limiter: Mutex<Vec<(&'static str, Option<i64>, Instant)>>,
@@ -337,6 +343,16 @@ impl Dispatch {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         {
+            return;
+        }
+        // One fixed lifecycle receipt gets a reserved per-sink mailbox. Worker
+        // debug contention or a full ordinary queue must not erase readiness.
+        // Filtering still precedes this; filesystem failure remains fail-open.
+        if code == "service_ready" {
+            if !self.ready_sent.swap(true, Ordering::AcqRel) {
+                self.stderr.send_ready();
+                self.file.send_ready();
+            }
             return;
         }
         let Ok(mut limiter) = self.limiter.try_lock() else {
@@ -530,7 +546,16 @@ fn run_sink(
     let mut last = Instant::now();
     let mut reported = [0; 4];
     loop {
-        let event = if quit.load(Ordering::Acquire) {
+        let event = if counters.ready_pending.swap(false, Ordering::AcqRel) {
+            Some(Event {
+                level: Level::Info,
+                code: "service_ready",
+                count: 1,
+                job: None,
+                file: None,
+                detail: None,
+            })
+        } else if quit.load(Ordering::Acquire) {
             rx.try_recv().ok()
         } else {
             match rx.recv_timeout(Duration::from_millis(100)) {
@@ -601,6 +626,7 @@ pub(crate) fn start(config: &Logging) -> Option<Guard> {
     let dispatch = Arc::new(Dispatch {
         level: config.level,
         active: AtomicBool::new(true),
+        ready_sent: AtomicBool::new(false),
         stderr,
         file,
         limiter: Mutex::new(Vec::with_capacity(256)),
@@ -740,6 +766,7 @@ mod tests {
             Dispatch {
                 level,
                 active: AtomicBool::new(true),
+                ready_sent: AtomicBool::new(false),
                 stderr,
                 file,
                 limiter: Mutex::new(Vec::with_capacity(256)),
@@ -747,6 +774,93 @@ mod tests {
             a,
             b,
         )
+    }
+    #[test]
+    fn readiness_is_not_lost_to_worker_limiter_contention() {
+        let (d, _stderr, file) = local(Level::Debug);
+        let d = Arc::new(d);
+        let held = d.limiter.lock().unwrap();
+        let emit = d.clone();
+        let (done, completed) = mpsc::sync_channel(1);
+        let writer = thread::spawn(move || {
+            emit.emit(Level::Info, "service_ready", None, None);
+            done.send(()).unwrap();
+        });
+        let result = completed.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        writer.join().unwrap();
+        assert!(
+            result.is_ok(),
+            "readiness must not wait for a diagnostic limiter"
+        );
+        let mut codes = Vec::new();
+        run_sink(
+            file,
+            d.file.counters.clone(),
+            Arc::new(AtomicBool::new(true)),
+            Level::Debug,
+            |event| {
+                codes.push(event.code);
+                Ok(())
+            },
+        );
+        assert_eq!(codes, ["service_ready"], "readiness was silently discarded");
+    }
+    #[test]
+    fn readiness_has_a_reserved_slot_and_drains_before_a_full_debug_queue() {
+        let (d, stderr, file) = local(Level::Debug);
+        let ordinary = Event {
+            level: Level::Debug,
+            code: "worker_debug",
+            count: 1,
+            job: None,
+            file: None,
+            detail: None,
+        };
+        for _ in 0..CAPACITY {
+            d.stderr.send(ordinary);
+            d.file.send(ordinary);
+        }
+        // Even a failed/coalesced ordinary attempt does not consume the slot.
+        d.file.send(ordinary);
+        d.emit(Level::Info, "service_ready", None, None);
+        d.emit(Level::Info, "service_ready", None, None);
+        for (sink, events) in [(&d.stderr, stderr), (&d.file, file)] {
+            let mut codes = Vec::new();
+            run_sink(
+                events,
+                sink.counters.clone(),
+                Arc::new(AtomicBool::new(true)),
+                Level::Debug,
+                |event| {
+                    codes.push(event.code);
+                    Ok(())
+                },
+            );
+            assert_eq!(codes.first(), Some(&"service_ready"));
+            assert_eq!(
+                codes.iter().filter(|&&c| c == "worker_debug").count(),
+                CAPACITY
+            );
+            assert_eq!(codes.iter().filter(|&&c| c == "service_ready").count(), 1);
+            assert_eq!(sink.counters.pending.load(Ordering::Relaxed), 0);
+            assert!(!sink.counters.ready_pending.load(Ordering::Relaxed));
+        }
+        assert_eq!(d.file.counters.dropped.load(Ordering::Relaxed), 1);
+    }
+    #[test]
+    fn readiness_still_obeys_the_configured_level() {
+        for level in [Level::Off, Level::Error, Level::Warn] {
+            let (d, stderr, file) = local(level);
+            d.emit(Level::Info, "service_ready", None, None);
+            assert!(!d.ready_sent.load(Ordering::Relaxed));
+            for sink in [&d.stderr, &d.file] {
+                assert!(!sink.counters.ready_pending.load(Ordering::Relaxed));
+                assert_eq!(sink.counters.pending.load(Ordering::Relaxed), 0);
+            }
+            assert!(stderr.try_recv().is_err());
+            assert!(file.try_recv().is_err());
+        }
     }
     #[test]
     fn configuration_defaults_off_and_enforces_budget_path_and_level() {

@@ -567,3 +567,11 @@ or release/trace status closure is claimed. Activation remains OFF.
 remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
 and a separate decision. Four strict v1 NFS script checks remain unchanged.
 No status, qualification proof or activation change.
+
+## R17: readiness diagnostic contention loss (2026-12-27)
+
+A deterministic main control reproduced service_ready being dropped by the shared
+logging limiter. A bounded per-sink one-shot mailbox protects it from limiter and
+ordinary queue pressure, with unchanged Info filtering/failure limits. The actual
+API test retains its assertion and additionally pins the serving PID. See
+LOGGING.md and TEST-FLAKE-ANALYSIS.md. No trace/release status or activation change.

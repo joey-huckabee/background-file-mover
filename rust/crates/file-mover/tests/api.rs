@@ -3386,6 +3386,7 @@ fn enabled_logging_keeps_secrets_out_of_private_leveled_files_and_refuses_root_o
         b"password cookie token key-bytes-sentinel",
     );
     f.start();
+    let invocation = f.child.as_ref().unwrap().id();
     let (code, reply) = post_unbusy(
         &f,
         &f.input("logging-private", json!(["private-name-sentinel"])),
@@ -3396,6 +3397,19 @@ fn enabled_logging_keeps_secrets_out_of_private_leveled_files_and_refuses_root_o
     f.stop();
     let text = std::fs::read_to_string(directory.join("service.log")).unwrap();
     assert!(text.contains("level=info code=service_ready"), "{text}");
+    let ready: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("level=info code=service_ready "))
+        .collect();
+    assert_eq!(
+        ready.len(),
+        1,
+        "one readiness receipt for this invocation: {text}"
+    );
+    assert!(
+        ready[0].contains(&format!("pid={invocation} level=info code=service_ready ")),
+        "readiness must belong to the serving daemon: {text}"
+    );
     assert!(text.contains("code=delivery_started"));
     assert!(text.contains("code=delivery_completed"));
     assert!(!text.contains("private-name-sentinel"));

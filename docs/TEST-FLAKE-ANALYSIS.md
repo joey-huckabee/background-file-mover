@@ -1213,3 +1213,39 @@ accept-policy controls 3/3. Production/qualification workspace all-test-target
 compile and Clippy, fmt/diff and both trace checks passed. Generated disposable
 credentials were used locally; these are supplemental, not SLES gate reports or
 attribution of the historical stop failure. Activation stays OFF.
+
+## 2026-12-27: missing readiness line is a reproduced product log-loss race
+
+Coordinator reports CI run
+[52069506170](https://github.com/joey-huckabee/background-file-mover/actions/runs/52069506170),
+nfs-qualification on #200 `314ab353`, failed
+`enabled_logging_keeps_secrets_out_of_private_leveled_files_and_refuses_root_overlap`
+at api.rs:3509. Its private service.log had source policy, timer debug and job 1
+delivery start/completion, but no `level=info code=service_ready`. The service
+had served and delivered. The coordinator reran CI; outcome not yet supplied.
+
+Code reading finds that the original shared limiter drops **any** event if
+try_lock contends, even the one-shot readiness event. Delivery/claim threads
+already run at that point. A deterministic actual-dispatch control on main
+`5752b24b3` held the limiter across readiness emission: it failed with an empty
+file sink (`readiness was silently discarded`, 0.00 s). This proves a product
+loss mechanism consistent with the CI symptom, not the exact uninstrumented CI
+interleaving. It is not attributed to host-load timing or port reselection:
+this test uses the uninitialized fixture with retry disabled, and TCP bind is
+before logger installation. The normal file handshake precedes readiness;
+readiness uses both leveled sinks, not a different route. Detailed alternatives,
+limits and the fix are in [LOGGING.md](LOGGING.md#readiness-log-loss-investigation-2026-12-27).
+
+A reserved one-shot priority mailbox removes limiter/queue-policy loss for this
+Info event without blocking service work. The original file assertion remains;
+exactly one readiness line must now also name the actual serving PID. Ordinary
+lossy diagnostics, privacy, OFF output, bounded shutdown, file-failure policy and
+record activation are unchanged. This does not attribute the separate exit-1-on-
+SIGINT release blocker or close a release gate.
+
+Worker post-fix evidence: **12/12 logging controls per build**, private-log API
+control **1/1 per matching build**, qualification file-mover lib **204/204** with
+throwaway TLS fixtures; both-mode workspace/all-test-target compile and Clippy,
+fmt and trace checks passed. Main's deterministic contention control had failed
+before the change. These are supplemental, not the coordinator CI rerun or SLES
+qualification, and no rate/frequency claim is inferred from the focused passes.
