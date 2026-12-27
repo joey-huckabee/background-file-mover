@@ -40,7 +40,8 @@ or contents proof. Reports retain the image ID and determining helper hash.
 
 Portable tests exercise invalid inventory/selectors, stale-image refusal,
 environment construction, auxiliary validation and exact entrypoint printf
-output. Only the guard/printf fragments run; no /etc write, exportfs, mount,
+output. The two shell-fragment controls explicitly skip when POSIX sh is absent
+(they passed on the worker). Only the guard/printf fragments run; no /etc write, exportfs, mount,
 container, VM or host network command runs in those controls. Target lab evidence
 remains coordinator work; old reports are neither rewritten nor requalified.
 
