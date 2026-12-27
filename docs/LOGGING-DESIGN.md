@@ -488,3 +488,16 @@ trace dispositions/checker bookkeeping and rollout instructions for the new
 feature must be reconciled together during implementation after this PR merges; legacy Inspection of
 CLI-006 is evidence of the old stream behavior, **not** satisfaction of this
 approved logging backlog. No logging feature is shipped by recording it here.
+
+## 2026-12-27 implementation correction: one-shot readiness
+
+`service_ready` is a fixed Info startup diagnostic with one reserved atomic
+mailbox per sink and one per-dispatch sent bit. After level filtering, it bypasses
+ordinary try-lock/coalescing/queue-drop policies. Sink workers consume it before
+the next ordinary queue event, including shutdown drain; pending/abandoned/error
+accounting still covers it. This can reorder it ahead of older diagnostics.
+Ordinary events keep the original 1024-slot queues and lossy limiter behavior.
+No new thread/channel, filesystem wait on the caller, per-event sync, custody
+fact or durable audit guarantee is introduced. Disabled/filtered logging, sink
+failure/blocking, bounded teardown and archive retention remain limits. See
+[the reproduced loss and controls](LOGGING.md#readiness-log-loss-investigation-2026-12-27).
