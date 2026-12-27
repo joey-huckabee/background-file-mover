@@ -444,6 +444,18 @@ fn startup_claim_attach_refusals_fence_only_the_affected_job() {
         assert_eq!(code, 200);
         assert_eq!(job["details"]["condition"], "ReviewRequired");
         assert_eq!(job["source_paths_released"], false);
+        let reason = if refusal == "object" {
+            "current claim attach source object fenced"
+        } else {
+            "current claim attach source permit missing"
+        };
+        assert!(
+            job["details"]["last_problem"]["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+
         f.write("other", b"unrelated job");
         let (code, accepted) = f.post(&f.input("unrelated-attach", json!(["other"])));
         assert_eq!(code, 202);

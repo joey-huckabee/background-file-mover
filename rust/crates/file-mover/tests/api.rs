@@ -2641,6 +2641,71 @@ fn assert_producer_error(reply: &Value) {
 }
 // Match a listening socket inode to this exact child, never another fixture's
 // health response. Linux /proc is already required by the API custody fixtures.
+fn port_has_live_file_mover(address: SocketAddr) -> std::io::Result<bool> {
+    let gone = |e: &std::io::Error| {
+        e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3)
+    };
+    let tcp = std::fs::read_to_string("/proc/self/net/tcp")?;
+    let sockets = tcp
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            if fields.len() < 10 || fields[3] != "0A" {
+                return None;
+            }
+            let (ip, port) = fields[1].split_once(':')?;
+            (ip == "0100007F" && u16::from_str_radix(port, 16).ok() == Some(address.port()))
+                .then(|| format!("socket:[{}]", fields[9]))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    if sockets.is_empty() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_none()
+        {
+            continue;
+        }
+        let comm = match std::fs::read_to_string(entry.path().join("comm")) {
+            Ok(comm) => comm,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if !comm.trim_end().starts_with("file-mover") {
+            continue;
+        }
+        let fds = match std::fs::read_dir(entry.path().join("fd")) {
+            Ok(fds) => fds,
+            Err(e) if gone(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        for fd in fds {
+            let path = match fd {
+                Ok(fd) => match std::fs::read_link(fd.path()) {
+                    Ok(path) => path,
+                    Err(e) if gone(&e) => continue,
+                    Err(e) => return Err(e),
+                },
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if path.to_str().is_some_and(|p| sockets.contains(p)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
 fn fixture_owns_listener(pid: u32, address: SocketAddr) -> bool {
     let Ok(tcp) = std::fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
         return false;
@@ -2683,6 +2748,43 @@ fn fixture_port_collision_reselects_without_accepting_foreign_health() {
     ));
     assert_eq!(foreign.local_addr().unwrap(), old);
     f.stop();
+}
+#[test]
+fn port_reselection_detects_a_live_file_mover_listener() {
+    let mut f = Fixture::uninitialized(300);
+    assert!(
+        initialize_source(&f.root.join("config.json"))
+            .status
+            .success()
+    );
+    let binary = f.root.join("file-mover");
+    std::fs::copy(
+        std::env::var("FILE_MOVER_TEST_EXECUTABLE").unwrap(),
+        &binary,
+    )
+    .unwrap();
+    f.start_command(Command::new(binary));
+    assert!(port_has_live_file_mover(f.address).unwrap());
+    let mut candidate = Fixture::uninitialized(300);
+    candidate.address = f.address;
+    let config_path = candidate.root.join("config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["bind"] = json!(f.address.to_string());
+    std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert!(initialize_source(&config_path).status.success());
+    candidate.allow_port_retry = true;
+    let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| candidate.start()))
+        .expect_err("live mover listener must refuse reselection");
+    let message = refusal
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| refusal.downcast_ref::<&str>().copied())
+        .unwrap_or("");
+    assert!(message.contains("port reselection refused: live file-mover owns old listener"));
+    assert_eq!(candidate.address, f.address);
+    assert!(f.child.as_mut().unwrap().try_wait().unwrap().is_none());
+    f.stop();
+    assert!(!port_has_live_file_mover(f.address).unwrap());
 }
 struct Fixture {
     root: PathBuf,
@@ -2860,6 +2962,11 @@ impl Fixture {
                         if config.get("native_ingress").is_none_or(Value::is_null)
                             && config.get("admin_ingress").is_none_or(Value::is_null)
                         {
+                            assert!(
+                                !port_has_live_file_mover(self.address)
+                                    .expect("cannot verify old listener ownership"),
+                                "port reselection refused: live file-mover owns old listener"
+                            );
                             self.child.take(); // Already reaped; no resource teardown or state edit.
                             self.address = TcpListener::bind("127.0.0.1:0")
                                 .unwrap()
@@ -2867,6 +2974,10 @@ impl Fixture {
                                 .unwrap();
                             config["bind"] = json!(self.address.to_string());
                             std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "file-mover-test: port_reselected attempts={attempts}"
+                            );
                             continue 'spawn;
                         }
                     }
