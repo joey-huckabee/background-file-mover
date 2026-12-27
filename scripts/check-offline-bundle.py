@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Exercise an offline bundle in a disposable pinned SLES container, without downloads."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import RECORDING_ID, producer_request, validate_writer_bytes
 import argparse
 import hashlib

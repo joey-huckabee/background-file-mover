@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independent retained-proof and exact-build audit for claim controls/loss recovery."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

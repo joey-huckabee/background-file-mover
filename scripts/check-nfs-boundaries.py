@@ -5,6 +5,9 @@ E2 server image and preloaded nfs/nfsd modules must be available in the engine.
 """
 from __future__ import annotations
 
+from gate_python_mode import require_assertions
+require_assertions()
+
 import argparse
 from datetime import datetime, timezone
 import hashlib

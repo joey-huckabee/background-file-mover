@@ -4,6 +4,9 @@
 No compilation, download, installation, mounts or operational paths. This is a
 bounded RC-20/24 check, not shipping lifecycle/NFS or working rollback approval.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from datetime import datetime, timezone
 import hashlib

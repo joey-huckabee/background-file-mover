@@ -19,6 +19,7 @@ def start_trace(run,client,pid,containers,config,expected_exit='zero',io=False,g
  name='nfs_io_trace.py' if io else 'nfs_syscall_trace.py'
  assert gate is None or io
  observer=run(['create','--network','none','--pid','container:'+client,'--cap-drop','all','--cap-add','SYS_PTRACE','--cap-add','DAC_READ_SEARCH','--security-opt','no-new-privileges','--entrypoint','/usr/bin/python3',config['builder'],'/tmp/'+name,str(pid),expected_exit,*([json.dumps(gate)] if gate else [])]).stdout.strip();containers.append(observer)
+ run(['cp',str(Path(__file__).with_name('gate_python_mode.py')),observer+':/tmp/gate_python_mode.py'])
  run(['cp',str(Path(__file__).with_name(name)),observer+':/tmp/'+name]);run(['start',observer])
  for _ in range(30):
   if run(['exec',observer,'test','-f','/tmp/trace-ready'],check=False).returncode==0:return observer

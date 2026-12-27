@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Generate/check the L1 roll-up from declared L2 parents and trace dispositions."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 from collections import Counter, defaultdict
 from pathlib import Path

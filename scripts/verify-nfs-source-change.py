@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit inode/size source-change refusal with original pending intent and partial custody retained."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

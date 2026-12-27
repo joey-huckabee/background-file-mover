@@ -1,4 +1,7 @@
 """Read-only WSL VM namespace/journal probe, or offline armed-audit diagnosis."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import json
 from pathlib import Path

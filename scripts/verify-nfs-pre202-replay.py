@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit incomplete source-claim replay, custody and bounded requests before HTTP 202."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import manifest_size, validate_evidence_manifest
 import argparse
 import base64

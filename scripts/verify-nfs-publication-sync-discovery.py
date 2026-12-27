@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit actual publication fsync boundaries, raw RPC attribution and compatibility."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import evidence_component, manifest_size
 import argparse
 import base64

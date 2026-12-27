@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit source-claim REMOVE coordinator death before 202 recovery, exact builds and normal cleanup."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import manifest_size, validate_evidence_manifest
 import argparse
 import base64

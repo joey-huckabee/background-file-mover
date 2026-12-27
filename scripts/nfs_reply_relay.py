@@ -17,7 +17,7 @@ class ReplyRelay:
                               '--entrypoint', '/usr/bin/python3', image,
                               '/tmp/nfs_reply_proxy.py', backend]).stdout.strip()
         containers.append(self.container)
-        files = ('nfs_rpc.py', 'nfs_reply_proxy.py')
+        files = ('nfs_rpc.py', 'nfs_reply_proxy.py', 'gate_python_mode.py')
         for name in files:
             run(['cp', str(Path(__file__).parent / name), self.container + ':/tmp/' + name])
         run(['start', self.container])

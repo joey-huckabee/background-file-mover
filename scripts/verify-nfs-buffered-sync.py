@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independently verify and retain buffered synchronization/RPC observations and fresh SLES evidence."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import base64
 import copy

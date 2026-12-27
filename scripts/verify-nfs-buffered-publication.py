@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Independently verify and retain buffered-publication and fresh SLES evidence."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import evidence_component, validate_evidence_manifest
 import argparse
 import base64

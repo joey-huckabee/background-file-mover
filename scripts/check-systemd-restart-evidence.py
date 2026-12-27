@@ -2,6 +2,9 @@
 
 No manager commands, report modification, or new qualification evidence.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import hashlib
 import json

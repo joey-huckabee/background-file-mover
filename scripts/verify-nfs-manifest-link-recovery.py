@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Audit initial manifest LINK recovery, exact builds and normal cleanup."""
+
+from gate_python_mode import require_assertions
+require_assertions()
 from nfs_fixture_contract import evidence_component, manifest_size, validate_evidence_manifest
 import argparse
 import base64

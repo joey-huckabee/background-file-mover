@@ -5,6 +5,9 @@ python3 scripts/check-admin-account.py --production-gate PATH --report NEWPATH
 No builds/downloads/installations, daemon, remote auth or operational state.
 All captured CLI/terminal bytes stay private in memory, including on failure.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import errno
 import hashlib

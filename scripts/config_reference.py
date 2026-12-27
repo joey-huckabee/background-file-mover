@@ -4,6 +4,9 @@
 This is a deliberately narrow source reader, not a Rust/Serde parser. Unknown
 field syntax/defaults fail closed, requiring review when declarations change.
 """
+
+from gate_python_mode import require_assertions
+require_assertions()
 import argparse
 import ast
 import operator
