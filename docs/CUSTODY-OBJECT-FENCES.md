@@ -51,10 +51,13 @@ not passes; full native/SLES/load/performance remain coordinator evidence.
 ## User decision 2026-12-26: birth time disambiguates inode reuse
 
 Claim source observation now requests statx BTIME through the already-open file
-FD (EMPTY_PATH), using existing rustix. A successful masked timestamp is recorded
-as (signed seconds, nanoseconds); unsupported syscall/filesystem, unavailable mask
-or query failure records None, never a fabricated timestamp. This does not add a
-crate or require a newer glibc symbol. Lab-NAS support still needs qualification.
+FD (EMPTY_PATH), using existing rustix, only after fstatfs on that same FD
+matches the approved immutable-btime allowlist: ext4 0xEF53, xfs 0x58465342,
+btrfs 0x9123683E and tmpfs 0x01021994 (included for tests). A masked timestamp
+on those filesystems is recorded as signed seconds/nanoseconds. NFS, CIFS/SMB,
+NTFS and all unknown types always record None even when BTIME is reported.
+Failure/unavailable mask also records None. This adds no crate or newer glibc
+symbol. Lab-NAS birth-time trust is explicitly out of scope.
 
 ObjectIdentity version 1 bytes remain unchanged for None/legacy observations.
 Version 2 appends birth seconds/nanoseconds; the decoder accepts both canonical
@@ -88,3 +91,29 @@ passed. Full fs-lib attempt: 84 passed, 3 ignored and 3 prerequisite failures
 (missing FILE_MOVER_TEST_EXECUTABLE for two migration controls and missing
 regular-file mount fixture for ingress); this is NOT a full fs pass. Native
 API/TLS/SLES, perf and NAS BTIME/fallback evidence remain coordinator work.
+
+
+## Review correction: timestamp support is not immutability
+
+Coordinator decision: do not trust NFS time_create; client/copy-tool-settable
+creation timestamps cannot disambiguate a fenced inode. fstatfs and statx use the
+same already-open descriptor, so the filesystem type is not guessed from a path,
+mount spelling or caller assertion. No statx request is needed for non-allowlisted
+filesystems. NFS stays on v1/dev-inode fallback unless a future lab-NAS proof that
+clients cannot change time_create is separately accepted by the user.
+
+The four scripts nfs_claim_death_recovery.py,
+nfs_claim_remove_death_recovery.py, verify-nfs-claim-link-death-recovery.py and
+verify-nfs-claim-remove-death-recovery.py require version 1 at their source-identity
+checks (around line 51). The verification pair also requires eight fields. These
+remain correct under the allowlist: NFS always encodes v1, regardless of its BTIME
+mask. No script was relaxed or executed against a NAS/VM for this change.
+
+Older unreleased schema-20 databases without the new birth_time DDL refuse open;
+accepted here because there has been no persistent-state run or lab state to
+preserve. The schema freeze/migration rule after that first run remains unchanged.
+
+Trust-rework worker checks: filesystem trust/actual-descriptor controls 2/2 per
+build; production/qualification workspace all-test-target compile and Clippy,
+fmt/diff and both trace checks passed. The four NFS decoders were inspected,
+not executed against a lab. No NAS immutability or operational proof is claimed.

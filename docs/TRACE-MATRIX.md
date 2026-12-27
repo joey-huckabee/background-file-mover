@@ -538,3 +538,17 @@ Known differing timestamps disambiguate reuse; unavailable evidence falls back
 to dev/inode fencing. Private-name fences remain. Lab-NAS BTIME qualification is
 added to R04-5b; accounting/typed validation/restart and activation remain open.
 No trace status, release gate or NFS proof closes.
+
+## R17: reselectable API fixture port ownership (2026-12-27)
+
+Initial undiagnosed and explicit destination crash-cell starts may reselect on
+an exact exited-child EADDRINUSE error, bounded to eight attempts. Own-PID socket
+inode checks prevent foreign health attribution. Other errors and fixed-port
+fixtures remain strict. See TEST-FLAKE-ANALYSIS.md. No trace status, production
+socket/stop policy or activation changes.
+
+#195 review correction: birth-time trust requires same-FD fstatfs allowlisting
+(ext4/xfs/btrfs/tmpfs), not merely STATX_BTIME support. NFS and unknown types
+remain None/v1 with dev/inode-only fencing; NAS trust needs immutability proof
+and a separate decision. Four strict v1 NFS script checks remain unchanged.
+No status, qualification proof or activation change.

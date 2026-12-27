@@ -282,12 +282,28 @@ fn claim_source_observation(fd: &impl rustix::fd::AsFd) -> Result<ObjectIdentity
     observed.birth_time = claim_birth_time(fd);
     Ok(observed)
 }
+// Only these Linux filesystems expose birth time without a client-settable
+// creation-time interface. A reported timestamp alone is not custody proof.
+fn immutable_birth_filesystem(kind: u64) -> bool {
+    matches!(kind, 0xEF53 | 0x58465342 | 0x9123683E | 0x01021994)
+}
+fn trusted_birth_time(kind: u64, reported: Option<(i64, u32)>) -> Option<(i64, u32)> {
+    if immutable_birth_filesystem(kind) {
+        reported
+    } else {
+        None
+    }
+}
 fn claim_birth_time(fd: &impl rustix::fd::AsFd) -> Option<(i64, u32)> {
+    let kind = fs::fstatfs(fd).ok()?.f_type as u64;
+    if !immutable_birth_filesystem(kind) {
+        return None;
+    }
     if let Ok(stat) = fs::statx(fd, "", AtFlags::EMPTY_PATH, fs::StatxFlags::BTIME)
         && stat.stx_mask & fs::StatxFlags::BTIME.bits() != 0
         && stat.stx_btime.tv_nsec < 1_000_000_000
     {
-        return Some((stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec));
+        return trusted_birth_time(kind, Some((stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec)));
     }
     None
 }
@@ -895,6 +911,16 @@ mod display_tests {
 mod allocation_identity_tests {
     use super::*;
     #[test]
+    fn client_settable_and_unknown_filesystems_never_supply_birth_evidence() {
+        for kind in [0x6969, 0xFF534D42, 0xFE534D42, 0x5346544e, 0, u64::MAX] {
+            assert_eq!(trusted_birth_time(kind, Some((123, 456))), None, "{kind:x}");
+        }
+        for kind in [0xEF53, 0x58465342, 0x9123683E, 0x01021994] {
+            assert_eq!(trusted_birth_time(kind, Some((123, 456))), Some((123, 456)));
+            assert_eq!(trusted_birth_time(kind, None), None);
+        }
+    }
+    #[test]
     fn claim_birth_time_is_captured_from_the_open_descriptor_or_absent() {
         use std::os::unix::fs::OpenOptionsExt;
         let path = std::env::temp_dir().join(format!("claim-birth-{}", std::process::id()));
@@ -910,6 +936,7 @@ mod allocation_identity_tests {
             .ok()
             .filter(|s| s.stx_mask & fs::StatxFlags::BTIME.bits() != 0)
             .map(|s| (s.stx_btime.tv_sec, s.stx_btime.tv_nsec));
+        let expected = trusted_birth_time(fs::fstatfs(&file).unwrap().f_type as u64, expected);
         assert_eq!(observed.birth_time, expected);
         assert_eq!(ObjectIdentity::decode(&observed.encode()), Some(observed));
         drop(file);
