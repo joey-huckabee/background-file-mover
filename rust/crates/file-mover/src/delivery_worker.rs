@@ -2064,6 +2064,7 @@ mod tests {
         // widest: one published file per VerifyPublished message, and the
         // Discard itself carries no per-file list, so any job size fits.
         let wide = ObjectIdentity {
+            birth_time: None,
             device: u64::MAX,
             inode: u64::MAX,
             uid: u32::MAX,
@@ -2133,6 +2134,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let store = Store::open(base.join("jobs.sqlite")).unwrap();
         let id = |inode| ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode,
             uid: 1000,

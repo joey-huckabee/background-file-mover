@@ -197,6 +197,7 @@ pub use transfer::{
 
 fn observation(s: &Stat) -> ObjectIdentity {
     ObjectIdentity {
+        birth_time: None,
         device: s.st_dev,
         inode: s.st_ino,
         uid: s.st_uid,
@@ -275,6 +276,20 @@ fn source_with_links(fd: &impl rustix::fd::AsFd, links: u64) -> Result<ObjectIde
         ));
     }
     Ok(observation(&s))
+}
+fn claim_source_observation(fd: &impl rustix::fd::AsFd) -> Result<ObjectIdentity> {
+    let mut observed = source(fd)?;
+    observed.birth_time = claim_birth_time(fd);
+    Ok(observed)
+}
+fn claim_birth_time(fd: &impl rustix::fd::AsFd) -> Option<(i64, u32)> {
+    if let Ok(stat) = fs::statx(fd, "", AtFlags::EMPTY_PATH, fs::StatxFlags::BTIME)
+        && stat.stx_mask & fs::StatxFlags::BTIME.bits() != 0
+        && stat.stx_btime.tv_nsec < 1_000_000_000
+    {
+        return Some((stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec));
+    }
+    None
 }
 fn same_directory(actual: &ObjectIdentity, expected: &ObjectIdentity) -> Result<()> {
     if actual.device != expected.device
@@ -511,7 +526,7 @@ pub fn observe_claim(
             error.into()
         }
     })?;
-    let source = source(&file_fd)?;
+    let source = claim_source_observation(&file_fd)?;
     if source.device != fs::fstat(&root)?.st_dev {
         return Err(ClaimError::Blocked("cross-device source"));
     }
@@ -590,7 +605,11 @@ pub fn allocate_claim_reported(
     }
     // Exact file identity/size/mtime/link checks remain mandatory. A safely
     // observed changed file is retryable, but is never allocated or claimed.
-    if fresh.intent.source != observed.source {
+    if !fresh
+        .intent
+        .source
+        .same_object_observation(&observed.source)
+    {
         return Err(ClaimError::ObservationChanged);
     }
     let root = root(&observed.root_path)?;
@@ -722,7 +741,7 @@ pub fn apply_claim_effect(intent: &ClaimIntent) -> Result<()> {
         "claim_link",
     )?
     .fd;
-    if source(&claimed)? != intent.source {
+    if !claim_source_observation(&claimed)?.same_object_observation(&intent.source) {
         return Err(ClaimError::Blocked("foreign/changed private claim"));
     }
     match fs::statat(&parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
@@ -817,7 +836,7 @@ pub fn discard_retained_source_report(intent: &ClaimIntent) -> Result<(Discarded
         }
         other => other.map_err(|e| ClaimError::Operation("discard.open_copy", e))?,
     };
-    if source(&fd)? != intent.source {
+    if !claim_source_observation(&fd)?.same_object_observation(&intent.source) {
         return Err(ClaimError::Blocked("retained copy changed; not deleted"));
     }
     fs::unlinkat(&area, "data", AtFlags::empty())
@@ -876,8 +895,31 @@ mod display_tests {
 mod allocation_identity_tests {
     use super::*;
     #[test]
+    fn claim_birth_time_is_captured_from_the_open_descriptor_or_absent() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("claim-birth-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let observed = claim_source_observation(&file).unwrap();
+        let expected = fs::statx(&file, "", AtFlags::EMPTY_PATH, fs::StatxFlags::BTIME)
+            .ok()
+            .filter(|s| s.stx_mask & fs::StatxFlags::BTIME.bits() != 0)
+            .map(|s| (s.stx_btime.tv_sec, s.stx_btime.tv_nsec));
+        assert_eq!(observed.birth_time, expected);
+        assert_eq!(ObjectIdentity::decode(&observed.encode()), Some(observed));
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn allocation_directory_identity_ignores_contents_but_requires_owner_mode_and_inode() {
         let expected = ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode: 2,
             uid: 1000,

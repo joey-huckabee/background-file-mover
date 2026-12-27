@@ -738,3 +738,14 @@ of D05, not an implicit authority to rewrite a stored binding.
 
 These are **release D01–D05**, not similarly numbered trace decisions. Preserve
 R04-6 and R03/R05/R07 dependencies and the standing production/release gates.
+
+### R04-5b qualification addition: source birth time (2026-12-26 decision)
+
+The lab NAS evidence must record statx BTIME support/mask on the exact source
+mount/export/version/options, including fallback under unavailable/unsupported
+queries and reconnect/restart. Qualify stable timestamp preservation through
+claim link/unlink/replay and distinguish inode reuse with changed btime where
+supported. Equal btime or missing evidence on either side must keep dev/inode
+fencing; timestamps never replace the NFS absence/settlement proof or authorize
+path release. Record whether birth-time or conservative fallback mode applied.
+No NAS proof or operational NFS enablement is claimed by local implementation.

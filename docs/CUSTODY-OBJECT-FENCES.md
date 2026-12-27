@@ -47,3 +47,44 @@ real formatter/parser control **1/1 per build**; qualification-workspace cross-j
 controls **2/2**; production/qualification workspace all-test-target compile and
 Clippy passed. Fmt, diff and both trace checks passed. Ignored benchmarks are
 not passes; full native/SLES/load/performance remain coordinator evidence.
+
+## User decision 2026-12-26: birth time disambiguates inode reuse
+
+Claim source observation now requests statx BTIME through the already-open file
+FD (EMPTY_PATH), using existing rustix. A successful masked timestamp is recorded
+as (signed seconds, nanoseconds); unsupported syscall/filesystem, unavailable mask
+or query failure records None, never a fabricated timestamp. This does not add a
+crate or require a newer glibc symbol. Lab-NAS support still needs qualification.
+
+ObjectIdentity version 1 bytes remain unchanged for None/legacy observations.
+Version 2 appends birth seconds/nanoseconds; the decoder accepts both canonical
+forms and rejects invalid nanoseconds. The encoded version records which mode
+applies. Claim-source capture carries this identity into the durable claim and
+allocation descriptor; directory and payload identity codecs remain in legacy
+mode unless explicitly observed otherwise. Existing custody fields still match;
+when either birth timestamp is unavailable, comparison conservatively retains
+all prior observation checks. Known differing birth timestamps refuse custody.
+
+Schema 20 quarantine_claim_fences adds nullable birth_time, canonical seconds:nanos
+for object projections; NULL records dev/inode fallback. Private-name rows cannot
+have birth time. Both known and different timestamps permit an otherwise matching
+inode at claim admission; equal timestamps or either NULL refuse. Exact private
+names remain fenced regardless of birth time. The future typed projection
+validator must derive the value from the immutable claim observation, validate
+canonical encoding, and preserve None for legacy facts. It must not upgrade old
+facts using a current pathname. Foundation validation still rejects all persisted
+markers: this does not activate records or accept malformed projection data.
+
+The DDL change is within the approved pre-persistent-state schema-20 window.
+After the first persistent lab/RC run, further DDL needs schema 21 and a guarded
+migration. Local pathname reuse remains allowed; no btime result is an NFS absence
+or settlement witness. Source accounting, typed persisted validation, restart
+acceptance and activation remain unchanged/open.
+
+B worker evidence: core-lib 5/5; store-lib 243 passed, 6 ignored; actual-FD birth
+capture control 1/1; qualification direct claim-child scenarios 2/2. Both-mode
+workspace/all-test-target compile and Clippy, fmt/diff and both trace checks
+passed. Full fs-lib attempt: 84 passed, 3 ignored and 3 prerequisite failures
+(missing FILE_MOVER_TEST_EXECUTABLE for two migration controls and missing
+regular-file mount fixture for ingress); this is NOT a full fs pass. Native
+API/TLS/SLES, perf and NAS BTIME/fallback evidence remain coordinator work.

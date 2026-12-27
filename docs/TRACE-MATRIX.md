@@ -529,3 +529,12 @@ waits across its recorded deadline inside Allocate. Existing twenty-second
 rendezvous and custody assertions remain; status evidence is added on failure.
 See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
 activation changes. R04-5a B/C remain separate chunks.
+
+## R17: R04-5a birth-time claim identity (2026-12-27)
+
+The 2026-12-26 inode-reuse decision adds optional statx birth time to versioned
+claim identities and nullable object-fence metadata in pre-freeze schema 20.
+Known differing timestamps disambiguate reuse; unavailable evidence falls back
+to dev/inode fencing. Private-name fences remain. Lab-NAS BTIME qualification is
+added to R04-5b; accounting/typed validation/restart and activation remain open.
+No trace status, release gate or NFS proof closes.

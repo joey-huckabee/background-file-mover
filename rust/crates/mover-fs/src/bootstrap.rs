@@ -45,6 +45,7 @@ mod tests {
     #[test]
     fn missing_descriptor_and_oversized_receipts_fail_closed() {
         let object = ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode: 1,
             uid: 1000,
@@ -97,6 +98,7 @@ mod tests {
     #[test]
     fn legacy_or_inconsistent_lock_receipts_are_rejected() {
         let object = ObjectIdentity {
+            birth_time: None,
             device: 1,
             inode: 2,
             uid: 1000,

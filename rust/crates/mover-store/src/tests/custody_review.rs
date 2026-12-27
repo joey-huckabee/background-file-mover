@@ -351,6 +351,7 @@ fn custody_review_future_custody_rows_are_hashed_by_job_without_enabling_them() 
         .unwrap();
         c.execute(
             "INSERT INTO quarantine_claim_fences \
+            (job_id,source_scope,fence_key,kind,device,inode,private_name,record) \
             VALUES(?1,'scope','private-name',1,NULL,NULL,'.file-mover/fixture','fixture')",
             [job],
         )

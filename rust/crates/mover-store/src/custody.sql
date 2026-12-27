@@ -68,6 +68,7 @@ CREATE TABLE quarantine_claim_fences (
     inode TEXT,
     private_name TEXT,
     record TEXT NOT NULL CHECK(length(record)>0),
+    birth_time TEXT CHECK(birth_time IS NULL OR kind=0),
     PRIMARY KEY(job_id,source_scope,fence_key),
     CHECK((kind=0 AND device IS NOT NULL AND inode IS NOT NULL AND private_name IS NULL)
        OR (kind=1 AND device IS NULL AND inode IS NULL AND private_name IS NOT NULL))

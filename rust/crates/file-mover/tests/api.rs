@@ -1277,6 +1277,7 @@ fn startup_preflight_refusals_preserve_pairing_enrollment_and_job_policy_precede
                 // The manifest has valid store framing but invalid JSON, so
                 // typed store validation succeeds and manifest inspection fails.
                 let object = mover_core::ObjectIdentity {
+                    birth_time: None,
                     device: 1,
                     inode: 2,
                     uid: 1000,

@@ -114,14 +114,16 @@ pub(super) fn require_claim_object(
     let scope = claim_scope(root);
     let blocked: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM quarantine_claim_fences \
-         WHERE source_scope=?1 AND kind=0 AND device=?2 AND inode=?3) OR \
+         WHERE source_scope=?1 AND kind=0 AND device=?2 AND inode=?3 \
+         AND (birth_time IS NULL OR ?5 IS NULL OR birth_time=?5)) OR \
          EXISTS(SELECT 1 FROM quarantine_claim_fences \
          WHERE source_scope=?1 AND kind=1 AND private_name=?4)",
         params![
             scope,
             source.device.to_string(),
             source.inode.to_string(),
-            private
+            private,
+            source.birth_time.map(|(s, n)| format!("{s}:{n}"))
         ],
         |r| r.get(0),
     )?;

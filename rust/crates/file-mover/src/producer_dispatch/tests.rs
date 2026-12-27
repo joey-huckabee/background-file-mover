@@ -233,6 +233,7 @@ fn writer_ready_hint_applies_one_replay_credit_without_authorizing_a_reply() {
     // filesystem custody. A real 202 still requires process/validate_handoff.
     let accepted = handle.1.accept(&submission, &context).unwrap();
     let identity = mover_core::ObjectIdentity {
+        birth_time: None,
         device: 1,
         inode: 2,
         uid: 1000,

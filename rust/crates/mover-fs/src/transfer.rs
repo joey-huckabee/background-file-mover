@@ -34,7 +34,7 @@ pub(super) fn claimed_intent(intent: &ClaimIntent) -> TransferResult<OwnedFd> {
     )?;
     same_directory(&owned_directory(&area, true)?, &intent.area)?;
     let fd = fs::openat(&area, "data", FILE, Mode::empty())?;
-    if source(&fd)? != intent.source {
+    if !claim_source_observation(&fd)?.same_object_observation(&intent.source) {
         return Err("claimed source changed".into());
     }
     Ok(fd)
