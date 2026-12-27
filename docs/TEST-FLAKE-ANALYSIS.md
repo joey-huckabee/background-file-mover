@@ -1137,3 +1137,37 @@ production/qualification workspace all-test-target compile and Clippy passed;
 fmt, diff and both trace checks passed. This single run is not a recurrence-rate
 claim or a full native/SLES pack. Production's feature-disabled early return is
 not counted as coverage of this qualification-only scenario.
+
+## 2026-12-27: TLS descriptor handoff errors (candidate, not attribution)
+
+Full-source review identified two unclassified fallible descriptor operations
+inside each admin/producer TLS accept branch: into_std and try_clone used `?`,
+so a dup EMFILE could return from serve_inner with exit 1. This is a candidate
+for the unattributed exit-1-on-SIGINT form; neither the redacted historical excerpt
+nor this fault-injection result attributes that occurrence. Release remains
+blocked on explanation of that form.
+
+TLS handoff now owns the stream through both operations and passes the combined
+result through accept_policy. Temporary resource/connection errors drop that
+connection, warn through the existing rate-limited listener warning and back off
+100 ms before another loop iteration. Stop-time errors/streams are discarded by
+the same policy; genuine unknown/fatal errors retain that policy's fatal handling.
+No endpoint validator or custody failure is suppressed. RAII retains/releases the
+existing TLS-role and request/network permits without a new queue or dependency.
+
+The qualification-only FILE_MOVER_QUALIFICATION_TLS_FD_FAULT selector injects a
+single EMFILE at admin_into_std/admin_clone/producer_into_std/producer_clone per
+service instance. Production compiles this control out. Actual daemon TLS tests
+require the selected first connection to close, the same child still alive, then
+later admin/producer and private operator responses. Producer GET /api/v2/jobs
+still returns 405; unauthenticated admin session returns 401; operator health
+returns 200. Initial new controls mistakenly expected producer /healthz to return
+200, but it correctly returned 403; corrected the route/expectation without
+changing the existing audience policy. No runtime deadline or activation changes.
+
+Worker evidence: qualification real-service descriptor controls 2/2 (four injected
+operation/audience cases); full qualification TLS suite 42/42 in 53.88 seconds;
+accept-policy controls 3/3. Production/qualification workspace all-test-target
+compile and Clippy, fmt/diff and both trace checks passed. Generated disposable
+credentials were used locally; these are supplemental, not SLES gate reports or
+attribution of the historical stop failure. Activation stays OFF.

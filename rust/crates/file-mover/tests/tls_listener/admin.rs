@@ -2364,3 +2364,33 @@ fn queued_native_tls_producers_preserve_admin_and_private_operator_capacity() {
     wait_commit(&f);
     f.stop();
 }
+
+#[test]
+fn admin_descriptor_failure_drops_only_one_connection_and_keeps_serving() {
+    if !cfg!(feature = "nfs-qualification") {
+        return;
+    }
+    for fault in ["admin_into_std", "admin_clone"] {
+        let (mut f, admin) = admin_fixture();
+        f.stop();
+        f.start_handoff_fault(fault);
+        let bytes = request(
+            "GET",
+            "/api/v2/admin/session",
+            &format!("localhost:{}", admin.port),
+            "",
+            &[],
+        );
+        assert!(admin.try_raw(&bytes).is_err());
+        assert!(f.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert_eq!(admin.try_raw(&bytes).unwrap().status, 401);
+        assert_eq!(f.operator("/healthz").0, 200);
+        assert_eq!(f.https("GET", "/api/v2/jobs", "", &Value::Null).0, 405);
+        assert!(
+            fs::read_to_string(f.root.join("service.log"))
+                .unwrap()
+                .contains("listener=admin_tls_handoff errno=Some(24)")
+        );
+        f.stop();
+    }
+}

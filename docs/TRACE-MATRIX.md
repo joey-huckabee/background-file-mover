@@ -529,3 +529,10 @@ waits across its recorded deadline inside Allocate. Existing twenty-second
 rendezvous and custody assertions remain; status evidence is added on failure.
 See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
 activation changes. R04-5a B/C remain separate chunks.
+
+## R17: TLS descriptor handoff error policy (2026-12-27)
+
+Admin/producer into_std and clone results now use existing accept classification,
+rate-limited warning and backoff. Qualification one-shot EMFILE controls prove
+later connections and operator health remain served; no stop-flake attribution
+or release/trace status closure is claimed. Activation remains OFF.
