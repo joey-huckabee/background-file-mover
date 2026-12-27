@@ -529,3 +529,11 @@ waits across its recorded deadline inside Allocate. Existing twenty-second
 rendezvous and custody assertions remain; status evidence is added on failure.
 See TEST-FLAKE-ANALYSIS.md. No production pause behavior, trace status or
 activation changes. R04-5a B/C remain separate chunks.
+
+## R17: per-job recovered claim attach refusals (2026-12-27)
+
+SourceObjectFenced/SourcePermitMissing at startup attach fence only the affected
+job as Ok(false) already does; SQL/corruption/fence-write failures stay fatal.
+See STARTUP-CLAIM-ATTACH-FENCES.md. Qualification startup routing controls preserve
+facts and require independent job progress. Legacy claim helper is documented as
+test-only. Activation, accepted-marker restart and trace statuses stay unchanged.
